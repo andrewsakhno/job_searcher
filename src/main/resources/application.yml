@@ -1,0 +1,62 @@
+spring:
+  profiles:
+    active: postgres
+  jpa:
+    open-in-view: false
+
+# H2 fallback: remove the active profile above and uncomment below
+#  datasource:
+#    url: jdbc:h2:file:./data/jobsearcher;DB_CLOSE_ON_EXIT=FALSE
+#    driver-class-name: org.h2.Driver
+#    username: sa
+#    password: ""
+#  h2:
+#    console:
+#      enabled: true
+#      path: /h2-console
+
+server:
+  port: 8080
+
+job-searcher:
+  telegram:
+    token: ${TELEGRAM_BOT_TOKEN:}
+    chat-id: ${TELEGRAM_CHAT_ID:}
+
+  search:
+    # Filter applied to the full card text (title + company + skills + city)
+    # "+word" = must be present, "-word" = must not be present (case-insensitive)
+    filter: "java, spring, developer"
+
+  scrapers:
+    justjoinit:
+      enabled: true
+
+    linkedin:
+      enabled: true
+      urls:
+        # Guest API — no login required. Adjust keywords/location as needed.
+        - "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java+spring&location=Poland&start=0"
+        - "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=java+spring&location=Poland&start=25"
+
+    startupjobs:
+      enabled: false
+      urls:
+        # Each URL = one Algolia query; query term is derived from the path:
+        # /java-jobs → "java",  /java-spring-jobs → "java spring"
+        - "https://startup.jobs/java-jobs"
+        - "https://startup.jobs/java-spring-jobs"
+
+    rocketjobs:
+      enabled: true   # no auth required — public Next.js proxy
+
+    nofluffjobs:
+      enabled: false
+      urls:
+        # NoFluffJobs JSON API — returns up to pageSize postings per call
+        - "https://nofluffjobs.com/api/search/posting?criteria=category%3Djava&page=1&pageSize=50&salaryCurrency=PLN&salaryPeriod=month&region=pl"
+
+  schedule:
+    enabled: false
+    # Delay between search cycles in milliseconds (default: 1 hour)
+    fixed-delay: 3600000

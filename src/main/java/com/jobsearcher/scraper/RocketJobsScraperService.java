@@ -1,0 +1,191 @@
+package com.jobsearcher.scraper;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jobsearcher.config.JobSearcherProperties;
+import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.service.JobFilterService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestTemplate;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.StreamSupport;
+
+@Service
+public class RocketJobsScraperService implements JobScraper {
+
+    private static final Logger log = LoggerFactory.getLogger(RocketJobsScraperService.class);
+    private static final String BASE_URL   = "https://rocketjobs.pl";
+    private static final String OFFERS_URL = BASE_URL + "/api/candidate-api/offers";
+    private static final int    PAGE_SIZE  = 50;
+    private static final int    MAX_PAGES  = 10;   // cap at 500 offers per run
+
+    private final JobFilterService filterService;
+    private final JobSearcherProperties properties;
+    private final RestTemplate restTemplate;
+    private final ObjectMapper objectMapper;
+
+    public RocketJobsScraperService(JobFilterService filterService,
+                                    JobSearcherProperties properties,
+                                    RestTemplate restTemplate,
+                                    ObjectMapper objectMapper) {
+        this.filterService = filterService;
+        this.properties    = properties;
+        this.restTemplate  = restTemplate;
+        this.objectMapper  = objectMapper;
+    }
+
+    @Override
+    public List<JobPosting> fetchJobs() {
+        JobSearcherProperties.ScraperConfig config = properties.getScrapers().getRocketjobs();
+        if (!config.isEnabled()) return List.of();
+
+        List<String> filter = filterService.parse(properties.getSearch().getFilter());
+        List<JobPosting> result = new ArrayList<>();
+        Long cursor = null;
+        int page = 0;
+
+        while (page < MAX_PAGES) {
+            String url = buildUrl(cursor);
+            JsonNode body = fetch(url);
+            if (body == null) break;
+
+            JsonNode data = body.path("data");
+            if (!data.isArray() || data.size() == 0) break;
+
+            for (JsonNode node : data) {
+                JobPosting job = parseOffer(node);
+                if (job == null) continue;
+
+                String searchText = job.getTitle()
+                        + " " + job.getCompany()
+                        + " " + job.getLocation()
+                        + " " + (job.getSkills() != null ? job.getSkills() : "");
+
+                if (filterService.matches(searchText, filter)) {
+                    result.add(job);
+                }
+            }
+
+            // cursor-based pagination: meta.next.cursor is null when last page
+            JsonNode nextCursor = body.path("meta").path("next").path("cursor");
+            if (nextCursor.isNull() || nextCursor.isMissingNode()) break;
+            cursor = nextCursor.asLong();
+            page++;
+        }
+
+        log.info("RocketJobs: fetched {} pages, {} jobs passed filter", page + 1, result.size());
+        return result;
+    }
+
+    private String buildUrl(Long cursor) {
+        String url = OFFERS_URL + "?pageSize=" + PAGE_SIZE;
+        if (cursor != null) url += "&cursor=" + cursor;
+        return url;
+    }
+
+    private JsonNode fetch(String url) {
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+            headers.set("Accept", "application/json");
+            headers.set("Referer", BASE_URL + "/oferty-pracy");
+
+            ResponseEntity<String> resp = restTemplate.exchange(
+                    url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+
+            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
+                log.warn("RocketJobs: HTTP {} for [{}]", resp.getStatusCode(), url);
+                return null;
+            }
+            return objectMapper.readTree(resp.getBody());
+
+        } catch (Exception e) {
+            log.error("RocketJobs: failed to fetch [{}]: {}", url, e.getMessage());
+            return null;
+        }
+    }
+
+    private JobPosting parseOffer(JsonNode node) {
+        String guid  = node.path("guid").asText(null);
+        String title = node.path("title").asText(null);
+        if (guid == null || guid.isBlank() || title == null || title.isBlank()) return null;
+
+        String slug    = node.path("slug").asText(guid);
+        String company = node.path("companyName").asText(null);
+
+        // location: remote or city name
+        String workplaceType = node.path("workplaceType").asText("");
+        String location = "remote".equalsIgnoreCase(workplaceType)
+                ? "Remote"
+                : node.path("city").asText(null);
+
+        // salary: pick PLN entry first, fall back to first entry
+        String salary = parseSalary(node.path("employmentTypes"));
+
+        // skills: requiredSkills[].name
+        String skills = parseSkills(node.path("requiredSkills"));
+
+        String url = BASE_URL + "/oferta-pracy/" + slug;
+
+        JobPosting job = new JobPosting();
+        job.setJobId("rocketjobs-" + guid);
+        job.setTitle(title);
+        job.setCompany(company);
+        job.setLocation(location);
+        job.setUrl(url);
+        job.setSource("RocketJobs");
+        job.setSalary(salary);
+        job.setSkills(skills);
+        job.setDiscoveredAt(LocalDateTime.now());
+        job.setNotified(false);
+        return job;
+    }
+
+    private String parseSalary(JsonNode employmentTypes) {
+        if (!employmentTypes.isArray() || employmentTypes.size() == 0) return null;
+
+        // prefer the "original" currency entry (not a conversion)
+        JsonNode preferred = null;
+        for (JsonNode et : employmentTypes) {
+            if ("original".equals(et.path("currencySource").asText())) {
+                preferred = et;
+                break;
+            }
+        }
+        if (preferred == null) preferred = employmentTypes.get(0);
+
+        int from     = preferred.path("from").asInt(0);
+        int to       = preferred.path("to").asInt(0);
+        String cur   = preferred.path("currency").asText("PLN");
+        String type  = preferred.path("type").asText("");
+        String unit  = preferred.path("unit").asText("");
+
+        if (from == 0 && to == 0) return null;
+
+        String salary = from + "–" + to + " " + cur;
+        if (!unit.isBlank() && !"Month".equalsIgnoreCase(unit)) salary += "/" + unit.toLowerCase();
+        if (!type.isBlank()) salary += " (" + type + ")";
+        return salary;
+    }
+
+    private String parseSkills(JsonNode requiredSkills) {
+        if (!requiredSkills.isArray() || requiredSkills.size() == 0) return null;
+
+        String skills = StreamSupport.stream(requiredSkills.spliterator(), false)
+                .map(s -> s.path("name").asText("").trim())
+                .filter(s -> !s.isBlank())
+                .collect(Collectors.joining(", "));
+
+        return skills.isBlank() ? null : skills;
+    }
+}

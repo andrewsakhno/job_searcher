@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Job Vacancies</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { background: #f8f9fa; }
+        .table th { white-space: nowrap; }
+        .salary-badge { font-size: 0.8rem; }
+        tr.removing { transition: opacity 0.3s; opacity: 0; }
+        .skill-badge { font-size: 0.7rem; margin: 1px; }
+        .skills-cell { max-width: 260px; }
+        tr.row-applied { background-color: #d1e7dd !important; }
+        tr.row-dismissed td { color: #adb5bd !important; }
+        tr.row-dismissed a { color: #adb5bd !important; pointer-events: none; }
+        tr.row-dismissed .badge { opacity: 0.4; }
+
+        /* Sticky last 2 columns */
+        .sticky-r { position: sticky; z-index: 1; }
+        th.sticky-r  { background: #212529; }
+        td.sticky-r  { background: #fff; }
+        tr.row-applied   td.sticky-r { background: #d1e7dd; }
+        tr.row-dismissed td.sticky-r { background: #fff; }
+        .table-hover tbody tr:hover td.sticky-r { background: #f0f0f0; }
+        .sticky-r-actions   { right: 0;      min-width: 145px; }
+        .sticky-r-discovered{ right: 145px;  min-width: 130px; border-left: 1px solid #dee2e6; }
+    </style>
+</head>
+<body>
+
+<nav class="navbar navbar-dark bg-dark mb-4">
+    <div class="container-fluid">
+        <span class="navbar-brand fw-bold">Job Search Agent</span>
+        <div class="d-flex align-items-center gap-3">
+            <span id="searchStatus" class="small text-secondary"></span>
+            <button id="searchBtn" class="btn btn-success" onclick="triggerSearch()">
+                <span id="searchSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Search Vacancies
+            </button>
+        </div>
+    </div>
+</nav>
+
+<div class="container-fluid">
+
+    <!-- Filter -->
+    <form method="get" action="/vacancies" class="mb-4">
+        <div class="input-group">
+            <input type="text" class="form-control" name="keyword" th:value="${keyword}"
+                   placeholder="Filter by title (e.g. Java, Spring)...">
+            <button class="btn btn-primary" type="submit">Filter</button>
+            <a class="btn btn-outline-secondary" href="/vacancies">Clear</a>
+        </div>
+    </form>
+
+    <!-- Stats -->
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <span class="text-muted small">
+            Showing <strong th:text="${jobs.numberOfElements}"></strong>
+            of <strong id="totalCount" th:text="${jobs.totalElements}"></strong> vacancies
+            <span th:if="${not #strings.isEmpty(keyword)}">
+                for "<strong th:text="${keyword}"></strong>"
+            </span>
+        </span>
+    </div>
+
+    <!-- Empty state -->
+    <div th:if="${jobs.totalElements == 0}" class="text-center py-5 text-muted">
+        <h5>No vacancies yet</h5>
+        <p>Click <strong>Search Vacancies</strong> to run the agent now.</p>
+    </div>
+
+    <!-- Table -->
+    <div th:if="${jobs.totalElements > 0}" class="table-responsive">
+        <table class="table table-hover align-middle bg-white rounded shadow-sm">
+            <thead class="table-dark">
+            <tr>
+                <th>Title</th>
+                <th>Company</th>
+                <th>Location</th>
+                <th>Salary</th>
+                <th>Source</th>
+                <th>Skills</th>
+                <th>Recruiter</th>
+                <th class="sticky-r sticky-r-discovered">Discovered</th>
+                <th class="sticky-r sticky-r-actions text-center">Actions</th>
+            </tr>
+            </thead>
+            <tbody>
+            <tr th:each="job : ${jobs}" th:id="|row-${job.jobId}|"
+                th:classappend="${job.applied} ? 'row-applied' : (${job.dismissed} ? 'row-dismissed' : '')"
+                th:attr="data-url=${job.url}">
+                <td>
+                    <a th:href="${job.url}" th:text="${job.title}"
+                       target="_blank" rel="noopener noreferrer"
+                       class="fw-semibold text-decoration-none"></a>
+                </td>
+                <td th:text="${job.company}"></td>
+                <td th:text="${job.location}"></td>
+                <td>
+                    <span th:if="${job.salary != null and !#strings.isEmpty(job.salary)}"
+                          class="badge bg-success salary-badge" th:text="${job.salary}"></span>
+                    <span th:unless="${job.salary != null and !#strings.isEmpty(job.salary)}"
+                          class="text-muted small">—</span>
+                </td>
+                <td><span class="badge bg-secondary" th:text="${job.source}"></span></td>
+                <td class="skills-cell">
+                    <span th:if="${job.skills != null and !#strings.isEmpty(job.skills)}">
+                        <span th:each="skill : ${#strings.arraySplit(job.skills, ',')}"
+                              class="badge bg-light text-dark border skill-badge"
+                              th:text="${#strings.trim(skill)}"></span>
+                    </span>
+                    <span th:unless="${job.skills != null and !#strings.isEmpty(job.skills)}"
+                          class="text-muted small">—</span>
+                </td>
+                <td>
+                    <input type="text" class="form-control form-control-sm recruiter-input"
+                           th:value="${job.recruiter}"
+                           th:attr="data-id=${job.jobId}"
+                           placeholder="Agency / recruiter..."
+                           style="min-width:130px">
+                </td>
+                <td class="text-muted small sticky-r sticky-r-discovered"
+                    th:text="${job.discoveredAt != null ? #temporals.format(job.discoveredAt, 'dd.MM.yyyy HH:mm') : ''}"></td>
+                <td class="text-nowrap text-center sticky-r sticky-r-actions">
+                    <button class="btn btn-sm btn-outline-success me-1 apply-btn"
+                            th:attr="data-id=${job.jobId}"
+                            th:disabled="${job.applied or job.dismissed}">Apply</button>
+                    <button class="btn btn-sm btn-outline-danger delete-btn"
+                            th:attr="data-id=${job.jobId}"
+                            th:disabled="${job.dismissed}">Delete</button>
+                </td>
+            </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Pagination -->
+    <nav th:if="${totalPages > 1}" id="paginationNav"
+         th:attr="data-current=${currentPage},data-total=${totalPages}"
+         aria-label="Vacancies pagination" style="width:fit-content;margin:1rem auto">
+        <ul class="pagination mb-0">
+            <li class="page-item" th:classappend="${currentPage == 0} ? disabled">
+                <a class="page-link" th:href="@{/vacancies(page=${currentPage - 1}, keyword=${keyword})}">&#8592;</a>
+            </li>
+            <li class="page-item page-num-item"
+                th:each="i : ${#numbers.sequence(0, totalPages - 1)}"
+                th:classappend="${i == currentPage} ? active"
+                th:attr="data-page=${i}">
+                <a class="page-link"
+                   th:href="@{/vacancies(page=${i}, keyword=${keyword})}"
+                   th:text="${i + 1}"></a>
+            </li>
+            <li class="page-item" th:classappend="${currentPage == totalPages - 1} ? disabled">
+                <a class="page-link" th:href="@{/vacancies(page=${currentPage + 1}, keyword=${keyword})}">&#8594;</a>
+            </li>
+        </ul>
+    </nav>
+
+</div>
+
+<script>
+    async function triggerSearch() {
+        const btn = document.getElementById('searchBtn');
+        const spinner = document.getElementById('searchSpinner');
+        const status = document.getElementById('searchStatus');
+
+        btn.disabled = true;
+        spinner.classList.remove('d-none');
+        status.textContent = 'Searching...';
+        status.className = 'small text-warning';
+
+        try {
+            const resp = await fetch('/api/jobs/search', {method: 'POST'});
+            if (!resp.ok) throw new Error('Server error ' + resp.status);
+            const data = await resp.json();
+
+            status.textContent = data.newJobs > 0
+                ? `Found ${data.newJobs} new job(s)! Refreshing...`
+                : 'Search complete. Refreshing...';
+            status.className = data.newJobs > 0 ? 'small text-success' : 'small text-secondary';
+            setTimeout(() => window.location.reload(), 1000);
+        } catch (e) {
+            status.textContent = 'Error: ' + e.message;
+            status.className = 'small text-danger';
+            btn.disabled = false;
+            spinner.classList.add('d-none');
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        document.querySelectorAll('.recruiter-input').forEach(input => {
+            let originalValue = input.value;
+
+            input.addEventListener('blur', async function () {
+                if (this.value === originalValue) return;
+                const jobId = this.dataset.id;
+                try {
+                    await fetch('/api/jobs/recruiter?jobId=' + encodeURIComponent(jobId), {
+                        method: 'PATCH',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({recruiter: this.value})
+                    });
+                    originalValue = this.value;
+                    this.classList.add('border-success');
+                    setTimeout(() => this.classList.remove('border-success'), 1500);
+                } catch (e) {
+                    this.classList.add('border-danger');
+                }
+            });
+
+            input.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter') this.blur();
+                if (e.key === 'Escape') { this.value = originalValue; this.blur(); }
+            });
+        });
+
+        document.querySelectorAll('.apply-btn').forEach(btn => {
+            btn.addEventListener('click', async function () {
+                const jobId = this.dataset.id;
+                const row = document.getElementById('row-' + jobId);
+                try {
+                    const resp = await fetch('/api/jobs/apply?jobId=' + encodeURIComponent(jobId), {method: 'PATCH'});
+                    if (!resp.ok) throw new Error('Status ' + resp.status);
+
+                    window.open(row.dataset.url, '_blank', 'noopener,noreferrer');
+                    row.classList.remove('row-dismissed');
+                    row.classList.add('row-applied');
+                    this.disabled = true;
+                    row.querySelector('.delete-btn').disabled = true;
+                } catch (e) {
+                    alert('Failed to mark as applied: ' + e.message);
+                }
+            });
+        });
+
+        document.querySelectorAll('.delete-btn').forEach(btn => {
+            btn.addEventListener('click', async function () {
+                const jobId = this.dataset.id;
+                try {
+                    const resp = await fetch('/api/jobs/dismiss?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
+                    if (!resp.ok) throw new Error('Status ' + resp.status);
+
+                    const row = document.getElementById('row-' + jobId);
+                    row.classList.remove('row-applied');
+                    row.classList.add('row-dismissed');
+                    this.disabled = true;
+                    row.querySelector('.apply-btn').disabled = true;
+                } catch (e) {
+                    alert('Failed to dismiss: ' + e.message);
+                }
+            });
+        });
+    });
+
+    function adaptPagination() {
+        const nav = document.getElementById('paginationNav');
+        if (!nav) return;
+        const ul = nav.querySelector('ul');
+        ul.querySelectorAll('.page-ellipsis').forEach(e => e.remove());
+
+        const current = parseInt(nav.dataset.current);
+        const total   = parseInt(nav.dataset.total);
+        const w = window.innerWidth;
+        const delta = w < 480 ? 1 : w < 768 ? 2 : w < 1200 ? 3 : 5;
+
+        let lastShown = null;
+        ul.querySelectorAll('.page-num-item').forEach(item => {
+            const p = parseInt(item.dataset.page);
+            const show = p === 0 || p === total - 1 || Math.abs(p - current) <= delta;
+            item.hidden = !show;
+            if (show) {
+                if (lastShown !== null && p - lastShown > 1) {
+                    const el = document.createElement('li');
+                    el.className = 'page-item disabled page-ellipsis';
+                    el.innerHTML = '<span class="page-link px-2">…</span>';
+                    ul.insertBefore(el, item);
+                }
+                lastShown = p;
+            }
+        });
+    }
+
+    adaptPagination();
+    window.addEventListener('resize', adaptPagination);
+</script>
+</body>
+</html>

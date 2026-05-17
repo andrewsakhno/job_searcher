@@ -1,0 +1,88 @@
+package com.jobsearcher.model;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+import java.time.LocalDateTime;
+
+@Entity
+@Table(name = "job_postings")
+public class JobPosting {
+
+    @Id
+    private String jobId;
+    private String title;
+    private String company;
+    private String location;
+
+    @Column(length = 1000)
+    private String url;
+
+    private String source;
+    private String salary;
+
+    @Column(name = "discovered_at")
+    private LocalDateTime discoveredAt;
+
+    private boolean notified;
+
+    private String recruiter;
+
+    @Column(length = 2000)
+    private String skills;
+
+    @Column(columnDefinition = "TEXT")
+    private String description;
+
+    @Column(columnDefinition = "boolean")
+    private Boolean applied;
+
+    @Column(columnDefinition = "boolean")
+    private Boolean dismissed;
+
+    public JobPosting() {}
+
+    public String getJobId() { return jobId; }
+    public void setJobId(String jobId) { this.jobId = jobId; }
+
+    public String getTitle() { return title; }
+    public void setTitle(String title) { this.title = title; }
+
+    public String getCompany() { return company; }
+    public void setCompany(String company) { this.company = company; }
+
+    public String getLocation() { return location; }
+    public void setLocation(String location) { this.location = location; }
+
+    public String getUrl() { return url; }
+    public void setUrl(String url) { this.url = url; }
+
+    public String getSource() { return source; }
+    public void setSource(String source) { this.source = source; }
+
+    public String getSalary() { return salary; }
+    public void setSalary(String salary) { this.salary = salary; }
+
+    public LocalDateTime getDiscoveredAt() { return discoveredAt; }
+    public void setDiscoveredAt(LocalDateTime discoveredAt) { this.discoveredAt = discoveredAt; }
+
+    public boolean isNotified() { return notified; }
+    public void setNotified(boolean notified) { this.notified = notified; }
+
+    public String getRecruiter() { return recruiter; }
+    public void setRecruiter(String recruiter) { this.recruiter = recruiter; }
+
+    public String getSkills() { return skills; }
+    public void setSkills(String skills) { this.skills = skills; }
+
+    public String getDescription() { return description; }
+    public void setDescription(String description) { this.description = description; }
+
+    public boolean isApplied() { return Boolean.TRUE.equals(applied); }
+    public void setApplied(Boolean applied) { this.applied = applied; }
+
+    public boolean isDismissed() { return Boolean.TRUE.equals(dismissed); }
+    public void setDismissed(Boolean dismissed) { this.dismissed = dismissed; }
+}
