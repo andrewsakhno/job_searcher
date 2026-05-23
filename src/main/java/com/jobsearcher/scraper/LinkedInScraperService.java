@@ -2,7 +2,6 @@ package com.jobsearcher.scraper;
 
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
-import com.jobsearcher.service.JobFilterService;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -26,11 +25,9 @@ public class LinkedInScraperService implements JobScraper {
     // e.g., https://pl.linkedin.com/jobs/view/java-developer-freelance-at-netguru-4399856815
     private static final Pattern JOB_ID_PATTERN = Pattern.compile("/jobs/view/([^/?]+)");
 
-    private final JobFilterService filterService;
     private final JobSearcherProperties properties;
 
-    public LinkedInScraperService(JobFilterService filterService, JobSearcherProperties properties) {
-        this.filterService = filterService;
+    public LinkedInScraperService(JobSearcherProperties properties) {
         this.properties = properties;
     }
 
@@ -39,15 +36,14 @@ public class LinkedInScraperService implements JobScraper {
         JobSearcherProperties.ScraperConfig config = properties.getScrapers().getLinkedin();
         if (!config.isEnabled()) return List.of();
 
-        List<String> filter = filterService.parse(properties.getSearch().getFilter());
         List<JobPosting> all = new ArrayList<>();
         for (String url : config.getUrls()) {
-            all.addAll(scrapeUrl(url, filter));
+            all.addAll(scrapeUrl(url));
         }
         return all;
     }
 
-    private List<JobPosting> scrapeUrl(String searchUrl, List<String> filter) {
+    private List<JobPosting> scrapeUrl(String searchUrl) {
         try {
             Document doc = Jsoup.connect(searchUrl)
                     .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
@@ -58,21 +54,16 @@ public class LinkedInScraperService implements JobScraper {
 
             Elements cards = doc.select("li");
 
-            List<JobPosting> parsed = cards.stream()
+            List<JobPosting> result = cards.stream()
                     .map(this::parseCard)
                     .filter(job -> job != null)
                     .collect(Collectors.toList());
 
-            List<JobPosting> result = new ArrayList<>();
-            for (JobPosting job : parsed) {
-                String filterText = job.getTitle() + " " + job.getCompany() + " " + job.getLocation();
-                if (!filterService.matches(filterText, filter)) continue;
-
+            for (JobPosting job : result) {
                 job.setDescription(fetchDescription(job.getUrl()));
-                result.add(job);
             }
 
-            log.info("LinkedIn [{}]: {} items, {} passed filter", searchUrl, cards.size(), result.size());
+            log.info("LinkedIn [{}]: {} items", searchUrl, result.size());
             return result;
 
         } catch (Exception e) {

@@ -5,6 +5,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import java.util.ArrayList;
 import java.util.List;
 
+
 @ConfigurationProperties(prefix = "job-searcher")
 public class JobSearcherProperties {
 
@@ -39,9 +40,17 @@ public class JobSearcherProperties {
     public static class Search {
         /** Filter: comma-separated words to search in job description. Example: "spring, hibernate, kafka" */
         private String filter = "";
+        private List<String> locations = new ArrayList<>();
+        private List<String> skills = new ArrayList<>();
 
         public String getFilter() { return filter; }
         public void setFilter(String filter) { this.filter = filter; }
+
+        public List<String> getLocations() { return locations; }
+        public void setLocations(List<String> locations) { this.locations = locations; }
+
+        public List<String> getSkills() { return skills; }
+        public void setSkills(List<String> skills) { this.skills = skills; }
     }
 
     public static class Schedule {

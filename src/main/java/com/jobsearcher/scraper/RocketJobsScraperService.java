@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
-import com.jobsearcher.service.JobFilterService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpEntity;
@@ -29,16 +28,13 @@ public class RocketJobsScraperService implements JobScraper {
     private static final int    PAGE_SIZE  = 50;
     private static final int    MAX_PAGES  = 10;   // cap at 500 offers per run
 
-    private final JobFilterService filterService;
     private final JobSearcherProperties properties;
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
 
-    public RocketJobsScraperService(JobFilterService filterService,
-                                    JobSearcherProperties properties,
+    public RocketJobsScraperService(JobSearcherProperties properties,
                                     RestTemplate restTemplate,
                                     ObjectMapper objectMapper) {
-        this.filterService = filterService;
         this.properties    = properties;
         this.restTemplate  = restTemplate;
         this.objectMapper  = objectMapper;
@@ -49,7 +45,6 @@ public class RocketJobsScraperService implements JobScraper {
         JobSearcherProperties.ScraperConfig config = properties.getScrapers().getRocketjobs();
         if (!config.isEnabled()) return List.of();
 
-        List<String> filter = filterService.parse(properties.getSearch().getFilter());
         List<JobPosting> result = new ArrayList<>();
         Long cursor = null;
         int page = 0;
@@ -64,14 +59,7 @@ public class RocketJobsScraperService implements JobScraper {
 
             for (JsonNode node : data) {
                 JobPosting job = parseOffer(node);
-                if (job == null) continue;
-
-                String searchText = job.getTitle()
-                        + " " + job.getCompany()
-                        + " " + job.getLocation()
-                        + " " + (job.getSkills() != null ? job.getSkills() : "");
-
-                if (filterService.matches(searchText, filter)) {
+                if (job != null) {
                     result.add(job);
                 }
             }
@@ -83,7 +71,7 @@ public class RocketJobsScraperService implements JobScraper {
             page++;
         }
 
-        log.info("RocketJobs: fetched {} pages, {} jobs passed filter", page + 1, result.size());
+        log.info("RocketJobs: fetched {} pages, {} jobs", page + 1, result.size());
         return result;
     }
 

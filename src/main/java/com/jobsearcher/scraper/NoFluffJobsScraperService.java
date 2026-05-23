@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
-import com.jobsearcher.service.JobFilterService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpEntity;
@@ -26,16 +25,13 @@ public class NoFluffJobsScraperService implements JobScraper {
     private static final Logger log = LoggerFactory.getLogger(NoFluffJobsScraperService.class);
     private static final String BASE_URL = "https://nofluffjobs.com";
 
-    private final JobFilterService filterService;
     private final JobSearcherProperties properties;
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
 
-    public NoFluffJobsScraperService(JobFilterService filterService,
-                                     JobSearcherProperties properties,
+    public NoFluffJobsScraperService(JobSearcherProperties properties,
                                      RestTemplate restTemplate,
                                      ObjectMapper objectMapper) {
-        this.filterService = filterService;
         this.properties = properties;
         this.restTemplate = restTemplate;
         this.objectMapper = objectMapper;
@@ -46,15 +42,14 @@ public class NoFluffJobsScraperService implements JobScraper {
         JobSearcherProperties.ScraperConfig config = properties.getScrapers().getNofluffjobs();
         if (!config.isEnabled()) return List.of();
 
-        List<String> filter = filterService.parse(properties.getSearch().getFilter());
         List<JobPosting> all = new ArrayList<>();
         for (String url : config.getUrls()) {
-            all.addAll(fetchFromApi(url, filter));
+            all.addAll(fetchFromApi(url));
         }
         return all;
     }
 
-    private List<JobPosting> fetchFromApi(String apiUrl, List<String> filter) {
+    private List<JobPosting> fetchFromApi(String apiUrl) {
         try {
             HttpHeaders headers = new HttpHeaders();
             headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
@@ -82,15 +77,11 @@ public class NoFluffJobsScraperService implements JobScraper {
             for (JsonNode node : postings) {
                 JobPosting job = parsePosting(node);
                 if (job != null) {
-                    String searchText = job.getTitle() + " " + job.getCompany() + " " + job.getLocation()
-                            + " " + node.path("technology").toString();
-                    if (filterService.matches(searchText, filter)) {
-                        result.add(job);
-                    }
+                    result.add(job);
                 }
             }
 
-            log.info("NoFluffJobs [{}]: {} postings, {} passed filter", apiUrl, postings.size(), result.size());
+            log.info("NoFluffJobs [{}]: {} postings", apiUrl, postings.size());
             return result;
 
         } catch (Exception e) {

@@ -21,15 +21,18 @@ public class JobSearchAgentService {
     private final JobPostingRepository repository;
     private final TelegramNotificationService telegramService;
     private final JobSearcherProperties properties;
+    private final JobFilterService jobFilterService;
 
     public JobSearchAgentService(List<JobScraper> scrapers,
                                  JobPostingRepository repository,
                                  TelegramNotificationService telegramService,
-                                 JobSearcherProperties properties) {
+                                 JobSearcherProperties properties,
+                                 JobFilterService jobFilterService) {
         this.scrapers = scrapers;
         this.repository = repository;
         this.telegramService = telegramService;
         this.properties = properties;
+        this.jobFilterService = jobFilterService;
     }
 
     @Scheduled(
@@ -53,8 +56,12 @@ public class JobSearchAgentService {
                 .flatMap(scraper -> scraper.fetchJobs().stream())
                 .toList();
 
+        List<JobPosting> filteredCandidates = candidates.stream()
+                .filter(jobFilterService::shouldInclude)
+                .toList();
+
         int saved = 0;
-        for (JobPosting job : candidates) {
+        for (JobPosting job : filteredCandidates) {
             if (repository.existsById(job.getJobId())) {
                 if (job.getSkills() != null && !job.getSkills().isBlank()) {
                     repository.updateSkillsIfMissing(job.getJobId(), job.getSkills());
@@ -66,7 +73,8 @@ public class JobSearchAgentService {
             saved++;
         }
 
-        log.info("Cycle complete. Checked {} offers, saved {} new jobs.", candidates.size(), saved);
+        log.info("Cycle complete. Checked {} offers, found {} matching, saved {} new jobs.",
+                candidates.size(), filteredCandidates.size(), saved);
         return saved;
     }
 }

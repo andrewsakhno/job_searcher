@@ -1,38 +1,82 @@
 package com.jobsearcher.service;
 
+import com.jobsearcher.config.JobSearcherProperties;
+import com.jobsearcher.model.JobPosting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 
-/**
- * Parses and applies job filters from application.yml.
- * Syntax: "word1, word2, word3" (case-insensitive, comma-separated).
- * A job passes if its text contains any of the listed words. Empty filter passes everything.
- */
 @Service
 public class JobFilterService {
 
     private static final Logger log = LoggerFactory.getLogger(JobFilterService.class);
 
-    public List<String> parse(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return List.of();
-        }
-        List<String> terms = Arrays.stream(raw.split(","))
-                .map(String::strip)
-                .filter(s -> !s.isBlank())
-                .map(String::toLowerCase)
-                .toList();
-        log.info("Job filter terms: {}", terms);
-        return terms;
+    private final JobSearcherProperties properties;
+
+    public JobFilterService(JobSearcherProperties properties) {
+        this.properties = properties;
     }
 
-    public boolean matches(String text, List<String> terms) {
-        if (terms.isEmpty()) return true;
-        String lower = text.toLowerCase();
-        return terms.stream().anyMatch(lower::contains);
+    public boolean shouldInclude(JobPosting job) {
+        return matchesLocation(job.getLocation()) && matchesSkills(job.getSkills());
+    }
+
+    private boolean matchesLocation(String location) {
+        if (location == null || location.isBlank()) {
+            return true; // No location specified, so we can't filter it out
+        }
+        List<String> locations = properties.getSearch().getLocations();
+        if (locations == null || locations.isEmpty()) {
+            return true;
+        }
+
+        List<String> included = locations.stream()
+                .filter(loc -> !loc.startsWith("-"))
+                .map(String::toLowerCase)
+                .collect(Collectors.toList());
+
+        List<String> excluded = locations.stream()
+                .filter(loc -> loc.startsWith("-"))
+                .map(loc -> loc.substring(1).toLowerCase())
+                .collect(Collectors.toList());
+
+        String lowerCaseLocation = location.toLowerCase();
+
+        if (!excluded.isEmpty() && excluded.stream().anyMatch(lowerCaseLocation::contains)) {
+            return false;
+        }
+
+        return included.isEmpty() || included.stream().anyMatch(lowerCaseLocation::contains);
+    }
+
+    private boolean matchesSkills(String skills) {
+        if (skills == null || skills.isBlank()) {
+            return true; // No skills specified, so we can't filter it out
+        }
+        List<String> requiredSkills = properties.getSearch().getSkills();
+        if (requiredSkills == null || requiredSkills.isEmpty()) {
+            return true;
+        }
+
+        List<String> included = requiredSkills.stream()
+                .filter(skill -> !skill.startsWith("-"))
+                .map(String::toLowerCase)
+                .collect(Collectors.toList());
+
+        List<String> excluded = requiredSkills.stream()
+                .filter(skill -> skill.startsWith("-"))
+                .map(skill -> skill.substring(1).toLowerCase())
+                .collect(Collectors.toList());
+
+        String lowerCaseSkills = skills.toLowerCase();
+
+        if (!excluded.isEmpty() && excluded.stream().anyMatch(lowerCaseSkills::contains)) {
+            return false;
+        }
+
+        return included.isEmpty() || included.stream().allMatch(lowerCaseSkills::contains);
     }
 }

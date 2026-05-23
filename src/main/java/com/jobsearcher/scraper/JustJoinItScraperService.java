@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
-import com.jobsearcher.service.JobFilterService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpEntity;
@@ -29,16 +28,13 @@ public class JustJoinItScraperService implements JobScraper {
     private static final int    PAGE_SIZE = 100;
     private static final int    MAX_ITEMS = 1000;
 
-    private final JobFilterService filterService;
     private final JobSearcherProperties properties;
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
 
-    public JustJoinItScraperService(JobFilterService filterService,
-                                    JobSearcherProperties properties,
+    public JustJoinItScraperService(JobSearcherProperties properties,
                                     RestTemplate restTemplate,
                                     ObjectMapper objectMapper) {
-        this.filterService  = filterService;
         this.properties     = properties;
         this.restTemplate   = restTemplate;
         this.objectMapper   = objectMapper;
@@ -48,7 +44,6 @@ public class JustJoinItScraperService implements JobScraper {
     public List<JobPosting> fetchJobs() {
         if (!properties.getScrapers().getJustjoinit().isEnabled()) return List.of();
 
-        List<String> filter = filterService.parse(properties.getSearch().getFilter());
         List<JobPosting> result = new ArrayList<>();
         int from = 0;
 
@@ -61,10 +56,7 @@ public class JustJoinItScraperService implements JobScraper {
 
             for (JsonNode node : data) {
                 JobPosting job = parseOffer(node);
-                if (job == null) continue;
-                String searchText = job.getTitle()
-                        + " " + (job.getSkills() != null ? job.getSkills() : "");
-                if (filterService.matches(searchText, filter)) {
+                if (job != null) {
                     result.add(job);
                 }
             }
@@ -74,7 +66,7 @@ public class JustJoinItScraperService implements JobScraper {
             from = nextCursor.asInt();
         }
 
-        log.info("JustJoinIt API: fetched up to offset {}, {} jobs passed filter", from, result.size());
+        log.info("JustJoinIt API: fetched up to offset {}, {} jobs", from, result.size());
         return result;
     }
 

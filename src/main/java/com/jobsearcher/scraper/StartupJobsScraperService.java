@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
-import com.jobsearcher.service.JobFilterService;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -45,16 +44,13 @@ public class StartupJobsScraperService implements JobScraper {
     private static final int    PAGE_SIZE   = 50;
     private static final int    MAX_PAGES   = 10;
 
-    private final JobFilterService filterService;
     private final JobSearcherProperties properties;
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
 
-    public StartupJobsScraperService(JobFilterService filterService,
-                                     JobSearcherProperties properties,
+    public StartupJobsScraperService(JobSearcherProperties properties,
                                      RestTemplate restTemplate,
                                      ObjectMapper objectMapper) {
-        this.filterService = filterService;
         this.properties    = properties;
         this.restTemplate  = restTemplate;
         this.objectMapper  = objectMapper;
@@ -65,16 +61,15 @@ public class StartupJobsScraperService implements JobScraper {
         JobSearcherProperties.ScraperConfig config = properties.getScrapers().getStartupjobs();
         if (!config.isEnabled()) return List.of();
 
-        List<String> filter = filterService.parse(properties.getSearch().getFilter());
         List<JobPosting> all = new ArrayList<>();
 
         for (String pageUrl : config.getUrls()) {
-            all.addAll(scrapeUrl(pageUrl, filter));
+            all.addAll(scrapeUrl(pageUrl));
         }
         return all;
     }
 
-    private List<JobPosting> scrapeUrl(String pageUrl, List<String> filter) {
+    private List<JobPosting> scrapeUrl(String pageUrl) {
         // 1. Fetch page to get Algolia credentials (key has validUntil — must refresh each run)
         AlgoliaCredentials creds = fetchCredentials(pageUrl);
         if (creds == null) return List.of();
@@ -93,14 +88,7 @@ public class StartupJobsScraperService implements JobScraper {
 
             for (JsonNode hit : hits) {
                 JobPosting job = parseHit(hit);
-                if (job == null) continue;
-
-                String searchText = job.getTitle()
-                        + " " + job.getCompany()
-                        + " " + job.getLocation()
-                        + " " + (job.getSkills() != null ? job.getSkills() : "");
-
-                if (filterService.matches(searchText, filter)) {
+                if (job != null) {
                     result.add(job);
                 }
             }
@@ -110,7 +98,7 @@ public class StartupJobsScraperService implements JobScraper {
             page++;
         }
 
-        log.info("Startup.jobs [{}]: {} jobs passed filter", query, result.size());
+        log.info("Startup.jobs [{}]: {} jobs", query, result.size());
         return result;
     }
 

@@ -26,7 +26,11 @@ job-searcher:
   search:
     # Filter applied to the full card text (title + company + skills + city)
     # "+word" = must be present, "-word" = must not be present (case-insensitive)
-    filter: "java, spring, developer"
+    filter: "java, spring, developer, -quality, -german"
+    # Locations to include/exclude. Prefix with '-' to exclude. Example: Berlin,-Munich
+    locations: ["-warsaw", "-Lisbon"]
+    # Skills to require/exclude. Prefix with '-' to exclude. Example: Java,Spring,-PHP
+    skills: []
 
   scrapers:
     justjoinit:
