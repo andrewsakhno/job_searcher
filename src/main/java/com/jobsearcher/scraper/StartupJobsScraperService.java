@@ -84,7 +84,7 @@ public class StartupJobsScraperService implements JobScraper {
 
         while (page < MAX_PAGES) {
             JsonNode hits = queryAlgolia(creds, query, page);
-            if (hits == null || !hits.isArray() || hits.size() == 0) break;
+            if (hits == null || !hits.isArray() || hits.isEmpty()) break;
 
             for (JsonNode hit : hits) {
                 JobPosting job = parseHit(hit);
@@ -192,7 +192,7 @@ public class StartupJobsScraperService implements JobScraper {
         // skills: _tags contains technology/role tags like ["Developer","Java","Spring"]
         JsonNode tags = hit.path("_tags");
         String skills = null;
-        if (tags.isArray() && tags.size() > 0) {
+        if (tags.isArray() && !tags.isEmpty()) {
             skills = StreamSupport.stream(tags.spliterator(), false)
                     .map(t -> t.asText("").trim())
                     .filter(s -> !s.isBlank())

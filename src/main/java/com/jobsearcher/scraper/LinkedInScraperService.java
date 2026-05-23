@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -56,7 +57,7 @@ public class LinkedInScraperService implements JobScraper {
 
             List<JobPosting> result = cards.stream()
                     .map(this::parseCard)
-                    .filter(job -> job != null)
+                    .filter(Objects::nonNull)
                     .collect(Collectors.toList());
 
             for (JobPosting job : result) {

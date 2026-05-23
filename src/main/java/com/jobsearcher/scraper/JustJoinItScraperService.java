@@ -52,7 +52,7 @@ public class JustJoinItScraperService implements JobScraper {
             if (body == null) break;
 
             JsonNode data = body.path("data");
-            if (!data.isArray() || data.size() == 0) break;
+            if (!data.isArray() || data.isEmpty()) break;
 
             for (JsonNode node : data) {
                 JobPosting job = parseOffer(node);

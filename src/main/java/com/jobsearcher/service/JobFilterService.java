@@ -36,12 +36,12 @@ public class JobFilterService {
         List<String> included = locations.stream()
                 .filter(loc -> !loc.startsWith("-"))
                 .map(String::toLowerCase)
-                .collect(Collectors.toList());
+                .toList();
 
         List<String> excluded = locations.stream()
                 .filter(loc -> loc.startsWith("-"))
                 .map(loc -> loc.substring(1).toLowerCase())
-                .collect(Collectors.toList());
+                .toList();
 
         String lowerCaseLocation = location.toLowerCase();
 

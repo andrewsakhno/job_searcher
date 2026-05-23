@@ -55,7 +55,7 @@ public class RocketJobsScraperService implements JobScraper {
             if (body == null) break;
 
             JsonNode data = body.path("data");
-            if (!data.isArray() || data.size() == 0) break;
+            if (!data.isArray() || data.isEmpty()) break;
 
             for (JsonNode node : data) {
                 JobPosting job = parseOffer(node);
@@ -140,7 +140,7 @@ public class RocketJobsScraperService implements JobScraper {
     }
 
     private String parseSalary(JsonNode employmentTypes) {
-        if (!employmentTypes.isArray() || employmentTypes.size() == 0) return null;
+        if (!employmentTypes.isArray() || employmentTypes.isEmpty()) return null;
 
         // prefer the "original" currency entry (not a conversion)
         JsonNode preferred = null;
@@ -167,7 +167,7 @@ public class RocketJobsScraperService implements JobScraper {
     }
 
     private String parseSkills(JsonNode requiredSkills) {
-        if (!requiredSkills.isArray() || requiredSkills.size() == 0) return null;
+        if (!requiredSkills.isArray() || requiredSkills.isEmpty()) return null;
 
         String skills = StreamSupport.stream(requiredSkills.spliterator(), false)
                 .map(s -> s.path("name").asText("").trim())
