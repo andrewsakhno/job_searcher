@@ -11,21 +11,48 @@
         .salary-badge { font-size: 0.8rem; }
         tr.removing { transition: opacity 0.3s; opacity: 0; }
         .skill-badge { font-size: 0.7rem; margin: 1px; }
-        .skills-cell { max-width: 260px; }
-        tr.row-applied { background-color: #d1e7dd !important; }
+        .skills-cell { min-width: 180px; white-space: normal; }
+        tr.row-applied,
+        tr.row-applied > td { background-color: #d1e7dd !important; }
+        tr.row-applied .recruiter-input { background-color: #d1e7dd; }
         tr.row-dismissed td { color: #adb5bd !important; }
         tr.row-dismissed a { color: #adb5bd !important; pointer-events: none; }
         tr.row-dismissed .badge { opacity: 0.4; }
+        tr.row-dismissed a.badge.bg-warning { color: #000 !important; }
+
+        /* Sticky header */
+        .table-responsive { max-height: calc(100vh - 290px); overflow-y: auto; }
+        thead th { position: sticky; top: 0; z-index: 2; }
 
         /* Sticky last 2 columns */
         .sticky-r { position: sticky; z-index: 1; }
-        th.sticky-r  { background: #212529; }
+        th.sticky-r  { background: #212529; z-index: 3; }
         td.sticky-r  { background: #fff; }
-        tr.row-applied   td.sticky-r { background: #d1e7dd; }
+        tr.row-applied   td.sticky-r { background: #d1e7dd !important; }
         tr.row-dismissed td.sticky-r { background: #fff; }
         .table-hover tbody tr:hover td.sticky-r { background: #f0f0f0; }
+        .table-hover tbody tr.row-applied:hover td.sticky-r { background: #d1e7dd !important; }
         .sticky-r-actions   { right: 0;      min-width: 145px; }
         .sticky-r-discovered{ right: 145px;  min-width: 130px; border-left: 1px solid #dee2e6; }
+
+        /* Notes panel */
+        #notesPanel {
+            width: 300px;
+            min-width: 300px;
+            flex-shrink: 0;
+            border-right: 2px solid #dee2e6;
+            padding-right: 1rem;
+        }
+        .note-card textarea {
+            min-width: 150px;
+            min-height: 60px;
+            font-size: 0.875rem;
+        }
+        #notesPanelToggle.panel-active {
+            background-color: #0d6efd;
+            border-color: #0d6efd;
+            color: #fff;
+        }
     </style>
 </head>
 <body>
@@ -35,6 +62,9 @@
         <span class="navbar-brand fw-bold">Job Search Agent</span>
         <div class="d-flex align-items-center gap-3">
             <span id="searchStatus" class="small text-secondary"></span>
+            <span id="newJobsIndicator" class="d-none align-items-center gap-1 small fw-semibold text-warning">
+                💡 <span id="newJobsCount"></span>
+            </span>
             <button id="searchBtn" class="btn btn-success" onclick="triggerSearch()">
                 <span id="searchSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
                 Search Vacancies
@@ -45,127 +75,176 @@
 
 <div class="container-fluid">
 
-    <!-- Filter -->
-    <form method="get" action="/vacancies" class="mb-4">
-        <div class="input-group">
-            <input type="text" class="form-control" name="keyword" th:value="${keyword}"
-                   placeholder="Filter by title (e.g. Java, Spring)...">
-            <button class="btn btn-primary" type="submit">Filter</button>
-            <a class="btn btn-outline-secondary" href="/vacancies">Clear</a>
+    <!-- Notes panel toggle -->
+    <button id="notesPanelToggle" class="btn btn-sm btn-outline-secondary mb-2" title="Панель заметок">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
+            <path d="M0 3a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3zm5-1v12h9a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H5zm-1 0H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2V2z"/>
+        </svg>
+    </button>
+
+    <div class="d-flex gap-3">
+
+        <!-- Notes panel (hidden by default) -->
+        <div id="notesPanel" style="display:none;">
+            <div id="notesPagination" class="d-none justify-content-between align-items-center mb-2">
+                <button id="notesPrev" class="btn btn-sm btn-outline-secondary px-3">&#8592;</button>
+                <span id="notesPageInfo" class="small text-muted"></span>
+                <button id="notesNext" class="btn btn-sm btn-outline-secondary px-3">&#8594;</button>
+            </div>
+            <button id="addNoteBtn" class="btn btn-sm btn-outline-primary w-100 mb-2">+ добавить заметку</button>
+            <div id="notesContainer"></div>
         </div>
-    </form>
 
-    <!-- Stats -->
-    <div class="d-flex justify-content-between align-items-center mb-3">
-        <span class="text-muted small">
-            Showing <strong th:text="${jobs.numberOfElements}"></strong>
-            of <strong id="totalCount" th:text="${jobs.totalElements}"></strong> vacancies
-            <span th:if="${not #strings.isEmpty(keyword)}">
-                for "<strong th:text="${keyword}"></strong>"
-            </span>
-        </span>
-    </div>
+        <!-- Main content -->
+        <div style="flex:1; min-width:0;">
 
-    <!-- Empty state -->
-    <div th:if="${jobs.totalElements == 0}" class="text-center py-5 text-muted">
-        <h5>No vacancies yet</h5>
-        <p>Click <strong>Search Vacancies</strong> to run the agent now.</p>
-    </div>
+            <!-- Keyword filter -->
+            <form method="get" action="/vacancies" class="mb-2">
+                <input type="hidden" name="smartFilter" th:value="${smartFilter}">
+                <div class="input-group">
+                    <input type="text" class="form-control" name="keyword" th:value="${keyword}"
+                           placeholder="Filter by title (e.g. Java, Spring)...">
+                    <button class="btn btn-primary" type="submit">Filter</button>
+                    <a class="btn btn-outline-secondary" href="/vacancies?keyword=">Clear</a>
+                </div>
+            </form>
 
-    <!-- Table -->
-    <div th:if="${jobs.totalElements > 0}" class="table-responsive">
-        <table class="table table-hover align-middle bg-white rounded shadow-sm">
-            <thead class="table-dark">
-            <tr>
-                <th>Title</th>
-                <th>Company</th>
-                <th>Location</th>
-                <th>Salary</th>
-                <th>Source</th>
-                <th>Skills</th>
-                <th>Recruiter</th>
-                <th class="sticky-r sticky-r-discovered">Discovered</th>
-                <th class="sticky-r sticky-r-actions text-center">Actions</th>
-            </tr>
-            </thead>
-            <tbody>
-            <tr th:each="job : ${jobs}" th:id="|row-${job.jobId}|"
-                th:classappend="${job.applied} ? 'row-applied' : (${job.dismissed} ? 'row-dismissed' : '')"
-                th:attr="data-url=${job.url}">
-                <td>
-                    <a th:href="${job.url}" th:text="${job.title}"
-                       target="_blank" rel="noopener noreferrer"
-                       class="fw-semibold text-decoration-none"></a>
-                </td>
-                <td th:text="${job.company}"></td>
-                <td th:text="${job.location}"></td>
-                <td>
-                    <span th:if="${job.salary != null and !#strings.isEmpty(job.salary)}"
-                          class="badge bg-success salary-badge" th:text="${job.salary}"></span>
-                    <span th:unless="${job.salary != null and !#strings.isEmpty(job.salary)}"
-                          class="text-muted small">—</span>
-                </td>
-                <td><span class="badge bg-secondary" th:text="${job.source}"></span></td>
-                <td class="skills-cell">
-                    <span th:if="${job.skills != null and !#strings.isEmpty(job.skills)}">
-                        <span th:each="skill : ${#strings.arraySplit(job.skills, ',')}"
-                              class="badge bg-light text-dark border skill-badge"
-                              th:text="${#strings.trim(skill)}"></span>
+            <!-- Smart filter checkbox -->
+            <div th:if="${filterConfig != null and !#strings.isEmpty(filterConfig)}" class="mb-3">
+                <div class="form-check form-switch mb-0">
+                    <input class="form-check-input" type="checkbox" role="switch" id="smartFilterCheck"
+                           th:checked="${smartFilter}">
+                    <label class="form-check-label small text-muted" for="smartFilterCheck">
+                        Smart filter: <code th:text="${filterConfig}"></code>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Stats -->
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <span class="text-muted small">
+                    Showing <strong th:text="${jobs.numberOfElements}"></strong>
+                    of <strong th:text="${jobs.totalElements}"></strong> vacancies
+                    <span th:if="${not #strings.isEmpty(keyword)}">
+                        for "<strong th:text="${keyword}"></strong>"
                     </span>
-                    <span th:unless="${job.skills != null and !#strings.isEmpty(job.skills)}"
-                          class="text-muted small">—</span>
-                </td>
-                <td>
-                    <input type="text" class="form-control form-control-sm recruiter-input"
-                           th:value="${job.recruiter}"
-                           th:attr="data-id=${job.jobId}"
-                           placeholder="Agency / recruiter..."
-                           style="min-width:130px">
-                </td>
-                <td class="text-muted small sticky-r sticky-r-discovered"
-                    th:text="${job.discoveredAt != null ? #temporals.format(job.discoveredAt, 'dd.MM.yyyy HH:mm') : ''}"></td>
-                <td class="text-nowrap text-center sticky-r sticky-r-actions">
-                    <button class="btn btn-sm btn-outline-success me-1 apply-btn"
-                            th:attr="data-id=${job.jobId}"
-                            th:disabled="${job.applied or job.dismissed}">Apply</button>
-                    <button class="btn btn-sm btn-outline-danger delete-btn"
-                            th:attr="data-id=${job.jobId}"
-                            th:disabled="${job.dismissed}">Delete</button>
-                </td>
-            </tr>
-            </tbody>
-        </table>
-    </div>
+                    <span th:if="${smartFilter}" class="badge bg-primary ms-1">Smart filter on</span>
+                </span>
+            </div>
 
-    <!-- Pagination -->
-    <nav th:if="${totalPages > 1}" id="paginationNav"
-         th:attr="data-current=${currentPage},data-total=${totalPages}"
-         aria-label="Vacancies pagination" style="width:fit-content;margin:1rem auto">
-        <ul class="pagination mb-0">
-            <li class="page-item" th:classappend="${currentPage == 0} ? disabled">
-                <a class="page-link" th:href="@{/vacancies(page=${currentPage - 1}, keyword=${keyword})}">&#8592;</a>
-            </li>
-            <li class="page-item page-num-item"
-                th:each="i : ${#numbers.sequence(0, totalPages - 1)}"
-                th:classappend="${i == currentPage} ? active"
-                th:attr="data-page=${i}">
-                <a class="page-link"
-                   th:href="@{/vacancies(page=${i}, keyword=${keyword})}"
-                   th:text="${i + 1}"></a>
-            </li>
-            <li class="page-item" th:classappend="${currentPage == totalPages - 1} ? disabled">
-                <a class="page-link" th:href="@{/vacancies(page=${currentPage + 1}, keyword=${keyword})}">&#8594;</a>
-            </li>
-        </ul>
-    </nav>
+            <!-- Empty state -->
+            <div th:if="${jobs.totalElements == 0}" class="text-center py-5 text-muted">
+                <h5>No vacancies yet</h5>
+                <p>Click <strong>Search Vacancies</strong> to run the agent now.</p>
+            </div>
+
+            <!-- Table -->
+            <div th:if="${jobs.totalElements > 0}" class="table-responsive">
+                <table class="table table-hover align-middle bg-white rounded shadow-sm">
+                    <thead class="table-dark">
+                    <tr>
+                        <th>Title</th>
+                        <th>Company</th>
+                        <th>Location</th>
+                        <th>Salary</th>
+                        <th>Source</th>
+                        <th>Skills</th>
+                        <th></th>
+                        <th>Recruiter</th>
+                        <th class="sticky-r sticky-r-discovered">Discovered</th>
+                        <th class="sticky-r sticky-r-actions text-center">Actions</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="job : ${jobs}" th:id="|row-${job.jobId}|"
+                        th:classappend="${job.applied} ? 'row-applied' : (${job.dismissed} ? 'row-dismissed' : '')"
+                        th:attr="data-url=${job.url}">
+                        <td>
+                            <a th:href="${job.url}" th:text="${job.title}"
+                               target="_blank" rel="noopener noreferrer"
+                               class="fw-semibold text-decoration-none"></a>
+                        </td>
+                        <td th:text="${job.company}"></td>
+                        <td th:text="${job.location}"></td>
+                        <td>
+                            <span th:if="${job.salary != null and !#strings.isEmpty(job.salary)}"
+                                  class="badge bg-success salary-badge" th:text="${job.salary}"></span>
+                            <span th:unless="${job.salary != null and !#strings.isEmpty(job.salary)}"
+                                  class="text-muted small">—</span>
+                        </td>
+                        <td><span class="badge bg-secondary" th:text="${job.source}"></span></td>
+                        <td class="skills-cell">
+                            <span th:if="${job.skills != null and !#strings.isEmpty(job.skills)}">
+                                <span th:each="skill : ${#strings.arraySplit(job.skills, ',')}"
+                                      class="badge bg-light text-dark border skill-badge"
+                                      th:text="${#strings.trim(skill)}"></span>
+                            </span>
+                            <span th:unless="${job.skills != null and !#strings.isEmpty(job.skills)}"
+                                  class="text-muted small">—</span>
+                        </td>
+                        <td>
+                            <a th:if="${job.duplicateOf != null}"
+                               th:href="@{/vacancy(id=${job.duplicateOf})}"
+                               class="badge bg-warning text-dark text-decoration-none">дубликат</a>
+                        </td>
+                        <td>
+                            <input type="text" class="form-control form-control-sm recruiter-input"
+                                   th:value="${job.recruiter}"
+                                   th:attr="data-id=${job.jobId}"
+                                   placeholder="Agency / recruiter..."
+                                   style="min-width:130px">
+                        </td>
+                        <td class="text-muted small sticky-r sticky-r-discovered"
+                            th:text="${job.discoveredAt != null ? #temporals.format(job.discoveredAt, 'dd.MM.yyyy HH:mm') : ''}"></td>
+                        <td class="text-nowrap text-center sticky-r sticky-r-actions">
+                            <button class="btn btn-sm btn-outline-success me-1 apply-btn"
+                                    th:attr="data-id=${job.jobId}"
+                                    th:disabled="${job.applied or job.dismissed}">Apply</button>
+                            <button class="btn btn-sm btn-outline-danger delete-btn"
+                                    th:attr="data-id=${job.jobId}"
+                                    th:disabled="${job.applied or job.dismissed}">Delete</button>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Pagination -->
+            <nav th:if="${totalPages > 1}" id="paginationNav"
+                 th:attr="data-current=${currentPage},data-total=${totalPages}"
+                 aria-label="Vacancies pagination" style="width:fit-content;margin:1rem auto">
+                <ul class="pagination mb-0">
+                    <li class="page-item" th:classappend="${currentPage == 0} ? disabled">
+                        <a class="page-link" th:href="@{/vacancies(page=${currentPage - 1}, keyword=${keyword}, smartFilter=${smartFilter})}">&#8592;</a>
+                    </li>
+                    <li class="page-item page-num-item"
+                        th:each="i : ${#numbers.sequence(0, totalPages - 1)}"
+                        th:classappend="${i == currentPage} ? active"
+                        th:attr="data-page=${i}">
+                        <a class="page-link"
+                           th:href="@{/vacancies(page=${i}, keyword=${keyword}, smartFilter=${smartFilter})}"
+                           th:text="${i + 1}"></a>
+                    </li>
+                    <li class="page-item" th:classappend="${currentPage == totalPages - 1} ? disabled">
+                        <a class="page-link" th:href="@{/vacancies(page=${currentPage + 1}, keyword=${keyword}, smartFilter=${smartFilter})}">&#8594;</a>
+                    </li>
+                </ul>
+            </nav>
+
+        </div><!-- end main content -->
+    </div><!-- end flex wrapper -->
 
 </div>
 
 <script>
+    // ========================
+    // Search
+    // ========================
     async function triggerSearch() {
         const btn = document.getElementById('searchBtn');
         const spinner = document.getElementById('searchSpinner');
         const status = document.getElementById('searchStatus');
+        const since = Date.now();
 
         btn.disabled = true;
         spinner.classList.remove('d-none');
@@ -177,10 +256,14 @@
             if (!resp.ok) throw new Error('Server error ' + resp.status);
             const data = await resp.json();
 
-            status.textContent = data.newJobs > 0
-                ? `Found ${data.newJobs} new job(s)! Refreshing...`
-                : 'Search complete. Refreshing...';
-            status.className = data.newJobs > 0 ? 'small text-success' : 'small text-secondary';
+            if (data.newJobs > 0) {
+                sessionStorage.setItem('lastSearch', JSON.stringify({count: data.newJobs, since}));
+                status.textContent = `Found ${data.newJobs} new job(s)! Refreshing...`;
+                status.className = 'small text-success';
+            } else {
+                status.textContent = 'Search complete. Refreshing...';
+                status.className = 'small text-secondary';
+            }
             setTimeout(() => window.location.reload(), 1000);
         } catch (e) {
             status.textContent = 'Error: ' + e.message;
@@ -190,7 +273,181 @@
         }
     }
 
+    function showNewIndicator(count) {
+        const el = document.getElementById('newJobsIndicator');
+        document.getElementById('newJobsCount').textContent = '+' + count + ' added';
+        el.classList.remove('d-none');
+        el.classList.add('d-flex');
+    }
+
+    async function refreshNewIndicator() {
+        const raw = sessionStorage.getItem('lastSearch');
+        if (!raw) return;
+        const {since} = JSON.parse(raw);
+        const params = new URLSearchParams(window.location.search);
+        const keyword = params.get('keyword') ?? '';
+        const smartFilter = params.get('smartFilter') ?? 'false';
+        try {
+            const resp = await fetch(
+                `/api/jobs/new-count?since=${since}&keyword=${encodeURIComponent(keyword)}&smartFilter=${smartFilter}`
+            );
+            if (!resp.ok) return;
+            const data = await resp.json();
+            if (data.count > 0) {
+                showNewIndicator(data.count);
+            } else {
+                sessionStorage.removeItem('lastSearch');
+            }
+        } catch (e) {}
+    }
+
+    // ========================
+    // Notes panel
+    // ========================
+    const NOTES_PER_PAGE = 4;
+    let allNotes = [];
+    let notesPage = 0;
+    let notesPanelOpen = false;
+
+    function saveCurrentNoteValues() {
+        document.querySelectorAll('.note-card').forEach(card => {
+            if (card._noteRef) {
+                card._noteRef.text = card.querySelector('textarea').value;
+            }
+        });
+    }
+
+    async function loadNotes() {
+        try {
+            const resp = await fetch('/api/notes');
+            allNotes = await resp.json();
+            renderNotes();
+        } catch (e) {
+            console.error('Failed to load notes', e);
+        }
+    }
+
+    function renderNotes() {
+        const container = document.getElementById('notesContainer');
+        const paginationEl = document.getElementById('notesPagination');
+        container.innerHTML = '';
+
+        const totalNotes = allNotes.length;
+        const totalPages = Math.max(1, Math.ceil(totalNotes / NOTES_PER_PAGE));
+
+        if (notesPage >= totalPages) notesPage = totalPages - 1;
+        if (notesPage < 0) notesPage = 0;
+
+        if (totalPages > 1) {
+            paginationEl.classList.remove('d-none');
+            paginationEl.classList.add('d-flex');
+            document.getElementById('notesPrev').disabled = notesPage === 0;
+            document.getElementById('notesNext').disabled = notesPage >= totalPages - 1;
+            document.getElementById('notesPageInfo').textContent = (notesPage + 1) + ' / ' + totalPages;
+        } else {
+            paginationEl.classList.add('d-none');
+            paginationEl.classList.remove('d-flex');
+        }
+
+        const start = notesPage * NOTES_PER_PAGE;
+        allNotes.slice(start, start + NOTES_PER_PAGE).forEach(note => {
+            container.appendChild(createNoteCard(note));
+        });
+    }
+
+    function createNoteCard(note) {
+        const div = document.createElement('div');
+        div.className = 'note-card border rounded p-2 mb-2 bg-white';
+        div._noteRef = note;
+
+        const textarea = document.createElement('textarea');
+        textarea.className = 'form-control mb-1';
+        textarea.style.resize = 'both';
+        textarea.style.width = note.width ? note.width + 'px' : '100%';
+        textarea.style.height = note.height ? note.height + 'px' : '80px';
+        textarea.value = note.text || '';
+        textarea.placeholder = 'Введите заметку...';
+
+        const okBtn = document.createElement('button');
+        okBtn.className = 'btn btn-sm btn-success flex-fill';
+        okBtn.textContent = 'ok';
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn btn-sm btn-danger flex-fill';
+        delBtn.textContent = 'del';
+
+        okBtn.addEventListener('click', async () => {
+            const text = textarea.value;
+            const width = textarea.offsetWidth;
+            const height = textarea.offsetHeight;
+            try {
+                if (note.id) {
+                    await fetch(`/api/notes/${note.id}`, {
+                        method: 'PUT',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({text, width, height})
+                    });
+                } else {
+                    const resp = await fetch('/api/notes', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({text, width, height})
+                    });
+                    const saved = await resp.json();
+                    note.id = saved.id;
+                }
+                note.text = text;
+                note.width = width;
+                note.height = height;
+                okBtn.textContent = '✓';
+                setTimeout(() => { okBtn.textContent = 'ok'; }, 1200);
+            } catch (e) {
+                okBtn.classList.replace('btn-success', 'btn-danger');
+                setTimeout(() => { okBtn.classList.replace('btn-danger', 'btn-success'); }, 2000);
+            }
+        });
+
+        delBtn.addEventListener('click', async () => {
+            try {
+                if (note.id) {
+                    const resp = await fetch(`/api/notes/${note.id}`, {method: 'DELETE'});
+                    if (!resp.ok) throw new Error();
+                }
+                allNotes.splice(allNotes.indexOf(note), 1);
+                renderNotes();
+            } catch (e) {
+                alert('Ошибка удаления заметки');
+            }
+        });
+
+        const btnRow = document.createElement('div');
+        btnRow.className = 'd-flex gap-1';
+        btnRow.appendChild(okBtn);
+        btnRow.appendChild(delBtn);
+
+        div.appendChild(textarea);
+        div.appendChild(btnRow);
+        return div;
+    }
+
+    // ========================
+    // DOMContentLoaded
+    // ========================
     document.addEventListener('DOMContentLoaded', function () {
+        refreshNewIndicator();
+
+        // Smart filter toggle
+        const smartFilterCheck = document.getElementById('smartFilterCheck');
+        if (smartFilterCheck) {
+            smartFilterCheck.addEventListener('change', function () {
+                const url = new URL(window.location.href);
+                url.searchParams.set('smartFilter', this.checked);
+                url.searchParams.set('page', '0');
+                window.location.href = url.toString();
+            });
+        }
+
+        // Recruiter inputs
         document.querySelectorAll('.recruiter-input').forEach(input => {
             let originalValue = input.value;
 
@@ -217,6 +474,7 @@
             });
         });
 
+        // Apply buttons
         document.querySelectorAll('.apply-btn').forEach(btn => {
             btn.addEventListener('click', async function () {
                 const jobId = this.dataset.id;
@@ -236,6 +494,7 @@
             });
         });
 
+        // Delete buttons
         document.querySelectorAll('.delete-btn').forEach(btn => {
             btn.addEventListener('click', async function () {
                 const jobId = this.dataset.id;
@@ -253,8 +512,41 @@
                 }
             });
         });
+
+        // Notes panel toggle
+        document.getElementById('notesPanelToggle').addEventListener('click', () => {
+            notesPanelOpen = !notesPanelOpen;
+            const panel = document.getElementById('notesPanel');
+            panel.style.display = notesPanelOpen ? 'block' : 'none';
+            document.getElementById('notesPanelToggle').classList.toggle('panel-active', notesPanelOpen);
+            if (notesPanelOpen) loadNotes();
+        });
+
+        // Add note button
+        document.getElementById('addNoteBtn').addEventListener('click', () => {
+            saveCurrentNoteValues();
+            allNotes.unshift({id: null, text: '', width: null, height: null});
+            notesPage = 0;
+            renderNotes();
+        });
+
+        // Notes pagination
+        document.getElementById('notesPrev').addEventListener('click', () => {
+            saveCurrentNoteValues();
+            notesPage--;
+            renderNotes();
+        });
+
+        document.getElementById('notesNext').addEventListener('click', () => {
+            saveCurrentNoteValues();
+            notesPage++;
+            renderNotes();
+        });
     });
 
+    // ========================
+    // Vacancies pagination
+    // ========================
     function adaptPagination() {
         const nav = document.getElementById('paginationNav');
         if (!nav) return;

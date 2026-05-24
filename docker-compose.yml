@@ -2,6 +2,8 @@ services:
   app:
     build: .
     container_name: jobsearcher-app
+    profiles:
+      - app
     depends_on:
       postgres:
         condition: service_healthy

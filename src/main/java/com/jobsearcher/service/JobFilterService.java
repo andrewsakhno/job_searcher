@@ -6,8 +6,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Service
 public class JobFilterService {
@@ -21,7 +25,46 @@ public class JobFilterService {
     }
 
     public boolean shouldInclude(JobPosting job) {
-        return matchesLocation(job.getLocation()) && matchesSkills(job.getSkills());
+        return matchesFilter(job) && matchesLocation(job.getLocation()) && matchesSkills(job.getSkills());
+    }
+
+    private boolean matchesFilter(JobPosting job) {
+        String filterStr = properties.getSearch().getFilter();
+        if (filterStr == null || filterStr.isBlank()) return true;
+
+        List<String> tokens = Arrays.stream(filterStr.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isBlank())
+                .toList();
+
+        if (tokens.isEmpty()) return true;
+
+        List<String> included = tokens.stream()
+                .filter(t -> !t.startsWith("-"))
+                .map(String::toLowerCase)
+                .toList();
+
+        List<String> excluded = tokens.stream()
+                .filter(t -> t.startsWith("-"))
+                .map(t -> t.substring(1).toLowerCase())
+                .toList();
+
+        String fullText = Stream.of(job.getTitle(), job.getCompany(), job.getSkills(), job.getLocation())
+                .filter(Objects::nonNull)
+                .collect(Collectors.joining(" "))
+                .toLowerCase();
+
+        if (!excluded.isEmpty() && excluded.stream().anyMatch(term -> matchesWholeWord(fullText, term))) {
+            return false;
+        }
+
+        return included.isEmpty() || included.stream().anyMatch(term -> matchesWholeWord(fullText, term));
+    }
+
+    private static boolean matchesWholeWord(String text, String term) {
+        return Pattern.compile("\\b" + Pattern.quote(term) + "\\b", Pattern.UNICODE_CHARACTER_CLASS)
+                      .matcher(text)
+                      .find();
     }
 
     private boolean matchesLocation(String location) {

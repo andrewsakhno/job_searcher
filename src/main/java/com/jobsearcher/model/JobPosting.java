@@ -42,6 +42,9 @@ public class JobPosting {
     @Column(columnDefinition = "boolean")
     private Boolean dismissed;
 
+    @Column(name = "duplicate_of")
+    private String duplicateOf;
+
     public JobPosting() {}
 
     public String getJobId() { return jobId; }
@@ -85,4 +88,7 @@ public class JobPosting {
 
     public boolean isDismissed() { return Boolean.TRUE.equals(dismissed); }
     public void setDismissed(Boolean dismissed) { this.dismissed = dismissed; }
+
+    public String getDuplicateOf() { return duplicateOf; }
+    public void setDuplicateOf(String duplicateOf) { this.duplicateOf = duplicateOf; }
 }

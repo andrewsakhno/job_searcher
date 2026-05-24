@@ -2,7 +2,9 @@ package com.jobsearcher.service;
 
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.model.SearchRun;
 import com.jobsearcher.repository.JobPostingRepository;
+import com.jobsearcher.repository.SearchRunRepository;
 import com.jobsearcher.scraper.JobScraper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,6 +12,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -19,17 +23,20 @@ public class JobSearchAgentService {
 
     private final List<JobScraper> scrapers;
     private final JobPostingRepository repository;
+    private final SearchRunRepository searchRunRepository;
     private final TelegramNotificationService telegramService;
     private final JobSearcherProperties properties;
     private final JobFilterService jobFilterService;
 
     public JobSearchAgentService(List<JobScraper> scrapers,
                                  JobPostingRepository repository,
+                                 SearchRunRepository searchRunRepository,
                                  TelegramNotificationService telegramService,
                                  JobSearcherProperties properties,
                                  JobFilterService jobFilterService) {
         this.scrapers = scrapers;
         this.repository = repository;
+        this.searchRunRepository = searchRunRepository;
         this.telegramService = telegramService;
         this.properties = properties;
         this.jobFilterService = jobFilterService;
@@ -52,9 +59,13 @@ public class JobSearchAgentService {
     public int runSearch() {
         log.info("Starting job search cycle. Filter: \"{}\"", properties.getSearch().getFilter());
 
-        List<JobPosting> candidates = scrapers.stream()
-                .flatMap(scraper -> scraper.fetchJobs().stream())
-                .toList();
+        LocalDateTime runAt = LocalDateTime.now();
+        List<JobPosting> candidates = new ArrayList<>();
+        for (JobScraper scraper : scrapers) {
+            List<JobPosting> scraperJobs = scraper.fetchJobs();
+            searchRunRepository.save(new SearchRun(scraper.getName(), runAt, scraperJobs.size()));
+            candidates.addAll(scraperJobs);
+        }
 
         List<JobPosting> filteredCandidates = candidates.stream()
                 .filter(jobFilterService::shouldInclude)
@@ -67,6 +78,11 @@ public class JobSearchAgentService {
                     repository.updateSkillsIfMissing(job.getJobId(), job.getSkills());
                 }
                 continue;
+            }
+            if (job.getTitle() != null && !job.getTitle().isBlank()
+                    && job.getCompany() != null && !job.getCompany().isBlank()) {
+                repository.findPrimaryId(job.getTitle(), job.getCompany(), job.getJobId())
+                        .ifPresent(job::setDuplicateOf);
             }
             repository.save(job);
             telegramService.sendJobNotification(job);

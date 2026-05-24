@@ -100,7 +100,10 @@
       "Bash(python -m json.tool)",
       "Bash(curl -s \"https://justjoin.it/api/candidate-api/offers?from=0&itemsCount=2&categories=java&currency=pln&orderBy=descending&sortBy=publishedAt\" -H \"User-Agent: Mozilla/5.0\" -H \"Accept: application/json\")",
       "Bash(python -c \"import sys,json; d=json.load\\(sys.stdin\\); print\\(list\\(d.keys\\(\\)\\)\\); print\\('meta:', d.get\\('meta'\\)\\)\")",
-      "Bash(Remove-Item *)"
+      "Bash(Remove-Item *)",
+      "PowerShell(netstat *)",
+      "PowerShell(Get-Process *)",
+      "Bash(wsl *)"
     ]
   }
 }
