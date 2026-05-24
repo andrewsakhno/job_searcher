@@ -3,7 +3,9 @@ package com.jobsearcher.config;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 
 @ConfigurationProperties(prefix = "job-searcher")
@@ -13,6 +15,7 @@ public class JobSearcherProperties {
     private Search search = new Search();
     private Schedule schedule = new Schedule();
     private Scrapers scrapers = new Scrapers();
+    private Translate translate = new Translate();
 
     public Telegram getTelegram() { return telegram; }
     public void setTelegram(Telegram telegram) { this.telegram = telegram; }
@@ -25,6 +28,9 @@ public class JobSearcherProperties {
 
     public Scrapers getScrapers() { return scrapers; }
     public void setScrapers(Scrapers scrapers) { this.scrapers = scrapers; }
+
+    public Translate getTranslate() { return translate; }
+    public void setTranslate(Translate translate) { this.translate = translate; }
 
     public static class Telegram {
         private String token = "";
@@ -97,5 +103,31 @@ public class JobSearcherProperties {
 
         public List<String> getUrls() { return urls; }
         public void setUrls(List<String> urls) { this.urls = urls; }
+    }
+
+    public static class Translate {
+        private String apiKey = "";
+        private String model = "gemini-2.5-flash";
+        private Map<String, PromptConfig> prompts = new LinkedHashMap<>();
+
+        public String getApiKey() { return apiKey; }
+        public void setApiKey(String apiKey) { this.apiKey = apiKey; }
+
+        public String getModel() { return model; }
+        public void setModel(String model) { this.model = model; }
+
+        public Map<String, PromptConfig> getPrompts() { return prompts; }
+        public void setPrompts(Map<String, PromptConfig> prompts) { this.prompts = prompts; }
+    }
+
+    public static class PromptConfig {
+        private String label = "";
+        private String text = "";
+
+        public String getLabel() { return label; }
+        public void setLabel(String label) { this.label = label; }
+
+        public String getText() { return text; }
+        public void setText(String text) { this.text = text; }
     }
 }

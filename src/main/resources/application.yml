@@ -64,3 +64,17 @@ job-searcher:
     enabled: false
     # Delay between search cycles in milliseconds (default: 1 hour)
     fixed-delay: 3600000
+
+  translate:
+    api-key: AIzaSyAH4IDyREn1cfWS24JYMZlj32XhBab47rA
+    model: gemini-2.5-flash
+    prompts:
+      fix-grammar:
+        label: "Fix typos & grammar"
+        text: "Act as an expert editor. Fix any typos, grammar errors, and improve the flow. Return ONLY the corrected text:"
+      to-english:
+        label: "Translate to English"
+        text: "Translate the following text into Most Common & Natural English. Return only one choice:"
+      to-polish:
+        label: "Translate to Polish"
+        text: "Translate the following text into Polish. Return ONLY the translation:"

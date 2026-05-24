@@ -40,8 +40,8 @@
             width: 300px;
             min-width: 300px;
             flex-shrink: 0;
-            border-right: 2px solid #dee2e6;
-            padding-right: 1rem;
+            border-left: 2px solid #dee2e6;
+            padding-left: 1rem;
         }
         .note-card textarea {
             min-width: 150px;
@@ -52,6 +52,10 @@
             background-color: #0d6efd;
             border-color: #0d6efd;
             color: #fff;
+        }
+        .note-btn {
+            padding: 1px 6px;
+            font-size: 0.72rem;
         }
     </style>
 </head>
@@ -75,25 +79,7 @@
 
 <div class="container-fluid">
 
-    <!-- Notes panel toggle -->
-    <button id="notesPanelToggle" class="btn btn-sm btn-outline-secondary mb-2" title="Панель заметок">
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
-            <path d="M0 3a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3zm5-1v12h9a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H5zm-1 0H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2V2z"/>
-        </svg>
-    </button>
-
     <div class="d-flex gap-3">
-
-        <!-- Notes panel (hidden by default) -->
-        <div id="notesPanel" style="display:none;">
-            <div id="notesPagination" class="d-none justify-content-between align-items-center mb-2">
-                <button id="notesPrev" class="btn btn-sm btn-outline-secondary px-3">&#8592;</button>
-                <span id="notesPageInfo" class="small text-muted"></span>
-                <button id="notesNext" class="btn btn-sm btn-outline-secondary px-3">&#8594;</button>
-            </div>
-            <button id="addNoteBtn" class="btn btn-sm btn-outline-primary w-100 mb-2">+ добавить заметку</button>
-            <div id="notesContainer"></div>
-        </div>
 
         <!-- Main content -->
         <div style="flex:1; min-width:0;">
@@ -130,6 +116,11 @@
                     </span>
                     <span th:if="${smartFilter}" class="badge bg-primary ms-1">Smart filter on</span>
                 </span>
+                <button id="notesPanelToggle" class="btn btn-sm btn-outline-secondary" title="Панель заметок">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
+                        <path d="M0 3a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3zm5-1v12h9a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H5zm-1 0H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2V2z"/>
+                    </svg>
+                </button>
             </div>
 
             <!-- Empty state -->
@@ -232,6 +223,18 @@
             </nav>
 
         </div><!-- end main content -->
+
+        <!-- Notes panel (hidden by default) -->
+        <div id="notesPanel" style="display:none;">
+            <div id="notesPagination" class="d-none justify-content-between align-items-center mb-2">
+                <button id="notesPrev" class="btn btn-sm btn-outline-secondary px-3">&#8592;</button>
+                <span id="notesPageInfo" class="small text-muted"></span>
+                <button id="notesNext" class="btn btn-sm btn-outline-secondary px-3">&#8594;</button>
+            </div>
+            <button id="addNoteBtn" class="btn btn-sm btn-outline-primary w-100 mb-2">+ добавить заметку</button>
+            <div id="notesContainer"></div>
+        </div>
+
     </div><!-- end flex wrapper -->
 
 </div>
@@ -368,12 +371,29 @@
         textarea.value = note.text || '';
         textarea.placeholder = 'Введите заметку...';
 
+        let resizeTimer = null;
+        new ResizeObserver(() => {
+            if (!note.id) return;
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => {
+                fetch(`/api/notes/${note.id}`, {
+                    method: 'PUT',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({text: textarea.value, width: textarea.offsetWidth, height: textarea.offsetHeight})
+                });
+            }, 400);
+        }).observe(textarea);
+
         const okBtn = document.createElement('button');
-        okBtn.className = 'btn btn-sm btn-success flex-fill';
+        okBtn.className = 'btn btn-sm btn-success flex-fill note-btn';
         okBtn.textContent = 'ok';
 
+        const translateBtn = document.createElement('button');
+        translateBtn.className = 'btn btn-sm btn-primary flex-fill note-btn';
+        translateBtn.textContent = 'translate';
+
         const delBtn = document.createElement('button');
-        delBtn.className = 'btn btn-sm btn-danger flex-fill';
+        delBtn.className = 'btn btn-sm btn-danger flex-fill note-btn';
         delBtn.textContent = 'del';
 
         okBtn.addEventListener('click', async () => {
@@ -420,9 +440,58 @@
             }
         });
 
+        let promptsRow = null;
+        translateBtn.addEventListener('click', async () => {
+            if (promptsRow) { promptsRow.remove(); promptsRow = null; return; }
+
+            let prompts;
+            try {
+                const resp = await fetch('/api/translate/prompts');
+                prompts = await resp.json();
+            } catch (e) {
+                alert('Не удалось загрузить список промтов');
+                return;
+            }
+
+            promptsRow = document.createElement('div');
+            promptsRow.className = 'd-flex flex-wrap gap-1 mt-1';
+
+            prompts.forEach(p => {
+                const btn = document.createElement('button');
+                btn.className = 'btn btn-sm btn-outline-primary flex-fill';
+                btn.style.fontSize = '0.72rem';
+                btn.textContent = p.label;
+                btn.addEventListener('click', async () => {
+                    promptsRow.remove(); promptsRow = null;
+                    translateBtn.disabled = true;
+                    translateBtn.textContent = '...';
+                    try {
+                        const resp = await fetch('/api/translate', {
+                            method: 'POST',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({text: textarea.value, promptKey: p.key})
+                        });
+                        const data = await resp.json();
+                        if (data.result) {
+                            textarea.value = data.result;
+                        } else {
+                            alert('Ошибка перевода: ' + (data.error || 'неизвестная ошибка'));
+                        }
+                    } finally {
+                        translateBtn.disabled = false;
+                        translateBtn.textContent = 'translate';
+                    }
+                });
+                promptsRow.appendChild(btn);
+            });
+
+            div.appendChild(promptsRow);
+        });
+
         const btnRow = document.createElement('div');
         btnRow.className = 'd-flex gap-1';
         btnRow.appendChild(okBtn);
+        btnRow.appendChild(translateBtn);
         btnRow.appendChild(delBtn);
 
         div.appendChild(textarea);
