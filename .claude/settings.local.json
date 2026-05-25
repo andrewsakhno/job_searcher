@@ -103,7 +103,22 @@
       "Bash(Remove-Item *)",
       "PowerShell(netstat *)",
       "PowerShell(Get-Process *)",
-      "Bash(wsl *)"
+      "Bash(wsl *)",
+      "WebFetch(domain:itds.pl)",
+      "Bash(curl -s -A \"Mozilla/5.0 \\(Windows NT 10.0; Win64; x64\\) AppleWebKit/537.36 \\(KHTML, like Gecko\\) Chrome/124.0.0.0 Safari/537.36\" \"https://itds.pl/it-jobs/\" -o /tmp/itds.html)",
+      "Bash(grep -oE \"action.{1,80}\" /tmp/itds.html)",
+      "Bash(grep -oE 'page=[0-9]+|paged=[0-9]+|load.{0,15}more|loadMore|/page/[0-9]+' /tmp/itds.html)",
+      "Bash(curl -s \"https://itds.pl/app/themes/main/public/js/app.e42eec.js\" -o /tmp/app.js)",
+      "Bash(grep -oE \"action[^a-zA-Z][^,}'\\\\\"]{0,40}|load_more[a-z_]*|load-more|get_jobs|filter_jobs|jobs_filter\" /tmp/app.js)",
+      "Bash(grep -oE '\"[a-z_]{3,30}_jobs?\"|\"jobs?_[a-z_]{3,30}\"' /tmp/app.js)",
+      "Bash(curl -s -o /tmp/p2.html -w \"page2: HTTP %{http_code}, %{size_download} bytes\\\\n\" \"https://itds.pl/it-jobs/page/2/\")",
+      "Bash(curl -s -o /tmp/p2q.html -w \"?paged=2: HTTP %{http_code}, %{size_download} bytes\\\\n\" \"https://itds.pl/it-jobs/?paged=2\")",
+      "Bash(curl -s -o /tmp/p2.html -w \"HTTP %{http_code}, %{size_download} bytes\\\\n\" \"https://itds.pl/it-jobs/?page=2\")",
+      "Bash(curl -sL -o /tmp/p2.html -w \"HTTP %{http_code}, %{size_download}, %{url_effective}\\\\n\" \"https://itds.pl/it-jobs/?page=2\")",
+      "Bash(curl -s -c /tmp/itds.cookies \"https://itds.pl/it-jobs/\" -o /tmp/itds.html -A \"Mozilla/5.0\")",
+      "Bash(grep -oE 'data-job-id=\\\\\\\\\"[0-9]+\\\\\\\\\"' /tmp/p2.json)",
+      "Bash(./mvnw -q compile)",
+      "Bash(mvn -q compile -DskipTests)"
     ]
   }
 }

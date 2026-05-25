@@ -6,7 +6,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
@@ -19,9 +18,11 @@ public class JobFilterService {
     private static final Logger log = LoggerFactory.getLogger(JobFilterService.class);
 
     private final JobSearcherProperties properties;
+    private final FilterConfigService filterConfigService;
 
-    public JobFilterService(JobSearcherProperties properties) {
+    public JobFilterService(JobSearcherProperties properties, FilterConfigService filterConfigService) {
         this.properties = properties;
+        this.filterConfigService = filterConfigService;
     }
 
     public boolean shouldInclude(JobPosting job) {
@@ -29,14 +30,7 @@ public class JobFilterService {
     }
 
     private boolean matchesFilter(JobPosting job) {
-        String filterStr = properties.getSearch().getFilter();
-        if (filterStr == null || filterStr.isBlank()) return true;
-
-        List<String> tokens = Arrays.stream(filterStr.split(","))
-                .map(String::trim)
-                .filter(s -> !s.isBlank())
-                .toList();
-
+        List<String> tokens = FilterConfigService.parseValidTokens(filterConfigService.getEffectiveFilter());
         if (tokens.isEmpty()) return true;
 
         List<String> included = tokens.stream()
@@ -47,6 +41,7 @@ public class JobFilterService {
         List<String> excluded = tokens.stream()
                 .filter(t -> t.startsWith("-"))
                 .map(t -> t.substring(1).toLowerCase())
+                .filter(s -> !s.isBlank())
                 .toList();
 
         String fullText = Stream.of(job.getTitle(), job.getCompany(), job.getSkills(), job.getLocation())

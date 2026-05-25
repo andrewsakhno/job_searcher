@@ -1,6 +1,5 @@
 package com.jobsearcher.service;
 
-import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.jpa.domain.Specification;
@@ -10,7 +9,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 
 @Service
@@ -18,28 +17,35 @@ public class VacancySpecService {
 
     private static final List<String> FILTER_FIELDS = List.of("title", "company", "skills", "location");
 
-    private final JobSearcherProperties properties;
+    private final FilterConfigService filterConfigService;
 
-    public VacancySpecService(JobSearcherProperties properties) {
-        this.properties = properties;
+    public VacancySpecService(FilterConfigService filterConfigService) {
+        this.filterConfigService = filterConfigService;
     }
 
     public Specification<JobPosting> build(String keyword, boolean smartFilter) {
+        return build(keyword, smartFilter, null, null, null, null);
+    }
+
+    public Specification<JobPosting> build(String keyword,
+                                           boolean smartFilter,
+                                           Collection<String> selectedLocations,
+                                           Collection<String> selectedCompanies,
+                                           Collection<String> selectedSkills,
+                                           Collection<String> selectedSources) {
         List<Specification<JobPosting>> specs = new ArrayList<>();
 
-        if (keyword != null && !keyword.isBlank()) {
+        if (!smartFilter && keyword != null && !keyword.isBlank()) {
             String pattern = "%" + keyword.toLowerCase() + "%";
             specs.add((root, query, cb) -> cb.like(cb.lower(root.get("title")), pattern));
         }
 
         if (smartFilter) {
-            String filterStr = properties.getSearch().getFilter();
-            if (filterStr != null && !filterStr.isBlank()) {
-                List<String> tokens = Arrays.stream(filterStr.split(","))
-                        .map(String::trim)
-                        .filter(s -> !s.isBlank())
-                        .toList();
-
+            String filterStr = (keyword != null && !keyword.isBlank())
+                    ? keyword
+                    : filterConfigService.getEffectiveFilter();
+            List<String> tokens = FilterConfigService.parseValidTokens(filterStr);
+            if (!tokens.isEmpty()) {
                 List<String> included = tokens.stream()
                         .filter(t -> !t.startsWith("-"))
                         .map(String::toLowerCase)
@@ -48,18 +54,18 @@ public class VacancySpecService {
                 List<String> excluded = tokens.stream()
                         .filter(t -> t.startsWith("-"))
                         .map(t -> t.substring(1).toLowerCase())
+                        .filter(s -> !s.isBlank())
                         .toList();
 
                 if (!included.isEmpty()) {
                     specs.add((root, query, cb) -> {
                         List<Predicate> predicates = new ArrayList<>();
                         for (String term : included) {
-                            String pattern = "\\b" + term + "\\b";
+                            String likePattern = "%" + term + "%";
                             for (String field : FILTER_FIELDS) {
-                                predicates.add(cb.isTrue(cb.function(
-                                        "regexp_like", Boolean.class,
-                                        cb.lower(cb.coalesce(root.get(field), "")),
-                                        cb.literal(pattern))));
+                                predicates.add(cb.like(
+                                        cb.lower(cb.coalesce(root.<String>get(field), "")),
+                                        likePattern));
                             }
                         }
                         return cb.or(predicates.toArray(new Predicate[0]));
@@ -67,14 +73,13 @@ public class VacancySpecService {
                 }
 
                 for (String term : excluded) {
-                    String pattern = "\\b" + term + "\\b";
+                    final String likePattern = "%" + term + "%";
                     specs.add((root, query, cb) -> {
                         List<Predicate> exPredicates = new ArrayList<>();
                         for (String field : FILTER_FIELDS) {
-                            exPredicates.add(cb.isTrue(cb.function(
-                                    "regexp_like", Boolean.class,
-                                    cb.lower(cb.coalesce(root.get(field), "")),
-                                    cb.literal(pattern))));
+                            exPredicates.add(cb.like(
+                                    cb.lower(cb.coalesce(root.<String>get(field), "")),
+                                    likePattern));
                         }
                         return cb.not(cb.or(exPredicates.toArray(new Predicate[0])));
                     });
@@ -82,12 +87,50 @@ public class VacancySpecService {
             }
         }
 
+        if (selectedLocations != null && !selectedLocations.isEmpty()) {
+            specs.add((root, query, cb) -> root.get("location").in(selectedLocations));
+        }
+
+        if (selectedCompanies != null && !selectedCompanies.isEmpty()) {
+            specs.add((root, query, cb) -> root.get("company").in(selectedCompanies));
+        }
+
+        if (selectedSources != null && !selectedSources.isEmpty()) {
+            specs.add((root, query, cb) -> root.get("source").in(selectedSources));
+        }
+
+        if (selectedSkills != null && !selectedSkills.isEmpty()) {
+            specs.add((root, query, cb) -> {
+                var skillsLower = cb.lower(cb.coalesce(root.<String>get("skills"), ""));
+                var wrapped = cb.concat(cb.literal(","), cb.concat(skillsLower, cb.literal(",")));
+                var noSpaceAfter = cb.function("replace", String.class,
+                        wrapped, cb.literal(", "), cb.literal(","));
+                var normalized = cb.function("replace", String.class,
+                        noSpaceAfter, cb.literal(" ,"), cb.literal(","));
+                List<Predicate> orPreds = new ArrayList<>();
+                for (String skill : selectedSkills) {
+                    orPreds.add(cb.like(normalized, "%," + skill.toLowerCase().trim() + ",%"));
+                }
+                return cb.or(orPreds.toArray(new Predicate[0]));
+            });
+        }
+
         return specs.stream().reduce(Specification.where(null), Specification::and);
     }
 
     public Specification<JobPosting> buildWithSince(String keyword, boolean smartFilter, long sinceEpochMs) {
+        return buildWithSince(keyword, smartFilter, sinceEpochMs, null, null, null, null);
+    }
+
+    public Specification<JobPosting> buildWithSince(String keyword,
+                                                    boolean smartFilter,
+                                                    long sinceEpochMs,
+                                                    Collection<String> selectedLocations,
+                                                    Collection<String> selectedCompanies,
+                                                    Collection<String> selectedSkills,
+                                                    Collection<String> selectedSources) {
         LocalDateTime since = LocalDateTime.ofInstant(Instant.ofEpochMilli(sinceEpochMs), ZoneId.systemDefault());
-        return build(keyword, smartFilter)
+        return build(keyword, smartFilter, selectedLocations, selectedCompanies, selectedSkills, selectedSources)
                 .and((root, query, cb) -> cb.greaterThanOrEqualTo(root.get("discoveredAt"), since));
     }
 }

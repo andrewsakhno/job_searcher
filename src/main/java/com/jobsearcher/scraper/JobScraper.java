@@ -10,4 +10,16 @@ public interface JobScraper {
     default String getName() {
         return getClass().getSimpleName().replace("ScraperService", "");
     }
+
+    /**
+     * Safe identifier derived from {@link #getName()} — used as the
+     * suffix of this scraper's staging table (e.g. {@code staging_jobs_<key>}).
+     * Lowercases, collapses any non-alphanumeric runs into '_', trims edges.
+     * E.g. "JustJoinIt" → "justjoinit", "ITDS Polska" → "itds_polska".
+     */
+    default String getKey() {
+        return getName().toLowerCase()
+                .replaceAll("[^a-z0-9]+", "_")
+                .replaceAll("^_+|_+$", "");
+    }
 }

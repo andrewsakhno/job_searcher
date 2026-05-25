@@ -11,7 +11,7 @@ Spring Boot 3.3.5 / Java 21 application that scrapes multiple job boards, stores
 | Framework | Spring Boot 3.3.5 |
 | Language | Java 21 |
 | Persistence | Spring Data JPA + Hibernate (ddl-auto: update) |
-| Database | PostgreSQL (default), H2 (fallback profile) |
+| Database | PostgreSQL |
 | Templating | Thymeleaf + Bootstrap 5.3 |
 | HTTP client | RestTemplate |
 | HTML parsing | Jsoup 1.17.2 |
@@ -29,29 +29,35 @@ com.jobsearcher
 ├── model/
 │   ├── JobPosting              — entity → job_postings table
 │   ├── JsProperty              — entity → js_properties table (key-value store)
+│   ├── FilterState             — entity → filter_states table (last known dropdown filter state per column)
 │   ├── Note                    — entity → notes table (user notes panel)
 │   └── SearchRun               — entity → search_runs table (per-scraper history)
 ├── repository/
 │   ├── JobPostingRepository    — JpaRepository + JpaSpecificationExecutor + findPrimaryId (cross-source duplicate)
 │   ├── JsPropertyRepository    — JpaRepository<JsProperty, String>
+│   ├── FilterStateRepository   — JpaRepository<FilterState, String>
 │   ├── NoteRepository          — JpaRepository<Note, Long> + findAllByOrderByCreatedAtDesc
-│   └── SearchRunRepository     — JpaRepository<SearchRun, Long>
+│   ├── SearchRunRepository     — JpaRepository<SearchRun, Long>
+│   └── StagingJobRepository    — JdbcTemplate access to per-scraper staging tables `staging_jobs_<key>` (ensureTable / insertAll / readAll / truncate / count)
 ├── scraper/
 │   ├── JobScraper              — interface: fetchJobs() + default getName()
 │   ├── JustJoinItScraperService
 │   ├── LinkedInScraperService
 │   ├── RocketJobsScraperService
 │   ├── NoFluffJobsScraperService
-│   └── StartupJobsScraperService
+│   ├── StartupJobsScraperService
+│   └── ItdsPolskaScraperService
 ├── service/
 │   ├── JobSearchAgentService   — orchestrates search cycle, saves SearchRun per scraper
 │   ├── JobFilterService        — applies config-based include/exclude rules
 │   ├── VacancySpecService      — builds JPA Specifications (keyword, smartFilter, since)
+│   ├── FilterConfigService     — resolves effective filter string (DB value → application.yml fallback)
 │   └── TelegramNotificationService
 └── web/
     ├── VacanciesController     — GET /vacancies (Thymeleaf)
     ├── JobApiController        — REST /api/jobs/*
     ├── NoteApiController       — REST /api/notes/* (CRUD for user notes)
+    ├── PropertyApiController   — REST /api/properties/* (smart_filter toggle + per-column filter-state persistence)
     └── TranslateController     — REST /api/translate/* (Gemini-powered text translation)
 ```
 
@@ -84,6 +90,16 @@ com.jobsearcher
 
 **Known keys:**
 - `active_vacancies_filter` — last keyword used in the /vacancies search box (persisted across sessions)
+- `smart_filter` — when present, its **value** is the custom filter string used by both the scraper and the /vacancies spec; when absent, `job-searcher.search.filter` from `application.yml` is used as fallback
+
+### `filter_states`
+| Column | Type | Notes |
+|---|---|---|
+| filter_name | VARCHAR (PK) | one of `companies`, `locations`, `sources`, `skills` |
+| value | TEXT | comma-joined sorted selected values (URL params) |
+| updated_at | TIMESTAMP | when the entry was last upserted |
+
+Persists the current state of the per-column dropdown filters on the /vacancies page. Written by `POST /api/properties/filter-state/{name}` when a dropdown has been hidden for 2s without re-opening; writes are skipped if the new value equals the stored one. The table is write-only from the UI (server does not currently load it back on page render).
 
 ### `search_runs`
 | Column | Type | Notes |
@@ -92,6 +108,20 @@ com.jobsearcher
 | scraper_name | VARCHAR | e.g. "JustJoinIt", "LinkedIn" |
 | run_at | TIMESTAMP | time the search cycle started |
 | jobs_fetched | INT | raw jobs returned by this scraper |
+
+### `staging_jobs_<key>` (one per scraper, created at startup via `CREATE TABLE IF NOT EXISTS`)
+`<key>` is `JobScraper.getKey()` — `getName()` lowercased with non-alphanumeric runs collapsed to `_` (e.g. `JustJoinIt` → `justjoinit`, `ITDS Polska` → `itds_polska`).
+
+| Column | Type | Notes |
+|---|---|---|
+| job_id | VARCHAR(255) PK | |
+| title, company, location, source, salary | VARCHAR | |
+| url | VARCHAR(1000) | |
+| skills | VARCHAR(2000) | |
+| description | TEXT | |
+| discovered_at | TIMESTAMP | |
+
+Holds raw fetched rows between fan-out and drain. Conflict-on-PK uses Postgres `ON CONFLICT DO NOTHING` (so a re-run that re-fetches the same job_id is a no-op). Truncated after a successful drain; surviving rows surface in the `/api/jobs/unprocessed` indicator.
 
 ### `notes`
 | Column | Type | Notes |
@@ -104,33 +134,53 @@ com.jobsearcher
 
 ## Data Flow
 
-### Search Cycle
+### Search Cycle (parallel scrapers → staging → drain)
 ```
 POST /api/jobs/search  (or @Scheduled)
     └── JobSearchAgentService.runSearch()
-            ├── for each enabled scraper:
-            │     ├── scraper.fetchJobs()             → raw List<JobPosting>
-            │     └── SearchRunRepository.save()      → log scraper_name, run_at, jobs_fetched
-            ├── JobFilterService.shouldInclude()      → filter by config rules
-            ├── JobPostingRepository.existsById()     → same-source deduplicate
-            ├── JobPostingRepository.findPrimaryId()  → cross-source duplicate detection (title+company match)
-            ├── JobPostingRepository.save()           → persist new (with duplicateOf if detected)
-            └── TelegramNotificationService           → send HTML message
+            ├── FAN-OUT (parallel, ExecutorService, pool = #scrapers)
+            │     for each scraper, in its own thread:
+            │       ├── StagingJobRepository.count(key)        → log leftover rows from previous (crashed) cycle
+            │       ├── scraper.fetchJobs()                     → raw List<JobPosting>
+            │       ├── SearchRunRepository.save()              → log scraper_name, run_at, jobs_fetched
+            │       └── StagingJobRepository.insertAll(key,…)   → INSERT … ON CONFLICT DO NOTHING into staging_jobs_<key>
+            ├── CompletableFuture.allOf(…).join()  — wait for every scraper
+            └── DRAIN (sequential)
+                  for each scraper:
+                    ├── StagingJobRepository.readAll(key)       → List<JobPosting>
+                    ├── JobFilterService.shouldInclude()         → filter by config rules
+                    ├── JobPostingRepository.existsById()        → same-source dedup (skips already-saved, updates skills if missing)
+                    ├── JobPostingRepository.findPrimaryId()     → cross-source dedup (title+company)
+                    ├── JobPostingRepository.save()              → persist new (with duplicateOf if detected)
+                    ├── TelegramNotificationService               → send HTML message
+                    └── StagingJobRepository.truncate(key)        → DELETE FROM staging_jobs_<key>
 ```
+Crash recovery: if the drain phase dies, rows stay in staging — the next cycle's fan-out logs the leftover count and the drain re-runs over them.
 
 ### Filter rules (config-based, applied at scrape time)
-- `job-searcher.search.filter` — comma-separated keywords; `-word` excludes, plain word includes (OR logic). Applied over `title + company + skills + location`.
+- `job-searcher.search.filter` — comma-separated keywords; `-word` excludes, plain word includes (OR logic). Applied over `title + company + skills + location`. Tokens without letters/digits (`.`, `,`, `-`, etc.) are ignored — if no valid tokens remain, the filter is treated as absent and all jobs pass.
 - `job-searcher.search.locations` — same +/- syntax, applied to `location` field.
 - `job-searcher.search.skills` — same +/- syntax, applied to `skills` field (AND logic for includes).
 
 ### Vacancies Page
 ```
 GET /vacancies?keyword=java&smartFilter=true&page=0
+              &locations=Warsaw&locations=Krakow
+              &companies=Foo&companies=Bar
+              &skills=Java&skills=Spring
+              &sources=JustJoinIt&sources=LinkedIn
     └── VacanciesController
             ├── keyword present → save to js_properties(active_vacancies_filter)
             ├── keyword absent  → load from js_properties, or ""
             ├── JPA Specification (keyword LIKE title)
             ├── JPA Specification (smart filter: same +/- logic as scrape filter)
+            ├── JPA Specification (location IN selectedLocations)
+            ├── JPA Specification (company  IN selectedCompanies)
+            ├── JPA Specification (source   IN selectedSources)
+            ├── JPA Specification (skills column LIKE %,skill,% per selected skill — OR)
+            ├── Facet options (allLocations / allCompanies / allSources / allSkills): derived
+            │   from the base spec (keyword + smartFilter only) so each dropdown's option
+            │   list does NOT collapse when the user toggles another column's filter
             └── Page<JobPosting> → Thymeleaf → vacancies.html
 ```
 
@@ -143,6 +193,7 @@ GET /vacancies?keyword=java&smartFilter=true&page=0
 | `RocketJobsScraperService` | rocketjobs.pl | Public Next.js proxy | `scrapers.rocketjobs.enabled` |
 | `NoFluffJobsScraperService` | nofluffjobs.com | Algolia-backed JSON API, URLs from config | `scrapers.nofluffjobs.enabled`, `scrapers.nofluffjobs.urls[]` |
 | `StartupJobsScraperService` | startup.jobs | URL-based, query derived from URL path | `scrapers.startupjobs.enabled`, `scrapers.startupjobs.urls[]` |
+| `ItdsPolskaScraperService` | itds.pl | First page server-rendered (Jsoup); subsequent pages via `POST /wp-admin/admin-ajax.php?action=load_more_jobs&nonce=<from WP_DATA>&paged=N` returning JSON `{data.html}` with the same card markup. Company is always `"ITDS"` (agency name — end client not exposed in listings). | `scrapers.itds-polska.enabled` |
 
 ## REST API
 
@@ -150,10 +201,14 @@ GET /vacancies?keyword=java&smartFilter=true&page=0
 |---|---|---|
 | `GET` | `/vacancy?id=` | Single vacancy view (used from duplicate links) |
 | `POST` | `/api/jobs/search` | Trigger search cycle manually |
-| `GET` | `/api/jobs/new-count?since=<ms>&keyword=&smartFilter=` | Count new jobs (discoveredAt ≥ since) matching current filter |
+| `GET` | `/api/jobs/unprocessed` | Per-scraper count of rows currently sitting in `staging_jobs_<key>` (non-empty entries only) — used by the UI indicator |
+| `GET` | `/api/jobs/new-count?since=<ms>&keyword=&smartFilter=&locations=&companies=&skills=&sources=` | Count new jobs (discoveredAt ≥ since) matching current filter |
 | `PATCH` | `/api/jobs/recruiter?jobId=` | Update recruiter field |
 | `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied |
 | `POST` | `/api/jobs/dismiss?jobId=` | Mark job as dismissed |
+| `POST` | `/api/properties/smart-filter` | Enable smart filter (writes `smart_filter` key to DB) |
+| `DELETE` | `/api/properties/smart-filter` | Disable smart filter (removes `smart_filter` key from DB) |
+| `POST` | `/api/properties/filter-state/{name}` | Upsert dropdown filter state into `filter_states` (name ∈ `companies`/`locations`/`sources`/`skills`, body `{value}`); no-op if value unchanged |
 | `GET` | `/api/notes` | Get all notes (newest first) |
 | `POST` | `/api/notes` | Create note (body: `{text, width, height}`) |
 | `PUT` | `/api/notes/{id}` | Update note text and dimensions |
@@ -181,6 +236,7 @@ job-searcher:
     rocketjobs:  { enabled: true }
     nofluffjobs: { enabled: false, urls: [...] }
     startupjobs: { enabled: false, urls: [...] }
+    itds-polska: { enabled: true }
   translate:
     api-key: ${GEMINI_API_KEY:}
     model: gemini-2.5-flash
@@ -193,11 +249,22 @@ job-searcher:
 ## UI Features (`vacancies.html`)
 
 - Bootstrap 5.3 dark-navbar layout
+- Unprocessed-staging indicator (navbar, left of Search button): polls `/api/jobs/unprocessed` on page load and after a search; renders `Scraper: N unprocessed · …` for each non-empty staging table, hidden when all are drained
 - Sticky table header + sticky last 2 columns (Discovered, Actions)
+- Per-column filter dropdowns in the header:
+  - **Company**, **Location** and **Source** — Bootstrap dropdown with a search box and a checkbox list of every distinct value present in the base (keyword + smartFilter) result set
+  - **Skills** — same idea, but each unique skill is a pill-shaped toggle button (`.skill-toggle`) that flips active/inactive
+  - Selections survive any other page action (pagination, keyword change, smart-filter toggle); the only way to clear them is the **"Clear filter"** button at the bottom of each dropdown
+  - Each dropdown footer also has **"sel all"** (select every currently visible option) and **"inv sel"** (invert selection of currently visible options) buttons; both respect the search-input scope — items hidden by the search keep their previous selected state
+  - State lives entirely in URL query params (`locations`, `companies`, `skills`, multi-value), so the page is bookmarkable and pagination links preserve the filters
+  - Dropdown menus are positioned with Popper `strategy: fixed` / `boundary: viewport` so they escape the `.table-responsive` overflow clip
+  - On `hidden.bs.dropdown` a 2-second timer is armed per dropdown; if it fires without the dropdown being re-shown, the current URL value of that column's filter param (sorted, comma-joined) is POSTed to `/api/properties/filter-state/{name}` and persisted into `filter_states`. The timer is cancelled by `show.bs.dropdown`; the server skips the write if the new value equals the stored one
 - Keyword filter: title LIKE search, value persisted in `js_properties`
-- Smart filter toggle: applies `search.filter` config as JPA Specification
+- Smart filter toggle: URL-param `?smartFilter=true/false`; independent of DB persistence
+- Smart filter field: readonly text input; normally shows effective filter string (DB value or `application.yml` fallback); when smart filter toggle is ON and user submits the keyword form, the field updates to show the typed keyword — allowing the user to click ☑ to save it to DB; ✕ button shown only when DB record exists (removes it, field reverts to `application.yml` fallback)
 - New vacancies indicator (💡 +N added): appears after search if new jobs found; disappears when active filter excludes all of them. State stored in `sessionStorage.lastSearch` (`{count, since: epoch_ms}`); checked via `GET /api/jobs/new-count` on each page load.
 - Row states: normal / applied (green bg) / dismissed (grey, links disabled)
+- Title-column age coloring: first column (Title) cell is tinted by `discoveredAt` age in calendar days vs today — 0=bright green, 1=dim green, 2=light yellow, 3=yellow, 4+=light pink. Computed server-side in Thymeleaf via `ChronoUnit.DAYS.between(discoveredAt.toLocalDate(), LocalDate.now())`. Suppressed for `row-applied` rows (their green bg uses `!important`).
 - Inline recruiter field: saves on blur via PATCH
 - Apply button: opens vacancy URL in new tab + marks applied; disabled when `applied` or `dismissed`
 - Delete button: marks dismissed (soft delete); disabled when `applied` or `dismissed`

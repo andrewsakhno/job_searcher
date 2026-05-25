@@ -92,6 +92,11 @@ public class JobSearcherProperties {
 
         public ScraperConfig getStartupjobs() { return startupjobs; }
         public void setStartupjobs(ScraperConfig startupjobs) { this.startupjobs = startupjobs; }
+
+        private ScraperConfig itdsPolska = new ScraperConfig();
+
+        public ScraperConfig getItdsPolska() { return itdsPolska; }
+        public void setItdsPolska(ScraperConfig itdsPolska) { this.itdsPolska = itdsPolska; }
     }
 
     public static class ScraperConfig {

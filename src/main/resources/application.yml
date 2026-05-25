@@ -4,17 +4,6 @@ spring:
   jpa:
     open-in-view: false
 
-# H2 fallback: remove the active profile above and uncomment below
-#  datasource:
-#    url: jdbc:h2:file:./data/jobsearcher;DB_CLOSE_ON_EXIT=FALSE
-#    driver-class-name: org.h2.Driver
-#    username: sa
-#    password: ""
-#  h2:
-#    console:
-#      enabled: true
-#      path: /h2-console
-
 server:
   port: 8080
 
@@ -59,6 +48,9 @@ job-searcher:
       urls:
         # NoFluffJobs JSON API — returns up to pageSize postings per call
         - "https://nofluffjobs.com/api/search/posting?criteria=category%3Djava&page=1&pageSize=50&salaryCurrency=PLN&salaryPeriod=month&region=pl"
+
+    itds-polska:
+      enabled: true   # ITDS Polska — recruitment agency, /it-jobs/ WordPress page
 
   schedule:
     enabled: false
