@@ -26,6 +26,9 @@ public class JobFilterService {
     }
 
     public boolean shouldInclude(JobPosting job) {
+        if (properties.getSearch().isGrabAll()) {
+            return true;
+        }
         return matchesFilter(job) && matchesLocation(job.getLocation()) && matchesSkills(job.getSkills());
     }
 

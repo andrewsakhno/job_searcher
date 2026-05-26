@@ -20,6 +20,8 @@ job-searcher:
     locations: ["-warsaw", "-Lisbon"]
     # Skills to require/exclude. Prefix with '-' to exclude. Example: Java,Spring,-PHP
     skills: []
+    # Grab all vacancies without applying any filters (ignores filter, locations, and skills settings)
+    grab-all: true
 
   scrapers:
     justjoinit:

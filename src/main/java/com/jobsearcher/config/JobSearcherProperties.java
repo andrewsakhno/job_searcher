@@ -48,6 +48,7 @@ public class JobSearcherProperties {
         private String filter = "";
         private List<String> locations = new ArrayList<>();
         private List<String> skills = new ArrayList<>();
+        private boolean grabAll = true;
 
         public String getFilter() { return filter; }
         public void setFilter(String filter) { this.filter = filter; }
@@ -57,6 +58,9 @@ public class JobSearcherProperties {
 
         public List<String> getSkills() { return skills; }
         public void setSkills(List<String> skills) { this.skills = skills; }
+
+        public boolean isGrabAll() { return grabAll; }
+        public void setGrabAll(boolean grabAll) { this.grabAll = grabAll; }
     }
 
     public static class Schedule {
