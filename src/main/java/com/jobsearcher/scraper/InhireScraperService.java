@@ -38,7 +38,7 @@ public class InhireScraperService implements JobScraper {
     private static final Logger log = LoggerFactory.getLogger(InhireScraperService.class);
 
     private static final String API_URL   = "https://inhire.io/getAllOffersNonAuth";
-    private static final String OFFER_URL = "https://inhire.io/offer/";
+    private static final String PRACA_URL = "https://inhire.io/praca/";
     private static final String USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
@@ -108,33 +108,43 @@ public class InhireScraperService implements JobScraper {
             if (!response.isArray() || response.isEmpty()) return List.of();
 
             List<JobPosting> jobs = new ArrayList<>();
+            int total = response.size();
             for (JsonNode node : response) {
                 JobPosting job = parseOffer(node);
                 if (job != null) jobs.add(job);
             }
+            if (jobs.size() < total) {
+                log.warn("InHire: page {} — parsed {}/{} offers (skipped {})", page, jobs.size(), total, total - jobs.size());
+            }
             return jobs;
 
         } catch (Exception e) {
-            log.error("InHire: page {} failed: {}", page, e.getMessage());
+            log.error("InHire: page {} failed", page, e);
             return List.of();
         }
     }
 
     private JobPosting parseOffer(JsonNode node) {
         int rpId = node.path("recruitment_process_id").asInt(0);
-        if (rpId == 0) return null;
+        if (rpId == 0) {
+            log.debug("InHire: skipping offer — missing recruitment_process_id");
+            return null;
+        }
 
         String title = node.path("process_title").asText("").trim();
-        if (title.isEmpty()) return null;
+        if (title.isEmpty()) {
+            log.debug("InHire: skipping offer {} — empty process_title", rpId);
+            return null;
+        }
 
         String company  = node.path("company_name").asText(null);
         String location = blankToNull(node.path("cities").asText(null));
         String skills   = blankToNull(node.path("skills").asText(null));
         String salary   = parseSalary(node.path("salary"));
 
-        JsonNode extra     = node.path("offerAdditionalFields");
-        String  identHash  = extra.path("ident_hash").asText("").trim();
-        String  url        = identHash.isEmpty() ? "https://inhire.io/oferty-pracy" : OFFER_URL + identHash;
+        JsonNode extra  = node.path("offerAdditionalFields");
+        String  rpUrl   = extra.path("rp_url").asText("").trim();
+        String  url     = rpUrl.isEmpty() ? "https://inhire.io/oferty-pracy" : PRACA_URL + rpUrl;
 
         JobPosting job = new JobPosting();
         job.setJobId("inhire-" + rpId);

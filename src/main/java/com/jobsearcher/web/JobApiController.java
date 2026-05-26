@@ -70,15 +70,15 @@ public class JobApiController {
     public Map<String, Long> newCount(
             @RequestParam long since,
             @RequestParam(defaultValue = "") String keyword,
-            @RequestParam(defaultValue = "false") boolean smartFilter,
             @RequestParam(name = "locations", required = false) List<String> locations,
             @RequestParam(name = "companies", required = false) List<String> companies,
+            @RequestParam(name = "titles",    required = false) List<String> titles,
             @RequestParam(name = "skills",    required = false) List<String> skills,
             @RequestParam(name = "sources",   required = false) List<String> sources,
             @RequestParam(name = "actions",   required = false) List<String> actions
     ) {
         long count = repository.count(specService.buildWithSince(
-                keyword, smartFilter, since, locations, companies, skills, sources,
+                keyword, since, locations, companies, titles, skills, sources,
                 VacancySpecService.resolveActions(actions)));
         return Map.of("count", count);
     }

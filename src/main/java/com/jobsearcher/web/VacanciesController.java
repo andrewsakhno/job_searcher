@@ -6,7 +6,6 @@ import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.repository.FilterStateRepository;
 import com.jobsearcher.repository.JobPostingRepository;
 import com.jobsearcher.repository.JsPropertyRepository;
-import com.jobsearcher.service.FilterConfigService;
 import com.jobsearcher.service.VacancySpecService;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -31,18 +30,15 @@ public class VacanciesController {
 
     private final JobPostingRepository repository;
     private final JsPropertyRepository propertiesRepository;
-    private final FilterConfigService filterConfigService;
     private final VacancySpecService specService;
     private final FilterStateRepository filterStateRepository;
 
     public VacanciesController(JobPostingRepository repository,
                                JsPropertyRepository propertiesRepository,
-                               FilterConfigService filterConfigService,
                                VacancySpecService specService,
                                FilterStateRepository filterStateRepository) {
         this.repository = repository;
         this.propertiesRepository = propertiesRepository;
-        this.filterConfigService = filterConfigService;
         this.specService = specService;
         this.filterStateRepository = filterStateRepository;
     }
@@ -65,28 +61,25 @@ public class VacanciesController {
     public String vacancies(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) String keyword,
-            @RequestParam(defaultValue = "false") boolean smartFilter,
             @RequestParam(name = "locations", required = false) List<String> locations,
             @RequestParam(name = "companies", required = false) List<String> companies,
+            @RequestParam(name = "titles",    required = false) List<String> titles,
             @RequestParam(name = "skills",    required = false) List<String> skills,
             @RequestParam(name = "sources",   required = false) List<String> sources,
             @RequestParam(name = "actions",   required = false) List<String> actions,
             Model model
     ) {
         if (keyword != null) {
-            if (!smartFilter) {
-                propertiesRepository.save(new JsProperty(PROP_ACTIVE_FILTER, keyword));
-            }
+            propertiesRepository.save(new JsProperty(PROP_ACTIVE_FILTER, keyword));
         } else {
-            keyword = smartFilter
-                    ? filterConfigService.getEffectiveFilter()
-                    : propertiesRepository.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
+            keyword = propertiesRepository.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
         }
 
-        List<String> selectedLocations = resolveFilter(locations, "locations");
-        List<String> selectedCompanies = resolveFilter(companies, "companies");
-        List<String> selectedSkills    = resolveFilter(skills,    "skills");
-        List<String> selectedSources   = resolveFilter(sources,   "sources");
+        List<String> selectedLocations     = resolveFilter(locations, "locations");
+        List<String> selectedCompanies     = resolveFilter(companies, "companies");
+        List<String> selectedTitleFilters  = resolveFilter(titles,    "titles");
+        List<String> selectedSkills        = resolveFilter(skills,    "skills");
+        List<String> selectedSources       = resolveFilter(sources,   "sources");
         // actions: absent URL param → try DB; DB absent or empty → null (server default: both checked)
         List<String> effectiveActions = actions != null ? actions :
             filterStateRepository.findById("actions")
@@ -100,16 +93,13 @@ public class VacanciesController {
         // bookmarkable URLs short for the common case.
         List<String> actionsUrlParam = effectiveActions != null ? effectiveActions : List.of();
 
-        boolean filterInDb = filterConfigService.isFilterInDb();
-        String filterValue = filterConfigService.getEffectiveFilter();
-
         Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
-        var spec = specService.build(keyword, smartFilter, selectedLocations, selectedCompanies, selectedSkills, selectedSources, selectedActions);
+        var spec = specService.build(keyword, selectedLocations, selectedCompanies, selectedTitleFilters, selectedSkills, selectedSources, selectedActions);
         var jobPage = repository.findAll(spec, pageable);
 
-        // Facet options: derived from the base (keyword + smart) filter only — so toggling a
+        // Facet options: derived from the base (keyword) filter only — so toggling a
         // location does not collapse the company/skills option lists, and vice versa.
-        var baseSpec = specService.build(keyword, smartFilter);
+        var baseSpec = specService.build(keyword);
         List<JobPosting> baseMatches = repository.findAll(baseSpec);
 
         List<String> allLocations = baseMatches.stream()
@@ -148,15 +138,13 @@ public class VacanciesController {
         model.addAttribute("keyword", keyword);
         model.addAttribute("currentPage", page);
         model.addAttribute("totalPages", jobPage.getTotalPages());
-        model.addAttribute("filterValue", filterValue);
-        model.addAttribute("filterInDb", filterInDb);
-        model.addAttribute("smartFilter", smartFilter);
         model.addAttribute("allLocations", allLocations);
         model.addAttribute("allCompanies", allCompanies);
         model.addAttribute("allSkills", allSkills);
         model.addAttribute("allSources", allSources);
         model.addAttribute("selectedLocations", selectedLocations);
         model.addAttribute("selectedCompanies", selectedCompanies);
+        model.addAttribute("selectedTitleFilters", selectedTitleFilters);
         model.addAttribute("selectedSkills", selectedSkills);
         model.addAttribute("selectedSources", selectedSources);
         model.addAttribute("selectedActions", selectedActions);

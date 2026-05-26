@@ -15,77 +15,22 @@ import java.util.List;
 @Service
 public class VacancySpecService {
 
-    private static final List<String> FILTER_FIELDS = List.of("title", "company", "skills", "location");
-
-    private final FilterConfigService filterConfigService;
-
-    public VacancySpecService(FilterConfigService filterConfigService) {
-        this.filterConfigService = filterConfigService;
-    }
-
-    public Specification<JobPosting> build(String keyword, boolean smartFilter) {
-        return build(keyword, smartFilter, null, null, null, null, null);
+    public Specification<JobPosting> build(String keyword) {
+        return build(keyword, null, null, null, null, null, null);
     }
 
     public Specification<JobPosting> build(String keyword,
-                                           boolean smartFilter,
                                            Collection<String> selectedLocations,
                                            Collection<String> selectedCompanies,
+                                           Collection<String> selectedTitleFilters,
                                            Collection<String> selectedSkills,
                                            Collection<String> selectedSources,
                                            Collection<String> selectedActions) {
         List<Specification<JobPosting>> specs = new ArrayList<>();
 
-        if (!smartFilter && keyword != null && !keyword.isBlank()) {
+        if (keyword != null && !keyword.isBlank()) {
             String pattern = "%" + keyword.toLowerCase() + "%";
             specs.add((root, query, cb) -> cb.like(cb.lower(root.get("title")), pattern));
-        }
-
-        if (smartFilter) {
-            String filterStr = (keyword != null && !keyword.isBlank())
-                    ? keyword
-                    : filterConfigService.getEffectiveFilter();
-            List<String> tokens = FilterConfigService.parseValidTokens(filterStr);
-            if (!tokens.isEmpty()) {
-                List<String> included = tokens.stream()
-                        .filter(t -> !t.startsWith("-"))
-                        .map(String::toLowerCase)
-                        .toList();
-
-                List<String> excluded = tokens.stream()
-                        .filter(t -> t.startsWith("-"))
-                        .map(t -> t.substring(1).toLowerCase())
-                        .filter(s -> !s.isBlank())
-                        .toList();
-
-                if (!included.isEmpty()) {
-                    specs.add((root, query, cb) -> {
-                        List<Predicate> predicates = new ArrayList<>();
-                        for (String term : included) {
-                            String likePattern = "%" + term + "%";
-                            for (String field : FILTER_FIELDS) {
-                                predicates.add(cb.like(
-                                        cb.lower(cb.coalesce(root.<String>get(field), "")),
-                                        likePattern));
-                            }
-                        }
-                        return cb.or(predicates.toArray(new Predicate[0]));
-                    });
-                }
-
-                for (String term : excluded) {
-                    final String likePattern = "%" + term + "%";
-                    specs.add((root, query, cb) -> {
-                        List<Predicate> exPredicates = new ArrayList<>();
-                        for (String field : FILTER_FIELDS) {
-                            exPredicates.add(cb.like(
-                                    cb.lower(cb.coalesce(root.<String>get(field), "")),
-                                    likePattern));
-                        }
-                        return cb.not(cb.or(exPredicates.toArray(new Predicate[0])));
-                    });
-                }
-            }
         }
 
         if (selectedLocations != null && !selectedLocations.isEmpty()) {
@@ -112,6 +57,33 @@ public class VacancySpecService {
                 specs.add((root, query, cb) -> cb.or(
                         cb.isNull(root.get("dismissed")),
                         cb.isFalse(root.get("dismissed"))));
+            }
+        }
+
+        if (selectedTitleFilters != null && !selectedTitleFilters.isEmpty()) {
+            List<String> includedTitles = new ArrayList<>();
+            List<String> excludedTitles = new ArrayList<>();
+            for (String t : selectedTitleFilters) {
+                if (t.startsWith("-")) {
+                    excludedTitles.add(t.substring(1).trim());
+                } else {
+                    includedTitles.add(t.trim());
+                }
+            }
+            if (!includedTitles.isEmpty()) {
+                specs.add((root, query, cb) -> {
+                    List<Predicate> orPreds = new ArrayList<>();
+                    for (String t : includedTitles) {
+                        orPreds.add(cb.like(cb.lower(cb.coalesce(root.<String>get("title"), "")),
+                                "%" + t.toLowerCase() + "%"));
+                    }
+                    return cb.or(orPreds.toArray(new Predicate[0]));
+                });
+            }
+            for (String t : excludedTitles) {
+                final String pat = "%" + t.toLowerCase() + "%";
+                specs.add((root, query, cb) ->
+                        cb.not(cb.like(cb.lower(cb.coalesce(root.<String>get("title"), "")), pat)));
             }
         }
 
@@ -160,20 +132,20 @@ public class VacancySpecService {
         return specs.stream().reduce(Specification.where(null), Specification::and);
     }
 
-    public Specification<JobPosting> buildWithSince(String keyword, boolean smartFilter, long sinceEpochMs) {
-        return buildWithSince(keyword, smartFilter, sinceEpochMs, null, null, null, null, null);
+    public Specification<JobPosting> buildWithSince(String keyword, long sinceEpochMs) {
+        return buildWithSince(keyword, sinceEpochMs, null, null, null, null, null, null);
     }
 
     public Specification<JobPosting> buildWithSince(String keyword,
-                                                    boolean smartFilter,
                                                     long sinceEpochMs,
                                                     Collection<String> selectedLocations,
                                                     Collection<String> selectedCompanies,
+                                                    Collection<String> selectedTitleFilters,
                                                     Collection<String> selectedSkills,
                                                     Collection<String> selectedSources,
                                                     Collection<String> selectedActions) {
         LocalDateTime since = LocalDateTime.ofInstant(Instant.ofEpochMilli(sinceEpochMs), ZoneId.systemDefault());
-        return build(keyword, smartFilter, selectedLocations, selectedCompanies, selectedSkills, selectedSources, selectedActions)
+        return build(keyword, selectedLocations, selectedCompanies, selectedTitleFilters, selectedSkills, selectedSources, selectedActions)
                 .and((root, query, cb) -> cb.greaterThanOrEqualTo(root.get("discoveredAt"), since));
     }
 

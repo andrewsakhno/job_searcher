@@ -86,11 +86,18 @@ public class StartupJobsScraperService implements JobScraper {
             JsonNode hits = queryAlgolia(creds, query, page);
             if (hits == null || !hits.isArray() || hits.isEmpty()) break;
 
+            int batchSize = hits.size();
+            int batchParsed = 0;
             for (JsonNode hit : hits) {
                 JobPosting job = parseHit(hit);
                 if (job != null) {
                     result.add(job);
+                    batchParsed++;
                 }
+            }
+            if (batchParsed < batchSize) {
+                log.warn("Startup.jobs: page {} — parsed {}/{} hits (skipped {})",
+                        page, batchParsed, batchSize, batchSize - batchParsed);
             }
 
             // Algolia returns nbPages in the same response; we already have hits so just check size
@@ -131,7 +138,7 @@ public class StartupJobsScraperService implements JobScraper {
             return new AlgoliaCredentials(appId, apiKey, index);
 
         } catch (Exception e) {
-            log.error("Startup.jobs: failed to fetch credentials from [{}]: {}", pageUrl, e.getMessage());
+            log.error("Startup.jobs: failed to fetch credentials from [{}]", pageUrl, e);
             return null;
         }
     }
@@ -165,7 +172,7 @@ public class StartupJobsScraperService implements JobScraper {
             return objectMapper.readTree(resp.getBody()).path("hits");
 
         } catch (Exception e) {
-            log.error("Startup.jobs: Algolia query failed (page {}): {}", page, e.getMessage());
+            log.error("Startup.jobs: Algolia query failed (page {})", page, e);
             return null;
         }
     }
@@ -175,7 +182,10 @@ public class StartupJobsScraperService implements JobScraper {
     private JobPosting parseHit(JsonNode hit) {
         String objectId = hit.path("objectID").asText(null);
         String title    = hit.path("title").asText(null);
-        if (objectId == null || title == null || title.isBlank()) return null;
+        if (objectId == null || title == null || title.isBlank()) {
+            log.debug("Startup.jobs: skipping hit — missing objectId/title (objectId={}, title={})", objectId, title);
+            return null;
+        }
 
         String company = hit.path("company_name").asText(null);
 

@@ -81,21 +81,33 @@ public class NoFluffJobsScraperService implements JobScraper {
                 }
             }
 
-            log.info("NoFluffJobs [{}]: {} postings", apiUrl, postings.size());
+            int total = postings.size();
+            if (result.size() < total) {
+                log.warn("NoFluffJobs [{}]: parsed {}/{} postings (skipped {})",
+                        apiUrl, result.size(), total, total - result.size());
+            } else {
+                log.info("NoFluffJobs [{}]: {} postings", apiUrl, result.size());
+            }
             return result;
 
         } catch (Exception e) {
-            log.error("NoFluffJobs: failed to fetch [{}]: {}", apiUrl, e.getMessage());
+            log.error("NoFluffJobs: failed to fetch [{}]", apiUrl, e);
             return List.of();
         }
     }
 
     private JobPosting parsePosting(JsonNode node) {
         String id = node.path("id").asText(null);
-        if (id == null || id.isBlank()) return null;
+        if (id == null || id.isBlank()) {
+            log.debug("NoFluffJobs: skipping posting — missing id");
+            return null;
+        }
 
         String title = node.path("title").asText(null);
-        if (title == null || title.isBlank()) return null;
+        if (title == null || title.isBlank()) {
+            log.debug("NoFluffJobs: skipping posting {} — missing title", id);
+            return null;
+        }
 
         String name = node.path("name").asText(id);
         String companyName = node.path("company").path("name").asText(null);

@@ -106,6 +106,11 @@ public class JobSearcherProperties {
 
         public ScraperConfig getInhire() { return inhire; }
         public void setInhire(ScraperConfig inhire) { this.inhire = inhire; }
+
+        private ScraperConfig bulldogjob = new ScraperConfig();
+
+        public ScraperConfig getBulldogjob() { return bulldogjob; }
+        public void setBulldogjob(ScraperConfig bulldogjob) { this.bulldogjob = bulldogjob; }
     }
 
     public static class ScraperConfig {

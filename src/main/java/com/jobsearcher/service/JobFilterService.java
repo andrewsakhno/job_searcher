@@ -6,6 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
@@ -18,11 +19,9 @@ public class JobFilterService {
     private static final Logger log = LoggerFactory.getLogger(JobFilterService.class);
 
     private final JobSearcherProperties properties;
-    private final FilterConfigService filterConfigService;
 
-    public JobFilterService(JobSearcherProperties properties, FilterConfigService filterConfigService) {
+    public JobFilterService(JobSearcherProperties properties) {
         this.properties = properties;
-        this.filterConfigService = filterConfigService;
     }
 
     public boolean shouldInclude(JobPosting job) {
@@ -33,7 +32,7 @@ public class JobFilterService {
     }
 
     private boolean matchesFilter(JobPosting job) {
-        List<String> tokens = FilterConfigService.parseValidTokens(filterConfigService.getEffectiveFilter());
+        List<String> tokens = parseValidTokens(properties.getSearch().getFilter());
         if (tokens.isEmpty()) return true;
 
         List<String> included = tokens.stream()
@@ -67,7 +66,7 @@ public class JobFilterService {
 
     private boolean matchesLocation(String location) {
         if (location == null || location.isBlank()) {
-            return true; // No location specified, so we can't filter it out
+            return true;
         }
         List<String> locations = properties.getSearch().getLocations();
         if (locations == null || locations.isEmpty()) {
@@ -95,7 +94,7 @@ public class JobFilterService {
 
     private boolean matchesSkills(String skills) {
         if (skills == null || skills.isBlank()) {
-            return true; // No skills specified, so we can't filter it out
+            return true;
         }
         List<String> requiredSkills = properties.getSearch().getSkills();
         if (requiredSkills == null || requiredSkills.isEmpty()) {
@@ -119,5 +118,13 @@ public class JobFilterService {
         }
 
         return included.isEmpty() || included.stream().allMatch(lowerCaseSkills::contains);
+    }
+
+    private static List<String> parseValidTokens(String filterStr) {
+        if (filterStr == null || filterStr.isBlank()) return List.of();
+        return Arrays.stream(filterStr.split(","))
+                .map(String::trim)
+                .filter(s -> s.codePoints().anyMatch(Character::isLetterOrDigit))
+                .toList();
     }
 }

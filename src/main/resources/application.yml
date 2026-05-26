@@ -57,6 +57,13 @@ job-searcher:
     inhire:
       enabled: true   # inhire.io (inhire.pl) — POST /getAllOffersNonAuth, 50 offers/page
 
+    bulldogjob:
+      enabled: true
+      urls:
+        # URL must end with "page," — the page number (1, 2, …) is appended automatically.
+        # Filter by skills using the /s/skills,Skill1,Skill2/ path segment.
+        - "https://bulldogjob.pl/companies/jobs/s/skills,Java,Spring/page,"
+
   schedule:
     enabled: false
     # Delay between search cycles in milliseconds (default: 1 hour)

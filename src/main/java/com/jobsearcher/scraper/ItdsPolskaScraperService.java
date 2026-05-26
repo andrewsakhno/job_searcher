@@ -94,7 +94,7 @@ public class ItdsPolskaScraperService implements JobScraper {
             nonce = extractNonce(doc.outerHtml());
             maxPages = extractMaxPages(doc);
         } catch (Exception e) {
-            log.error("ITDS Polska: initial fetch failed: {}", e.getMessage());
+            log.error("ITDS Polska: initial fetch failed", e);
             return all;
         }
 
@@ -153,28 +153,41 @@ public class ItdsPolskaScraperService implements JobScraper {
 
             return parseJobs(Jsoup.parseBodyFragment(html));
         } catch (Exception e) {
-            log.error("ITDS Polska: AJAX page {} failed: {}", page, e.getMessage());
+            log.error("ITDS Polska: AJAX page {} failed", page, e);
             return List.of();
         }
     }
 
     private List<JobPosting> parseJobs(Element root) {
         List<JobPosting> jobs = new ArrayList<>();
-        for (Element card : root.select("[data-job-id]")) {
+        var cards = root.select("[data-job-id]");
+        for (Element card : cards) {
             JobPosting job = parseCard(card);
             if (job != null) jobs.add(job);
+        }
+        if (jobs.size() < cards.size()) {
+            log.warn("ITDS Polska: parsed {}/{} cards (skipped {})", jobs.size(), cards.size(), cards.size() - jobs.size());
         }
         return jobs;
     }
 
     private JobPosting parseCard(Element card) {
         String dataId = card.attr("data-job-id").trim();
-        if (dataId.isEmpty()) return null;
+        if (dataId.isEmpty()) {
+            log.debug("ITDS Polska: skipping card — missing data-job-id");
+            return null;
+        }
 
         Element titleLink = card.selectFirst("h3 a");
-        if (titleLink == null) return null;
+        if (titleLink == null) {
+            log.debug("ITDS Polska: skipping card {} — no <h3 a> title link", dataId);
+            return null;
+        }
         String title = titleLink.text().trim();
-        if (title.isEmpty()) return null;
+        if (title.isEmpty()) {
+            log.debug("ITDS Polska: skipping card {} — empty title", dataId);
+            return null;
+        }
         String url = titleLink.attr("href").trim();
 
         String salary = buildSalary(card);

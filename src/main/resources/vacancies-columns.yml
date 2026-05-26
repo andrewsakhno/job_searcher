@@ -1,0 +1,21 @@
+columns:
+  - title: Title
+    visible: true
+  - title: Company
+    visible: true
+  - title: Location
+    visible: true
+  - title: Salary
+    visible: true
+  - title: Source
+    visible: true
+  - title: Skills
+    visible: true
+  - title: Duplicate
+    visible: true
+  - title: Recruiter
+    visible: false
+  - title: Discovered
+    visible: true
+  - title: Actions
+    visible: true

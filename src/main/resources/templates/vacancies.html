@@ -122,6 +122,20 @@
             background-color: #e9ecef !important;
             box-shadow: 0 0 4px rgba(0, 0, 0, 0.1);
         }
+        .title-filter-btn {
+            font-size: 0.62rem;
+            padding: 1px 4px;
+            line-height: 1.2;
+            border-radius: 3px;
+            border: 1px solid transparent;
+            cursor: pointer;
+            vertical-align: middle;
+            opacity: 0.6;
+            transition: opacity 0.15s;
+        }
+        .title-filter-btn:hover { opacity: 1; }
+        .title-include-btn { background: #198754; color: #fff; }
+        .title-exclude-btn { background: #dc3545; color: #fff; }
         .skill-filter-pill {
             display: inline-flex;
             align-items: center;
@@ -203,9 +217,9 @@
 
             <!-- Keyword filter -->
             <form method="get" action="/vacancies" class="mb-2" id="keywordForm">
-                <input type="hidden" name="smartFilter" th:value="${smartFilter}">
                 <input type="hidden" name="locations" th:each="loc : ${selectedLocations}" th:value="${loc}">
                 <input type="hidden" name="companies" th:each="co  : ${selectedCompanies}" th:value="${co}">
+                <input type="hidden" name="titles"    th:each="tf  : ${selectedTitleFilters}" th:value="${tf}">
                 <input type="hidden" name="skills"    th:each="sk  : ${selectedSkills}"    th:value="${sk}">
                 <input type="hidden" name="sources"   th:each="src : ${selectedSources}"   th:value="${src}">
                 <input type="hidden" name="actions"   th:each="ac  : ${actionsUrlParam}"   th:value="${ac}">
@@ -215,25 +229,9 @@
                            placeholder="Filter by title (e.g. Java, Spring)...">
                     <button class="btn btn-primary" type="submit">Filter</button>
                     <a class="btn btn-outline-secondary"
-                       th:href="@{/vacancies(keyword='', smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}">Clear</a>
+                       th:href="@{/vacancies(keyword='', locations=${selectedLocations}, companies=${selectedCompanies}, titles=${selectedTitleFilters}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}">Clear</a>
                 </div>
             </form>
-
-            <!-- Smart filter -->
-            <div class="mb-3 d-flex align-items-center gap-2 flex-wrap">
-                <div class="form-check form-switch mb-0 flex-shrink-0">
-                    <input class="form-check-input" type="checkbox" role="switch" id="smartFilterCheck"
-                           th:checked="${smartFilter}">
-                    <label class="form-check-label small text-muted" for="smartFilterCheck">Smart filter:</label>
-                </div>
-                <input type="text" id="smartFilterInput" class="form-control form-control-sm" readonly
-                       th:value="${filterValue}" style="max-width:480px; font-family:monospace; font-size:0.82rem; background:#f8f9fa;">
-                <button id="saveSmartFilterBtn" class="btn btn-sm btn-outline-secondary py-0 px-1"
-                        title="Save filter to DB" style="font-size:1.15rem; line-height:1.4;">&#x2611;</button>
-                <button th:if="${filterInDb}" id="deleteSmartFilterBtn"
-                        class="btn btn-sm btn-outline-danger py-0 px-1"
-                        title="Remove filter from DB" style="font-size:1rem; line-height:1.4;">&#x2715;</button>
-            </div>
 
             <!-- Stats -->
             <div class="d-flex justify-content-between align-items-center mb-3">
@@ -243,7 +241,6 @@
                     <span th:if="${not #strings.isEmpty(keyword)}">
                         for "<strong th:text="${keyword}"></strong>"
                     </span>
-                    <span th:if="${smartFilter}" class="badge bg-primary ms-1">Smart filter on</span>
                 </span>
                 <button id="notesPanelToggle" class="btn btn-sm btn-outline-secondary" title="Панель заметок">
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
@@ -252,15 +249,29 @@
                 </button>
             </div>
 
+            <!-- Titles filter row (read-only) -->
+            <div id="titlesFilterRow" class="mb-3 p-2 border border-light rounded bg-light"
+                 style="display: none;">
+                <div class="d-flex gap-2 align-items-center" style="overflow-x: auto; white-space: nowrap; flex-wrap: nowrap;">
+                    <span class="text-muted small fw-semibold flex-shrink-0">Title:</span>
+                    <div id="titlesFilterPills" class="d-flex gap-1 flex-shrink-0">
+                        <!-- dynamically populated -->
+                    </div>
+                    <button type="button" id="clearTitlesFilterBtn" class="btn btn-sm btn-outline-secondary flex-shrink-0">
+                        Clear
+                    </button>
+                </div>
+            </div>
+
             <!-- Skills filter row (read-only) -->
             <div id="skillsFilterRow" class="mb-3 p-2 border border-light rounded bg-light"
                  style="display: none;">
-                <div class="d-flex gap-2 flex-wrap align-items-center">
-                    <span class="text-muted small fw-semibold">Skills:</span>
-                    <div id="skillsFilterPills" class="d-flex gap-1 flex-wrap">
+                <div class="d-flex gap-2 align-items-center" style="overflow-x: auto; white-space: nowrap; flex-wrap: nowrap;">
+                    <span class="text-muted small fw-semibold flex-shrink-0">Skills:</span>
+                    <div id="skillsFilterPills" class="d-flex gap-1 flex-shrink-0">
                         <!-- dynamically populated -->
                     </div>
-                    <button type="button" id="clearSkillsFilterBtn" class="btn btn-sm btn-outline-secondary">
+                    <button type="button" id="clearSkillsFilterBtn" class="btn btn-sm btn-outline-secondary flex-shrink-0">
                         Clear
                     </button>
                 </div>
@@ -433,6 +444,10 @@
                             <a th:href="${job.url}" th:text="${job.title}"
                                target="_blank" rel="noopener noreferrer"
                                class="fw-semibold text-decoration-none"></a>
+                            <button type="button" class="title-filter-btn title-include-btn ms-1"
+                                    th:attr="data-title=${job.title}" title="Include">&#10003;</button>
+                            <button type="button" class="title-filter-btn title-exclude-btn"
+                                    th:attr="data-title=${job.title}" title="Exclude">&#10007;</button>
                         </td>
                         <td th:text="${job.company}"></td>
                         <td th:text="${job.location}"></td>
@@ -467,7 +482,16 @@
                                    style="min-width:130px">
                         </td>
                         <td class="text-muted small sticky-r sticky-r-discovered"
-                            th:text="${job.discoveredAt != null ? #temporals.format(job.discoveredAt, 'dd.MM.yyyy HH:mm') : ''}"></td>
+                            th:with="ageDays=${job.discoveredAt == null ? null : T(java.time.temporal.ChronoUnit).DAYS.between(job.discoveredAt.toLocalDate(), T(java.time.LocalDate).now())},
+                                     ageMinutes=${ageDays != null and ageDays <= 0 ? T(java.time.temporal.ChronoUnit).MINUTES.between(job.discoveredAt, T(java.time.LocalDateTime).now()) : null},
+                                     ageHours=${ageMinutes != null ? ageMinutes / 60 : null},
+                                     ageMinRem=${ageMinutes != null ? ageMinutes % 60 : null}">
+                            <strong th:if="${ageMinutes != null and ageMinutes <= 30}">today just now</strong>
+                            <strong th:if="${ageMinutes != null and ageMinutes > 30 and ageMinutes < 60}" th:text="'today ' + ${ageMinutes} + 'm ago'"></strong>
+                            <strong th:if="${ageMinutes != null and ageMinutes >= 60 and ageMinRem == 0}" th:text="'today ' + ${ageHours} + 'h ago'"></strong>
+                            <strong th:if="${ageMinutes != null and ageMinutes >= 60 and ageMinRem != 0}" th:text="'today ' + ${ageHours} + 'h ' + ${ageMinRem} + 'm ago'"></strong>
+                            <strong th:if="${ageDays != null and ageDays > 0}" th:text="${ageDays == 1 ? '1 day ago' : ageDays + ' days ago'}"></strong>
+                        </td>
                         <td class="text-nowrap text-center sticky-r sticky-r-actions">
                             <button class="btn btn-sm btn-outline-success me-1 apply-btn"
                                     th:attr="data-id=${job.jobId}"
@@ -487,18 +511,18 @@
                  aria-label="Vacancies pagination" style="width:fit-content;margin:1rem auto">
                 <ul class="pagination mb-0">
                     <li class="page-item" th:classappend="${currentPage == 0} ? disabled">
-                        <a class="page-link" th:href="@{/vacancies(page=${currentPage - 1}, keyword=${keyword}, smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}">&#8592;</a>
+                        <a class="page-link" th:href="@{/vacancies(page=${currentPage - 1}, keyword=${keyword}, locations=${selectedLocations}, companies=${selectedCompanies}, titles=${selectedTitleFilters}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}">&#8592;</a>
                     </li>
                     <li class="page-item page-num-item"
                         th:each="i : ${#numbers.sequence(0, totalPages - 1)}"
                         th:classappend="${i == currentPage} ? active"
                         th:attr="data-page=${i}">
                         <a class="page-link"
-                           th:href="@{/vacancies(page=${i}, keyword=${keyword}, smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}"
+                           th:href="@{/vacancies(page=${i}, keyword=${keyword}, locations=${selectedLocations}, companies=${selectedCompanies}, titles=${selectedTitleFilters}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}"
                            th:text="${i + 1}"></a>
                     </li>
                     <li class="page-item" th:classappend="${currentPage == totalPages - 1} ? disabled">
-                        <a class="page-link" th:href="@{/vacancies(page=${currentPage + 1}, keyword=${keyword}, smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}">&#8594;</a>
+                        <a class="page-link" th:href="@{/vacancies(page=${currentPage + 1}, keyword=${keyword}, locations=${selectedLocations}, companies=${selectedCompanies}, titles=${selectedTitleFilters}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}">&#8594;</a>
                     </li>
                 </ul>
             </nav>
@@ -606,17 +630,17 @@
         const {since} = JSON.parse(raw);
         const params = new URLSearchParams(window.location.search);
         const keyword = params.get('keyword') ?? '';
-        const smartFilter = params.get('smartFilter') ?? 'false';
         const colParams = new URLSearchParams();
         params.getAll('locations').forEach(v => colParams.append('locations', v));
         params.getAll('companies').forEach(v => colParams.append('companies', v));
+        params.getAll('titles').forEach(v => colParams.append('titles', v));
         params.getAll('skills').forEach(v => colParams.append('skills', v));
         params.getAll('sources').forEach(v => colParams.append('sources', v));
         params.getAll('actions').forEach(v => colParams.append('actions', v));
         const colStr = colParams.toString();
         try {
             const resp = await fetch(
-                `/api/jobs/new-count?since=${since}&keyword=${encodeURIComponent(keyword)}&smartFilter=${smartFilter}${colStr ? '&' + colStr : ''}`
+                `/api/jobs/new-count?since=${since}&keyword=${encodeURIComponent(keyword)}${colStr ? '&' + colStr : ''}`
             );
             if (!resp.ok) return;
             const data = await resp.json();
@@ -964,6 +988,93 @@
         }
     });
 
+    // ========================
+    // Titles filter
+    // ========================
+    let titlesFilterState = {}; // {titleText: 'include'|'exclude'}
+    let titlesFilterTimer = null;
+
+    function initializeTitlesFilter() {
+        const params = new URLSearchParams(window.location.search);
+        params.getAll('titles').forEach(t => {
+            if (t.startsWith('-')) {
+                titlesFilterState[t.substring(1)] = 'exclude';
+            } else {
+                titlesFilterState[t] = 'include';
+            }
+        });
+        updateTitlesFilterRow();
+    }
+
+    function updateTitlesFilterRow() {
+        const row = document.getElementById('titlesFilterRow');
+        const pillsContainer = document.getElementById('titlesFilterPills');
+        const entries = Object.entries(titlesFilterState);
+        if (entries.length === 0) {
+            row.style.display = 'none';
+            return;
+        }
+        row.style.display = 'block';
+        pillsContainer.innerHTML = '';
+        entries.forEach(([title, type]) => {
+            const pill = document.createElement('div');
+            pill.className = 'skill-filter-pill' + (type === 'exclude' ? ' exclude' : '');
+            const titleSpan = document.createElement('span');
+            titleSpan.textContent = title;
+            const removeSpan = document.createElement('span');
+            removeSpan.className = 'remove-pill';
+            removeSpan.textContent = '×';
+            removeSpan.addEventListener('click', () => removeTitleFilter(title));
+            pill.appendChild(titleSpan);
+            pill.appendChild(document.createTextNode(' '));
+            pill.appendChild(removeSpan);
+            pillsContainer.appendChild(pill);
+        });
+    }
+
+    function removeTitleFilter(title) {
+        delete titlesFilterState[title];
+        updateTitlesFilterRow();
+        navigateWithTitleFilter();
+    }
+
+    function navigateWithTitleFilter() {
+        clearTimeout(titlesFilterTimer);
+        const url = new URL(window.location.href);
+        url.searchParams.delete('titles');
+        Object.entries(titlesFilterState).forEach(([title, type]) => {
+            url.searchParams.append('titles', type === 'exclude' ? '-' + title : title);
+        });
+        url.searchParams.set('page', '0');
+        titlesFilterTimer = setTimeout(() => {
+            const values = Object.entries(titlesFilterState)
+                .map(([title, type]) => type === 'exclude' ? '-' + title : title)
+                .sort().join(',');
+            fetch('/api/properties/filter-state/titles', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({value: values})
+            }).catch(() => {});
+        }, 2000);
+        window.location.href = url.toString();
+    }
+
+    document.addEventListener('click', (e) => {
+        const btn = e.target.closest('.title-filter-btn');
+        if (!btn) return;
+        const title = btn.dataset.title;
+        if (!title) return;
+        titlesFilterState[title] = btn.classList.contains('title-include-btn') ? 'include' : 'exclude';
+        updateTitlesFilterRow();
+        navigateWithTitleFilter();
+    });
+
+    document.getElementById('clearTitlesFilterBtn')?.addEventListener('click', () => {
+        titlesFilterState = {};
+        updateTitlesFilterRow();
+        navigateWithTitleFilter();
+    });
+
     // Handle clear button
     document.getElementById('clearSkillsFilterBtn')?.addEventListener('click', () => {
         skillsFilterState = {};
@@ -973,60 +1084,9 @@
 
     document.addEventListener('DOMContentLoaded', function () {
         initializeSkillsFilter();
+        initializeTitlesFilter();
         refreshNewIndicator();
         refreshUnprocessed();
-
-        // When smartFilter is on and user submitted a keyword, show it in the smart filter field
-        (function () {
-            const params = new URLSearchParams(window.location.search);
-            const keyword = params.get('keyword');
-            if (params.get('smartFilter') === 'true' && keyword) {
-                document.getElementById('smartFilterInput').value = keyword;
-            }
-        })();
-
-        // Smart filter toggle
-        const smartFilterCheck = document.getElementById('smartFilterCheck');
-        if (smartFilterCheck) {
-            smartFilterCheck.addEventListener('change', function () {
-                const url = new URL(window.location.href);
-                if (this.checked) {
-                    const currentKeyword = document.querySelector('input[name="keyword"]').value;
-                    sessionStorage.setItem('keywordBeforeSmartFilter', currentKeyword);
-                    url.searchParams.set('keyword', document.getElementById('smartFilterInput').value);
-                } else {
-                    const prev = sessionStorage.getItem('keywordBeforeSmartFilter') ?? '';
-                    sessionStorage.removeItem('keywordBeforeSmartFilter');
-                    url.searchParams.set('keyword', prev);
-                }
-                url.searchParams.set('smartFilter', this.checked);
-                url.searchParams.set('page', '0');
-                window.location.href = url.toString();
-            });
-        }
-
-        // Save filter to DB (☑) — reads current keyword field value
-        const saveFilterBtn = document.getElementById('saveSmartFilterBtn');
-        if (saveFilterBtn) {
-            saveFilterBtn.addEventListener('click', async () => {
-                const filter = document.getElementById('smartFilterInput').value;
-                await fetch('/api/properties/smart-filter', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({filter})
-                });
-                window.location.reload();
-            });
-        }
-
-        // Delete filter from DB (✕) — shown only when DB record exists
-        const deleteFilterBtn = document.getElementById('deleteSmartFilterBtn');
-        if (deleteFilterBtn) {
-            deleteFilterBtn.addEventListener('click', async () => {
-                await fetch('/api/properties/smart-filter', {method: 'DELETE'});
-                window.location.reload();
-            });
-        }
 
         // Recruiter inputs
         document.querySelectorAll('.recruiter-input').forEach(input => {

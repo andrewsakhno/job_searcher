@@ -54,11 +54,18 @@ public class JustJoinItScraperService implements JobScraper {
             JsonNode data = body.path("data");
             if (!data.isArray() || data.isEmpty()) break;
 
+            int batchSize = data.size();
+            int batchParsed = 0;
             for (JsonNode node : data) {
                 JobPosting job = parseOffer(node);
                 if (job != null) {
                     result.add(job);
+                    batchParsed++;
                 }
+            }
+            if (batchParsed < batchSize) {
+                log.warn("JustJoinIt: offset {} — parsed {}/{} offers (skipped {})",
+                        from, batchParsed, batchSize, batchSize - batchParsed);
             }
 
             JsonNode nextCursor = body.path("meta").path("next").path("cursor");
@@ -90,7 +97,7 @@ public class JustJoinItScraperService implements JobScraper {
             return objectMapper.readTree(resp.getBody());
 
         } catch (Exception e) {
-            log.error("JustJoinIt: failed to fetch at offset {}: {}", from, e.getMessage());
+            log.error("JustJoinIt: failed to fetch at offset {}", from, e);
             return null;
         }
     }
@@ -98,7 +105,10 @@ public class JustJoinItScraperService implements JobScraper {
     private JobPosting parseOffer(JsonNode node) {
         String slug  = node.path("slug").asText(null);
         String title = node.path("title").asText(null);
-        if (slug == null || slug.isBlank() || title == null || title.isBlank()) return null;
+        if (slug == null || slug.isBlank() || title == null || title.isBlank()) {
+            log.debug("JustJoinIt: skipping offer — missing slug/title (slug={}, title={})", slug, title);
+            return null;
+        }
 
         String company       = node.path("companyName").asText(null);
         String workplaceType = node.path("workplaceType").asText("");

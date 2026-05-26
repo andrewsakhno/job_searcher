@@ -57,11 +57,18 @@ public class RocketJobsScraperService implements JobScraper {
             JsonNode data = body.path("data");
             if (!data.isArray() || data.isEmpty()) break;
 
+            int batchSize = data.size();
+            int batchParsed = 0;
             for (JsonNode node : data) {
                 JobPosting job = parseOffer(node);
                 if (job != null) {
                     result.add(job);
+                    batchParsed++;
                 }
+            }
+            if (batchParsed < batchSize) {
+                log.warn("RocketJobs: page {} — parsed {}/{} offers (skipped {})",
+                        page, batchParsed, batchSize, batchSize - batchParsed);
             }
 
             // cursor-based pagination: meta.next.cursor is null when last page
@@ -98,7 +105,7 @@ public class RocketJobsScraperService implements JobScraper {
             return objectMapper.readTree(resp.getBody());
 
         } catch (Exception e) {
-            log.error("RocketJobs: failed to fetch [{}]: {}", url, e.getMessage());
+            log.error("RocketJobs: failed to fetch [{}]", url, e);
             return null;
         }
     }
@@ -106,7 +113,10 @@ public class RocketJobsScraperService implements JobScraper {
     private JobPosting parseOffer(JsonNode node) {
         String guid  = node.path("guid").asText(null);
         String title = node.path("title").asText(null);
-        if (guid == null || guid.isBlank() || title == null || title.isBlank()) return null;
+        if (guid == null || guid.isBlank() || title == null || title.isBlank()) {
+            log.debug("RocketJobs: skipping offer — missing guid/title (guid={}, title={})", guid, title);
+            return null;
+        }
 
         String slug    = node.path("slug").asText(guid);
         String company = node.path("companyName").asText(null);

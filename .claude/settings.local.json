@@ -243,7 +243,9 @@
       "Bash(grep -oE 'FETCH_ALL_OFFERS_LIST_SUCCESS[^\"]{0,1000}' /tmp/inhire_app.js)",
       "Bash(grep -oE 'type:[a-zA-Z_.]+\\\\.FETCH_ALL_OFFERS_LIST[^}]{0,200}' /tmp/inhire_app.js)",
       "Bash(grep -oE 'type:[a-zA-Z_.]+\\\\.[A-Z_]{5,50}[^}]{0,200}' /tmp/inhire_app.js)",
-      "Bash(grep *)"
+      "Bash(grep *)",
+      "WebFetch(domain:bulldogjob.pl)",
+      "WebFetch(domain:bulldogjob.com)"
     ]
   }
 }

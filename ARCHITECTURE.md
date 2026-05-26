@@ -47,18 +47,18 @@ com.jobsearcher
 │   ├── NoFluffJobsScraperService
 │   ├── StartupJobsScraperService
 │   ├── ItdsPolskaScraperService
-│   └── InhireScraperService
+│   ├── InhireScraperService
+│   └── BulldogJobScraperService
 ├── service/
 │   ├── JobSearchAgentService   — orchestrates search cycle, saves SearchRun per scraper
 │   ├── JobFilterService        — applies config-based include/exclude rules
-│   ├── VacancySpecService      — builds JPA Specifications (keyword, smartFilter, since)
-│   ├── FilterConfigService     — resolves effective filter string (DB value → application.yml fallback)
+│   ├── VacancySpecService      — builds JPA Specifications (keyword, since, column filters)
 │   └── TelegramNotificationService
 └── web/
     ├── VacanciesController     — GET /vacancies (Thymeleaf)
     ├── JobApiController        — REST /api/jobs/*
     ├── NoteApiController       — REST /api/notes/* (CRUD for user notes)
-    ├── PropertyApiController   — REST /api/properties/* (smart_filter toggle + per-column filter-state persistence)
+    ├── PropertyApiController   — REST /api/properties/* (per-column filter-state persistence)
     └── TranslateController     — REST /api/translate/* (Gemini-powered text translation)
 ```
 
@@ -91,12 +91,11 @@ com.jobsearcher
 
 **Known keys:**
 - `active_vacancies_filter` — last keyword used in the /vacancies search box (persisted across sessions)
-- `smart_filter` — when present, its **value** is the custom filter string used by both the scraper and the /vacancies spec; when absent, `job-searcher.search.filter` from `application.yml` is used as fallback
 
 ### `filter_states`
 | Column | Type | Notes |
 |---|---|---|
-| filter_name | VARCHAR (PK) | one of `companies`, `locations`, `sources`, `skills`, `actions` |
+| filter_name | VARCHAR (PK) | one of `companies`, `locations`, `sources`, `titles`, `skills`, `actions` |
 | value | TEXT | comma-joined sorted selected values (URL params) |
 | updated_at | TIMESTAMP | when the entry was last upserted |
 
@@ -166,9 +165,10 @@ Crash recovery: if the drain phase dies, rows stay in staging — the next cycle
 
 ### Vacancies Page
 ```
-GET /vacancies?keyword=java&smartFilter=true&page=0
+GET /vacancies?keyword=java&page=0
               &locations=Warsaw&locations=Krakow
               &companies=Foo&companies=Bar
+              &titles=Senior+Java+Developer&titles=-Junior
               &skills=Java&skills=Spring
               &sources=JustJoinIt&sources=LinkedIn
               &actions=apply           # see actions-param rules below
@@ -176,10 +176,10 @@ GET /vacancies?keyword=java&smartFilter=true&page=0
             ├── keyword present → save to js_properties(active_vacancies_filter)
             ├── keyword absent  → load from js_properties, or ""
             ├── JPA Specification (keyword LIKE title)
-            ├── JPA Specification (smart filter: same +/- logic as scrape filter)
             ├── JPA Specification (location IN selectedLocations)
             ├── JPA Specification (company  IN selectedCompanies)
             ├── JPA Specification (source   IN selectedSources)
+            ├── JPA Specification (title LIKE %titleFilter% per included title — OR; NOT LIKE per excluded title — AND)
             ├── JPA Specification (skills column LIKE %,skill,% per selected skill — OR)
             ├── JPA Specification (actions): if "apply" not in selectedActions → exclude applied=true;
             │     if "delete" not in selectedActions → exclude dismissed=true.
@@ -188,7 +188,7 @@ GET /vacancies?keyword=java&smartFilter=true&page=0
             │       actions=none        → empty selection (hide both applied AND dismissed → only "active" rows)
             │       actions=apply[&actions=delete] → listed values verbatim
             ├── Facet options (allLocations / allCompanies / allSources / allSkills): derived
-            │   from the base spec (keyword + smartFilter only) so each dropdown's option
+            │   from the base spec (keyword only) so each dropdown's option
             │   list does NOT collapse when the user toggles another column's filter
             └── Page<JobPosting> → Thymeleaf → vacancies.html
 ```
@@ -203,7 +203,8 @@ GET /vacancies?keyword=java&smartFilter=true&page=0
 | `NoFluffJobsScraperService` | nofluffjobs.com | Algolia-backed JSON API, URLs from config | `scrapers.nofluffjobs.enabled`, `scrapers.nofluffjobs.urls[]` |
 | `StartupJobsScraperService` | startup.jobs | URL-based, query derived from URL path | `scrapers.startupjobs.enabled`, `scrapers.startupjobs.urls[]` |
 | `ItdsPolskaScraperService` | itds.pl | First page server-rendered (Jsoup); subsequent pages via `POST /wp-admin/admin-ajax.php?action=load_more_jobs&nonce=<from WP_DATA>&paged=N` returning JSON `{data.html}` with the same card markup. Company is always `"ITDS"` (agency name — end client not exposed in listings). | `scrapers.itds-polska.enabled` |
-| `InhireScraperService` | inhire.io (inhire.pl) | Undocumented JSON API: `POST /getAllOffersNonAuth` with body `{page, salary, salary_currency, dont_show_offers_without_salary}`. Returns `{result:"ok", response:[...]}` with 50 offers per page. Stops when `response` is empty. Individual offer URL: `https://inhire.io/offer/{ident_hash}`. | `scrapers.inhire.enabled` |
+| `InhireScraperService` | inhire.io (inhire.pl) | Undocumented JSON API: `POST /getAllOffersNonAuth` with body `{page, salary, salary_currency, dont_show_offers_without_salary}`. Returns `{result:"ok", response:[...]}` with 50 offers per page. Stops when `response` is empty. Individual offer URL: `https://inhire.io/praca/{offerAdditionalFields.rp_url}`. | `scrapers.inhire.enabled` |
+| `BulldogJobScraperService` | bulldogjob.pl | Jsoup HTML parsing. Configured URLs must end with `page,` — page number is appended (e.g. `page,1`). Job cards selected via `a[class*=JobListItem_item]` (Next.js CSS module class). Title from `<h3>`, company from `<img alt>`, salary detected by "PLN" in text, skills/location via partial CSS class matching (`location`, `city`, `skill`, `tag`, `tech`). Stops when no cards are found or IDs repeat. | `scrapers.bulldogjob.enabled`, `scrapers.bulldogjob.urls[]` |
 
 ## REST API
 
@@ -213,13 +214,11 @@ GET /vacancies?keyword=java&smartFilter=true&page=0
 | `POST` | `/api/jobs/search` | Trigger search cycle manually |
 | `GET` | `/api/jobs/unprocessed` | Per-scraper count of rows currently sitting in `staging_jobs_<key>` (non-empty entries only) — used by the UI indicator |
 | `GET` | `/api/jobs/last-run` | Timestamp of the most recent `search_runs` entry formatted as `DD/MM-HH:MM`; returns `{}` if no runs recorded yet — used by the UI indicator |
-| `GET` | `/api/jobs/new-count?since=<ms>&keyword=&smartFilter=&locations=&companies=&skills=&sources=&actions=` | Count new jobs (discoveredAt ≥ since) matching current filter (`actions` follows the same parsing rules as the /vacancies page) |
+| `GET` | `/api/jobs/new-count?since=<ms>&keyword=&locations=&companies=&skills=&sources=&actions=` | Count new jobs (discoveredAt ≥ since) matching current filter (`actions` follows the same parsing rules as the /vacancies page) |
 | `PATCH` | `/api/jobs/recruiter?jobId=` | Update recruiter field |
 | `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied |
 | `POST` | `/api/jobs/dismiss?jobId=` | Mark job as dismissed |
-| `POST` | `/api/properties/smart-filter` | Enable smart filter (writes `smart_filter` key to DB) |
-| `DELETE` | `/api/properties/smart-filter` | Disable smart filter (removes `smart_filter` key from DB) |
-| `POST` | `/api/properties/filter-state/{name}` | Upsert dropdown filter state into `filter_states` (name ∈ `companies`/`locations`/`sources`/`skills`/`actions`, body `{value}`); no-op if value unchanged |
+| `POST` | `/api/properties/filter-state/{name}` | Upsert dropdown filter state into `filter_states` (name ∈ `companies`/`locations`/`sources`/`titles`/`skills`/`actions`, body `{value}`); no-op if value unchanged |
 | `GET` | `/api/notes` | Get all notes (newest first) |
 | `POST` | `/api/notes` | Create note (body: `{text, width, height}`) |
 | `PUT` | `/api/notes/{id}` | Update note text and dimensions |
@@ -254,6 +253,7 @@ job-searcher:
     startupjobs: { enabled: false, urls: [...] }
     itds-polska: { enabled: true }
     inhire:      { enabled: true }
+    bulldogjob:  { enabled: true, urls: [...] }
   translate:
     api-key: ${GEMINI_API_KEY:}
     model: gemini-2.5-flash
@@ -270,6 +270,7 @@ job-searcher:
 - Sticky table header + sticky last 2 columns (Discovered, Actions)
 - Per-column filter dropdowns in the header:
   - **Company**, **Location** and **Source** — Bootstrap dropdown with a search box and a checkbox list of every distinct value present in the base (keyword + smartFilter) result set
+  - **Title** — read-only filter row above table (visible only when title filters are selected) shows current selections as blue/red pills (blue=include, red=exclude). Each title cell has two small inline buttons (✓ include, ✗ exclude) that immediately add that title text as a LIKE filter. Selections support both include and exclude (prefixed with `-` in URL params); filter is persisted to DB after 2 seconds of inactivity (`filter_states` key `titles`)
   - **Skills** — read-only filter row above table (visible only when skills are selected) shows current selections as blue/red pills (blue=include, red=exclude). Clicking a skill badge in any table cell opens a modal with **Include** / **Exclude** / **Cancel** buttons. Selections support both include and exclude (prefixed with `-` in URL params). Modal and UI state refresh immediately; filter is persisted to DB after 2 seconds of inactivity
   - **Actions** — fixed 2-option checkbox list (`apply`, `delete`) with neither a search box nor facet derivation. Default state: both checked = applied/dismissed rows visible (same as no URL param). Unchecking one excludes rows in that status; "active" rows (neither applied nor dismissed) are always visible. Unchecking BOTH writes `?actions=none` to the URL (sentinel) so it can be distinguished from the default empty state — handled in JS via `EMPTY_SENTINELS` and on the server by `VacancySpecService.resolveActions`
   - Selections survive any other page action (pagination, keyword change, smart-filter toggle); the only way to clear them is the **"Clear filter"** button at the bottom of each dropdown (for Actions, "Clear" resets to the default both-checked state by removing the URL param)
@@ -278,11 +279,10 @@ job-searcher:
   - Dropdown menus are positioned with Popper `strategy: fixed` / `boundary: viewport` so they escape the `.table-responsive` overflow clip
   - On `hidden.bs.dropdown` a 2-second timer is armed per dropdown; if it fires without the dropdown being re-shown, the current URL value of that column's filter param (sorted, comma-joined) is POSTed to `/api/properties/filter-state/{name}` and persisted into `filter_states`. The timer is cancelled by `show.bs.dropdown`; the server skips the write if the new value equals the stored one
 - Keyword filter: title LIKE search, value persisted in `js_properties`
-- Smart filter toggle: URL-param `?smartFilter=true/false`; independent of DB persistence
-- Smart filter field: readonly text input; normally shows effective filter string (DB value or `application.yml` fallback); when smart filter toggle is ON and user submits the keyword form, the field updates to show the typed keyword — allowing the user to click ☑ to save it to DB; ✕ button shown only when DB record exists (removes it, field reverts to `application.yml` fallback)
 - New vacancies indicator (💡 +N added): appears after search if new jobs found; disappears when active filter excludes all of them. State stored in `sessionStorage.lastSearch` (`{count, since: epoch_ms}`); checked via `GET /api/jobs/new-count` on each page load.
 - Row states: normal / applied (green bg) / dismissed (grey, links disabled)
 - Title-column age coloring: first column (Title) cell is tinted by `discoveredAt` age in calendar days vs today — 0=bright green, 1=dim green, 2=light yellow, 3=yellow, 4+=light pink. Computed server-side in Thymeleaf via `ChronoUnit.DAYS.between(discoveredAt.toLocalDate(), LocalDate.now())`. Suppressed for `row-applied` rows (their green bg uses `!important`).
+- Discovered-column relative label: Discovered cell shows a bold relative label only (no date/time). For today (ageDays ≤ 0): `today just now` if ≤ 30 minutes elapsed, `today Xm ago` if < 60 min, `today Xh ago` or `today Xh Ym ago` if ≥ 60 min — computed with `ChronoUnit.MINUTES`. For older entries: `1 day ago` / `N days ago` — computed with `ChronoUnit.DAYS`.
 - Inline recruiter field: saves on blur via PATCH
 - Apply button: opens vacancy URL in new tab + marks applied; disabled when `applied` or `dismissed`
 - Delete button: marks dismissed (soft delete); disabled when `applied` or `dismissed`

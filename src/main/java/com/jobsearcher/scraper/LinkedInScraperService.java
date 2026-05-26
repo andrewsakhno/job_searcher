@@ -60,15 +60,20 @@ public class LinkedInScraperService implements JobScraper {
                     .filter(Objects::nonNull)
                     .collect(Collectors.toList());
 
+            if (result.size() < cards.size()) {
+                log.debug("LinkedIn [{}]: parsed {}/{} <li> elements (skipped {})",
+                        searchUrl, result.size(), cards.size(), cards.size() - result.size());
+            }
+
             for (JobPosting job : result) {
                 job.setDescription(fetchDescription(job.getUrl()));
             }
 
-            log.info("LinkedIn [{}]: {} items", searchUrl, result.size());
+            log.info("LinkedIn [{}]: {} jobs", searchUrl, result.size());
             return result;
 
         } catch (Exception e) {
-            log.error("LinkedIn: failed to scrape [{}]: {}", searchUrl, e.getMessage());
+            log.error("LinkedIn: failed to scrape [{}]", searchUrl, e);
             return List.of();
         }
     }
@@ -91,7 +96,7 @@ public class LinkedInScraperService implements JobScraper {
             Thread.currentThread().interrupt();
             return "";
         } catch (Exception e) {
-            log.warn("LinkedIn: failed to fetch description for [{}]: {}", jobUrl, e.getMessage());
+            log.warn("LinkedIn: failed to fetch description for [{}]", jobUrl, e);
             return "";
         }
     }
@@ -101,13 +106,21 @@ public class LinkedInScraperService implements JobScraper {
         if (link == null) {
             link = li.selectFirst("a[href*='/jobs/view/']");
         }
-        if (link == null || link.absUrl("href").isBlank()) return null;
+        if (link == null || link.absUrl("href").isBlank()) {
+            log.debug("LinkedIn: skipping <li> — no job link found");
+            return null;
+        }
         String jobId = extractJobId(link.absUrl("href"));
-        if (jobId == null) return null;
+        if (jobId == null) {
+            log.debug("LinkedIn: skipping card — could not extract jobId from url={}", link.absUrl("href"));
+            return null;
+        }
 
-        // Added null verifications
         Element titleEl = li.selectFirst("h3.base-search-card__title");
-        if (titleEl == null || titleEl.text().trim().isBlank()) return null;
+        if (titleEl == null || titleEl.text().trim().isBlank()) {
+            log.debug("LinkedIn: skipping card {} — missing title", jobId);
+            return null;
+        }
         Element companyEl = li.selectFirst("h4.base-search-card__subtitle");
         String company = companyEl != null ? companyEl.text().trim() : null;
 
