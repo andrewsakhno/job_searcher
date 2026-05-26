@@ -154,13 +154,14 @@
                 <input type="hidden" name="companies" th:each="co  : ${selectedCompanies}" th:value="${co}">
                 <input type="hidden" name="skills"    th:each="sk  : ${selectedSkills}"    th:value="${sk}">
                 <input type="hidden" name="sources"   th:each="src : ${selectedSources}"   th:value="${src}">
+                <input type="hidden" name="actions"   th:each="ac  : ${actionsUrlParam}"   th:value="${ac}">
                 <div class="input-group">
                     <input type="text" class="form-control" name="keyword"
                            th:value="${keyword}"
                            placeholder="Filter by title (e.g. Java, Spring)...">
                     <button class="btn btn-primary" type="submit">Filter</button>
                     <a class="btn btn-outline-secondary"
-                       th:href="@{/vacancies(keyword='', smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources})}">Clear</a>
+                       th:href="@{/vacancies(keyword='', smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}">Clear</a>
                 </div>
             </form>
 
@@ -351,7 +352,38 @@
                         <th></th>
                         <th>Recruiter</th>
                         <th class="sticky-r sticky-r-discovered">Discovered</th>
-                        <th class="sticky-r sticky-r-actions text-center">Actions</th>
+                        <th class="sticky-r sticky-r-actions text-center">
+                            <span>Actions</span>
+                            <div class="dropdown d-inline-block">
+                                <button type="button"
+                                        class="col-filter-btn"
+                                        th:classappend="${not #lists.isEmpty(actionsUrlParam)} ? 'active' : ''"
+                                        data-bs-toggle="dropdown" data-bs-auto-close="outside"
+                                        title="Filter by action">&#9660;</button>
+                                <div class="dropdown-menu dropdown-menu-end col-filter-menu p-0">
+                                    <div class="filter-items px-2 pt-2"
+                                         data-param="actions">
+                                        <div class="form-check">
+                                            <input class="form-check-input col-filter-cb" type="checkbox"
+                                                   value="apply" id="cf-act-apply"
+                                                   th:checked="${selectedActions.contains('apply')}">
+                                            <label class="form-check-label" for="cf-act-apply">apply</label>
+                                        </div>
+                                        <div class="form-check">
+                                            <input class="form-check-input col-filter-cb" type="checkbox"
+                                                   value="delete" id="cf-act-delete"
+                                                   th:checked="${selectedActions.contains('delete')}">
+                                            <label class="form-check-label" for="cf-act-delete">delete</label>
+                                        </div>
+                                    </div>
+                                    <div class="col-filter-actions text-end px-2">
+                                        <button type="button" class="btn btn-sm btn-outline-secondary col-filter-clear">
+                                            Clear filter
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </th>
                     </tr>
                     </thead>
                     <tbody>
@@ -415,18 +447,18 @@
                  aria-label="Vacancies pagination" style="width:fit-content;margin:1rem auto">
                 <ul class="pagination mb-0">
                     <li class="page-item" th:classappend="${currentPage == 0} ? disabled">
-                        <a class="page-link" th:href="@{/vacancies(page=${currentPage - 1}, keyword=${keyword}, smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources})}">&#8592;</a>
+                        <a class="page-link" th:href="@{/vacancies(page=${currentPage - 1}, keyword=${keyword}, smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}">&#8592;</a>
                     </li>
                     <li class="page-item page-num-item"
                         th:each="i : ${#numbers.sequence(0, totalPages - 1)}"
                         th:classappend="${i == currentPage} ? active"
                         th:attr="data-page=${i}">
                         <a class="page-link"
-                           th:href="@{/vacancies(page=${i}, keyword=${keyword}, smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources})}"
+                           th:href="@{/vacancies(page=${i}, keyword=${keyword}, smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}"
                            th:text="${i + 1}"></a>
                     </li>
                     <li class="page-item" th:classappend="${currentPage == totalPages - 1} ? disabled">
-                        <a class="page-link" th:href="@{/vacancies(page=${currentPage + 1}, keyword=${keyword}, smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources})}">&#8594;</a>
+                        <a class="page-link" th:href="@{/vacancies(page=${currentPage + 1}, keyword=${keyword}, smartFilter=${smartFilter}, locations=${selectedLocations}, companies=${selectedCompanies}, skills=${selectedSkills}, sources=${selectedSources}, actions=${actionsUrlParam})}">&#8594;</a>
                     </li>
                 </ul>
             </nav>
@@ -490,15 +522,20 @@
     async function refreshUnprocessed() {
         const el = document.getElementById('unprocessedIndicator');
         try {
-            const resp = await fetch('/api/jobs/unprocessed');
-            if (!resp.ok) return;
-            const data = await resp.json();
-            if (!data.length) {
+            const [unprocessedResp, lastRunResp] = await Promise.all([
+                fetch('/api/jobs/unprocessed'),
+                fetch('/api/jobs/last-run')
+            ]);
+            const data = unprocessedResp.ok ? await unprocessedResp.json() : [];
+            const lastRunData = lastRunResp.ok ? await lastRunResp.json() : {};
+            const parts = data.map(d => `${d.scraper}: ${d.count} unprocessed`);
+            if (lastRunData.lastRun) parts.push(`last: ${lastRunData.lastRun}`);
+            if (!parts.length) {
                 el.classList.add('d-none');
                 el.textContent = '';
                 return;
             }
-            el.textContent = data.map(d => `${d.scraper}: ${d.count} unprocessed`).join(' · ');
+            el.textContent = parts.join(' · ');
             el.classList.remove('d-none');
         } catch (e) {}
     }
@@ -522,6 +559,7 @@
         params.getAll('companies').forEach(v => colParams.append('companies', v));
         params.getAll('skills').forEach(v => colParams.append('skills', v));
         params.getAll('sources').forEach(v => colParams.append('sources', v));
+        params.getAll('actions').forEach(v => colParams.append('actions', v));
         const colStr = colParams.toString();
         try {
             const resp = await fetch(
@@ -961,7 +999,19 @@
             }
         })();
 
-        // Checkbox filters (Company, Location)
+        // Some filters need a sentinel when the user explicitly empties their selection,
+        // because removing the param entirely would revert to the *default* state (which
+        // for these filters means "show everything"). E.g. `actions` defaults to both
+        // apply+delete checked → no URL param. To represent "neither checked" we send
+        // ?actions=none and parse it on the server.
+        const EMPTY_SENTINELS = {actions: 'none'};
+        function navigateWithFilterChange(name, values) {
+            const sentinel = EMPTY_SENTINELS[name];
+            if (sentinel && values.length === 0) values = [sentinel];
+            navigateWithParam(name, values);
+        }
+
+        // Checkbox filters (Company, Location, Source, Actions)
         document.querySelectorAll('.col-filter-items, .filter-items').forEach(container => {
             const param = container.dataset.param;
             if (!param) return;
@@ -970,7 +1020,7 @@
                 if (!cb.classList.contains('col-filter-cb')) return;
                 const checked = Array.from(container.querySelectorAll('.col-filter-cb:checked'))
                                      .map(el => el.value);
-                navigateWithParam(param, checked);
+                navigateWithFilterChange(param, checked);
             });
         });
 
@@ -1041,7 +1091,7 @@
                 const next = data.entries
                     .filter(e => e.visible || e.selected)
                     .map(e => e.value);
-                navigateWithParam(data.param, next);
+                navigateWithFilterChange(data.param, next);
             });
 
             const invBtn = document.createElement('button');
@@ -1054,7 +1104,7 @@
                 const next = data.entries
                     .filter(e => e.visible ? !e.selected : e.selected)
                     .map(e => e.value);
-                navigateWithParam(data.param, next);
+                navigateWithFilterChange(data.param, next);
             });
 
             actions.insertBefore(selAllBtn, clearBtn);

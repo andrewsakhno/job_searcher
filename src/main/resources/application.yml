@@ -52,6 +52,9 @@ job-searcher:
     itds-polska:
       enabled: true   # ITDS Polska — recruitment agency, /it-jobs/ WordPress page
 
+    inhire:
+      enabled: true   # inhire.io (inhire.pl) — POST /getAllOffersNonAuth, 50 offers/page
+
   schedule:
     enabled: false
     # Delay between search cycles in milliseconds (default: 1 hour)

@@ -24,7 +24,7 @@ public class VacancySpecService {
     }
 
     public Specification<JobPosting> build(String keyword, boolean smartFilter) {
-        return build(keyword, smartFilter, null, null, null, null);
+        return build(keyword, smartFilter, null, null, null, null, null);
     }
 
     public Specification<JobPosting> build(String keyword,
@@ -32,7 +32,8 @@ public class VacancySpecService {
                                            Collection<String> selectedLocations,
                                            Collection<String> selectedCompanies,
                                            Collection<String> selectedSkills,
-                                           Collection<String> selectedSources) {
+                                           Collection<String> selectedSources,
+                                           Collection<String> selectedActions) {
         List<Specification<JobPosting>> specs = new ArrayList<>();
 
         if (!smartFilter && keyword != null && !keyword.isBlank()) {
@@ -99,6 +100,21 @@ public class VacancySpecService {
             specs.add((root, query, cb) -> root.get("source").in(selectedSources));
         }
 
+        if (selectedActions != null) {
+            boolean showApplied   = selectedActions.contains("apply");
+            boolean showDismissed = selectedActions.contains("delete");
+            if (!showApplied) {
+                specs.add((root, query, cb) -> cb.or(
+                        cb.isNull(root.get("applied")),
+                        cb.isFalse(root.get("applied"))));
+            }
+            if (!showDismissed) {
+                specs.add((root, query, cb) -> cb.or(
+                        cb.isNull(root.get("dismissed")),
+                        cb.isFalse(root.get("dismissed"))));
+            }
+        }
+
         if (selectedSkills != null && !selectedSkills.isEmpty()) {
             specs.add((root, query, cb) -> {
                 var skillsLower = cb.lower(cb.coalesce(root.<String>get("skills"), ""));
@@ -119,7 +135,7 @@ public class VacancySpecService {
     }
 
     public Specification<JobPosting> buildWithSince(String keyword, boolean smartFilter, long sinceEpochMs) {
-        return buildWithSince(keyword, smartFilter, sinceEpochMs, null, null, null, null);
+        return buildWithSince(keyword, smartFilter, sinceEpochMs, null, null, null, null, null);
     }
 
     public Specification<JobPosting> buildWithSince(String keyword,
@@ -128,9 +144,27 @@ public class VacancySpecService {
                                                     Collection<String> selectedLocations,
                                                     Collection<String> selectedCompanies,
                                                     Collection<String> selectedSkills,
-                                                    Collection<String> selectedSources) {
+                                                    Collection<String> selectedSources,
+                                                    Collection<String> selectedActions) {
         LocalDateTime since = LocalDateTime.ofInstant(Instant.ofEpochMilli(sinceEpochMs), ZoneId.systemDefault());
-        return build(keyword, smartFilter, selectedLocations, selectedCompanies, selectedSkills, selectedSources)
+        return build(keyword, smartFilter, selectedLocations, selectedCompanies, selectedSkills, selectedSources, selectedActions)
                 .and((root, query, cb) -> cb.greaterThanOrEqualTo(root.get("discoveredAt"), since));
+    }
+
+    /**
+     * Resolve the raw {@code actions} URL param into the effective selection used by the spec.
+     * <ul>
+     *   <li>{@code null} or empty list (no URL param) → default: both {@code apply} and {@code delete} selected (all rows visible).</li>
+     *   <li>List containing the literal {@code "none"} sentinel → empty selection (hide both applied and dismissed; only "active" rows remain).</li>
+     *   <li>Otherwise → the listed values verbatim (filtered to known keys).</li>
+     * </ul>
+     */
+    public static List<String> resolveActions(Collection<String> raw) {
+        if (raw == null || raw.isEmpty()) return List.of("apply", "delete");
+        if (raw.size() == 1 && "none".equals(raw.iterator().next())) return List.of();
+        return raw.stream()
+                .filter(a -> "apply".equals(a) || "delete".equals(a))
+                .distinct()
+                .toList();
     }
 }

@@ -2,6 +2,7 @@ package com.jobsearcher.web;
 
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.repository.JobPostingRepository;
+import com.jobsearcher.repository.SearchRunRepository;
 import com.jobsearcher.repository.StagingJobRepository;
 import com.jobsearcher.scraper.JobScraper;
 import com.jobsearcher.service.JobSearchAgentService;
@@ -10,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -18,21 +20,26 @@ import java.util.Map;
 @RequestMapping("/api/jobs")
 public class JobApiController {
 
+    private static final DateTimeFormatter LAST_RUN_FMT = DateTimeFormatter.ofPattern("dd/MM-HH:mm");
+
     private final JobSearchAgentService agentService;
     private final JobPostingRepository repository;
     private final VacancySpecService specService;
     private final StagingJobRepository stagingRepository;
+    private final SearchRunRepository searchRunRepository;
     private final List<JobScraper> scrapers;
 
     public JobApiController(JobSearchAgentService agentService,
                             JobPostingRepository repository,
                             VacancySpecService specService,
                             StagingJobRepository stagingRepository,
+                            SearchRunRepository searchRunRepository,
                             List<JobScraper> scrapers) {
         this.agentService = agentService;
         this.repository = repository;
         this.specService = specService;
         this.stagingRepository = stagingRepository;
+        this.searchRunRepository = searchRunRepository;
         this.scrapers = scrapers;
     }
 
@@ -52,6 +59,13 @@ public class JobApiController {
         return out;
     }
 
+    @GetMapping("/last-run")
+    public Map<String, String> lastRun() {
+        return searchRunRepository.findTopByOrderByRunAtDesc()
+                .map(r -> Map.of("lastRun", r.getRunAt().format(LAST_RUN_FMT)))
+                .orElse(Map.of());
+    }
+
     @GetMapping("/new-count")
     public Map<String, Long> newCount(
             @RequestParam long since,
@@ -60,10 +74,12 @@ public class JobApiController {
             @RequestParam(name = "locations", required = false) List<String> locations,
             @RequestParam(name = "companies", required = false) List<String> companies,
             @RequestParam(name = "skills",    required = false) List<String> skills,
-            @RequestParam(name = "sources",   required = false) List<String> sources
+            @RequestParam(name = "sources",   required = false) List<String> sources,
+            @RequestParam(name = "actions",   required = false) List<String> actions
     ) {
         long count = repository.count(specService.buildWithSince(
-                keyword, smartFilter, since, locations, companies, skills, sources));
+                keyword, smartFilter, since, locations, companies, skills, sources,
+                VacancySpecService.resolveActions(actions)));
         return Map.of("count", count);
     }
 

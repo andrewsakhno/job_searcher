@@ -19,7 +19,7 @@ import java.util.Set;
 public class PropertyApiController {
 
     private static final Set<String> ALLOWED_FILTER_NAMES =
-            Set.of("companies", "locations", "sources", "skills");
+            Set.of("companies", "locations", "sources", "skills", "actions");
 
     private final JsPropertyRepository propertiesRepository;
     private final FilterStateRepository filterStateRepository;

@@ -37,7 +37,7 @@ com.jobsearcher
 │   ├── JsPropertyRepository    — JpaRepository<JsProperty, String>
 │   ├── FilterStateRepository   — JpaRepository<FilterState, String>
 │   ├── NoteRepository          — JpaRepository<Note, Long> + findAllByOrderByCreatedAtDesc
-│   ├── SearchRunRepository     — JpaRepository<SearchRun, Long>
+│   ├── SearchRunRepository     — JpaRepository<SearchRun, Long> + findTopByOrderByRunAtDesc
 │   └── StagingJobRepository    — JdbcTemplate access to per-scraper staging tables `staging_jobs_<key>` (ensureTable / insertAll / readAll / truncate / count)
 ├── scraper/
 │   ├── JobScraper              — interface: fetchJobs() + default getName()
@@ -46,7 +46,8 @@ com.jobsearcher
 │   ├── RocketJobsScraperService
 │   ├── NoFluffJobsScraperService
 │   ├── StartupJobsScraperService
-│   └── ItdsPolskaScraperService
+│   ├── ItdsPolskaScraperService
+│   └── InhireScraperService
 ├── service/
 │   ├── JobSearchAgentService   — orchestrates search cycle, saves SearchRun per scraper
 │   ├── JobFilterService        — applies config-based include/exclude rules
@@ -95,11 +96,11 @@ com.jobsearcher
 ### `filter_states`
 | Column | Type | Notes |
 |---|---|---|
-| filter_name | VARCHAR (PK) | one of `companies`, `locations`, `sources`, `skills` |
+| filter_name | VARCHAR (PK) | one of `companies`, `locations`, `sources`, `skills`, `actions` |
 | value | TEXT | comma-joined sorted selected values (URL params) |
 | updated_at | TIMESTAMP | when the entry was last upserted |
 
-Persists the current state of the per-column dropdown filters on the /vacancies page. Written by `POST /api/properties/filter-state/{name}` when a dropdown has been hidden for 2s without re-opening; writes are skipped if the new value equals the stored one. The table is write-only from the UI (server does not currently load it back on page render).
+Persists the current state of the per-column dropdown filters on the /vacancies page. Written by `POST /api/properties/filter-state/{name}` when a dropdown has been hidden for 2s without re-opening; writes are skipped if the new value equals the stored one. On page load, if a filter URL param is absent, `VacanciesController` reads the stored value from this table as the default (comma-split back to a list).
 
 ### `search_runs`
 | Column | Type | Notes |
@@ -169,6 +170,7 @@ GET /vacancies?keyword=java&smartFilter=true&page=0
               &companies=Foo&companies=Bar
               &skills=Java&skills=Spring
               &sources=JustJoinIt&sources=LinkedIn
+              &actions=apply           # see actions-param rules below
     └── VacanciesController
             ├── keyword present → save to js_properties(active_vacancies_filter)
             ├── keyword absent  → load from js_properties, or ""
@@ -178,6 +180,12 @@ GET /vacancies?keyword=java&smartFilter=true&page=0
             ├── JPA Specification (company  IN selectedCompanies)
             ├── JPA Specification (source   IN selectedSources)
             ├── JPA Specification (skills column LIKE %,skill,% per selected skill — OR)
+            ├── JPA Specification (actions): if "apply" not in selectedActions → exclude applied=true;
+            │     if "delete" not in selectedActions → exclude dismissed=true.
+            │     Param parsing (VacancySpecService.resolveActions):
+            │       missing param      → default {apply, delete} (all rows visible)
+            │       actions=none        → empty selection (hide both applied AND dismissed → only "active" rows)
+            │       actions=apply[&actions=delete] → listed values verbatim
             ├── Facet options (allLocations / allCompanies / allSources / allSkills): derived
             │   from the base spec (keyword + smartFilter only) so each dropdown's option
             │   list does NOT collapse when the user toggles another column's filter
@@ -194,6 +202,7 @@ GET /vacancies?keyword=java&smartFilter=true&page=0
 | `NoFluffJobsScraperService` | nofluffjobs.com | Algolia-backed JSON API, URLs from config | `scrapers.nofluffjobs.enabled`, `scrapers.nofluffjobs.urls[]` |
 | `StartupJobsScraperService` | startup.jobs | URL-based, query derived from URL path | `scrapers.startupjobs.enabled`, `scrapers.startupjobs.urls[]` |
 | `ItdsPolskaScraperService` | itds.pl | First page server-rendered (Jsoup); subsequent pages via `POST /wp-admin/admin-ajax.php?action=load_more_jobs&nonce=<from WP_DATA>&paged=N` returning JSON `{data.html}` with the same card markup. Company is always `"ITDS"` (agency name — end client not exposed in listings). | `scrapers.itds-polska.enabled` |
+| `InhireScraperService` | inhire.io (inhire.pl) | Undocumented JSON API: `POST /getAllOffersNonAuth` with body `{page, salary, salary_currency, dont_show_offers_without_salary}`. Returns `{result:"ok", response:[...]}` with 50 offers per page. Stops when `response` is empty. Individual offer URL: `https://inhire.io/offer/{ident_hash}`. | `scrapers.inhire.enabled` |
 
 ## REST API
 
@@ -202,19 +211,24 @@ GET /vacancies?keyword=java&smartFilter=true&page=0
 | `GET` | `/vacancy?id=` | Single vacancy view (used from duplicate links) |
 | `POST` | `/api/jobs/search` | Trigger search cycle manually |
 | `GET` | `/api/jobs/unprocessed` | Per-scraper count of rows currently sitting in `staging_jobs_<key>` (non-empty entries only) — used by the UI indicator |
-| `GET` | `/api/jobs/new-count?since=<ms>&keyword=&smartFilter=&locations=&companies=&skills=&sources=` | Count new jobs (discoveredAt ≥ since) matching current filter |
+| `GET` | `/api/jobs/last-run` | Timestamp of the most recent `search_runs` entry formatted as `DD/MM-HH:MM`; returns `{}` if no runs recorded yet — used by the UI indicator |
+| `GET` | `/api/jobs/new-count?since=<ms>&keyword=&smartFilter=&locations=&companies=&skills=&sources=&actions=` | Count new jobs (discoveredAt ≥ since) matching current filter (`actions` follows the same parsing rules as the /vacancies page) |
 | `PATCH` | `/api/jobs/recruiter?jobId=` | Update recruiter field |
 | `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied |
 | `POST` | `/api/jobs/dismiss?jobId=` | Mark job as dismissed |
 | `POST` | `/api/properties/smart-filter` | Enable smart filter (writes `smart_filter` key to DB) |
 | `DELETE` | `/api/properties/smart-filter` | Disable smart filter (removes `smart_filter` key from DB) |
-| `POST` | `/api/properties/filter-state/{name}` | Upsert dropdown filter state into `filter_states` (name ∈ `companies`/`locations`/`sources`/`skills`, body `{value}`); no-op if value unchanged |
+| `POST` | `/api/properties/filter-state/{name}` | Upsert dropdown filter state into `filter_states` (name ∈ `companies`/`locations`/`sources`/`skills`/`actions`, body `{value}`); no-op if value unchanged |
 | `GET` | `/api/notes` | Get all notes (newest first) |
 | `POST` | `/api/notes` | Create note (body: `{text, width, height}`) |
 | `PUT` | `/api/notes/{id}` | Update note text and dimensions |
 | `DELETE` | `/api/notes/{id}` | Delete note |
 | `GET` | `/api/translate/prompts` | List available translation prompts `[{key, label}]` |
 | `POST` | `/api/translate` | Translate text via Gemini (body: `{text, promptKey}`) → `{result}` |
+
+## Configuration (`application.properties`)
+
+Datasource + JPA are configured in `application.properties`. The same file also raises Tomcat's max request header size from the 8 KiB default to 64 KiB (`server.max-http-request-header-size=65536`) — necessary because the `/vacancies` page stores all selected dropdown filters as multi-value URL query params, and the browser echoes that long URL back as the `Referer` header on every subsequent request (page reload, `/api/properties/filter-state/*` POST, etc.).
 
 ## Configuration (`application.yml`)
 
@@ -237,6 +251,7 @@ job-searcher:
     nofluffjobs: { enabled: false, urls: [...] }
     startupjobs: { enabled: false, urls: [...] }
     itds-polska: { enabled: true }
+    inhire:      { enabled: true }
   translate:
     api-key: ${GEMINI_API_KEY:}
     model: gemini-2.5-flash
@@ -249,12 +264,13 @@ job-searcher:
 ## UI Features (`vacancies.html`)
 
 - Bootstrap 5.3 dark-navbar layout
-- Unprocessed-staging indicator (navbar, left of Search button): polls `/api/jobs/unprocessed` on page load and after a search; renders `Scraper: N unprocessed · …` for each non-empty staging table, hidden when all are drained
+- Unprocessed-staging indicator (navbar, left of Search button): polls `/api/jobs/unprocessed` and `/api/jobs/last-run` on page load and after a search; renders `Scraper: N unprocessed · … · last: DD/MM-HH:MM`; visible whenever any staging rows exist OR a last-run timestamp is available
 - Sticky table header + sticky last 2 columns (Discovered, Actions)
 - Per-column filter dropdowns in the header:
   - **Company**, **Location** and **Source** — Bootstrap dropdown with a search box and a checkbox list of every distinct value present in the base (keyword + smartFilter) result set
   - **Skills** — same idea, but each unique skill is a pill-shaped toggle button (`.skill-toggle`) that flips active/inactive
-  - Selections survive any other page action (pagination, keyword change, smart-filter toggle); the only way to clear them is the **"Clear filter"** button at the bottom of each dropdown
+  - **Actions** — fixed 2-option checkbox list (`apply`, `delete`) with neither a search box nor facet derivation. Default state: both checked = applied/dismissed rows visible (same as no URL param). Unchecking one excludes rows in that status; "active" rows (neither applied nor dismissed) are always visible. Unchecking BOTH writes `?actions=none` to the URL (sentinel) so it can be distinguished from the default empty state — handled in JS via `EMPTY_SENTINELS` and on the server by `VacancySpecService.resolveActions`
+  - Selections survive any other page action (pagination, keyword change, smart-filter toggle); the only way to clear them is the **"Clear filter"** button at the bottom of each dropdown (for Actions, "Clear" resets to the default both-checked state by removing the URL param)
   - Each dropdown footer also has **"sel all"** (select every currently visible option) and **"inv sel"** (invert selection of currently visible options) buttons; both respect the search-input scope — items hidden by the search keep their previous selected state
   - State lives entirely in URL query params (`locations`, `companies`, `skills`, multi-value), so the page is bookmarkable and pagination links preserve the filters
   - Dropdown menus are positioned with Popper `strategy: fixed` / `boundary: viewport` so they escape the `.table-responsive` overflow clip

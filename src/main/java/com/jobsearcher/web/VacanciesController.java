@@ -1,7 +1,9 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.model.FilterState;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.repository.FilterStateRepository;
 import com.jobsearcher.repository.JobPostingRepository;
 import com.jobsearcher.repository.JsPropertyRepository;
 import com.jobsearcher.service.FilterConfigService;
@@ -31,15 +33,27 @@ public class VacanciesController {
     private final JsPropertyRepository propertiesRepository;
     private final FilterConfigService filterConfigService;
     private final VacancySpecService specService;
+    private final FilterStateRepository filterStateRepository;
 
     public VacanciesController(JobPostingRepository repository,
                                JsPropertyRepository propertiesRepository,
                                FilterConfigService filterConfigService,
-                               VacancySpecService specService) {
+                               VacancySpecService specService,
+                               FilterStateRepository filterStateRepository) {
         this.repository = repository;
         this.propertiesRepository = propertiesRepository;
         this.filterConfigService = filterConfigService;
         this.specService = specService;
+        this.filterStateRepository = filterStateRepository;
+    }
+
+    private List<String> resolveFilter(List<String> urlParam, String dbKey) {
+        if (urlParam != null) return urlParam;
+        return filterStateRepository.findById(dbKey)
+            .map(FilterState::getValue)
+            .filter(v -> !v.isBlank())
+            .<List<String>>map(v -> Arrays.asList(v.split(",")))
+            .orElse(List.of());
     }
 
     @GetMapping("/")
@@ -56,6 +70,7 @@ public class VacanciesController {
             @RequestParam(name = "companies", required = false) List<String> companies,
             @RequestParam(name = "skills",    required = false) List<String> skills,
             @RequestParam(name = "sources",   required = false) List<String> sources,
+            @RequestParam(name = "actions",   required = false) List<String> actions,
             Model model
     ) {
         if (keyword != null) {
@@ -68,16 +83,28 @@ public class VacanciesController {
                     : propertiesRepository.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
         }
 
-        List<String> selectedLocations = locations == null ? List.of() : locations;
-        List<String> selectedCompanies = companies == null ? List.of() : companies;
-        List<String> selectedSkills    = skills    == null ? List.of() : skills;
-        List<String> selectedSources   = sources   == null ? List.of() : sources;
+        List<String> selectedLocations = resolveFilter(locations, "locations");
+        List<String> selectedCompanies = resolveFilter(companies, "companies");
+        List<String> selectedSkills    = resolveFilter(skills,    "skills");
+        List<String> selectedSources   = resolveFilter(sources,   "sources");
+        // actions: absent URL param → try DB; DB absent or empty → null (server default: both checked)
+        List<String> effectiveActions = actions != null ? actions :
+            filterStateRepository.findById("actions")
+                .map(FilterState::getValue)
+                .filter(v -> !v.isBlank())
+                .<List<String>>map(v -> Arrays.asList(v.split(",")))
+                .orElse(null);
+        List<String> selectedActions   = VacancySpecService.resolveActions(effectiveActions);
+        // Hidden inputs / pagination links preserve the raw `actions` URL param only when
+        // it differs from the default (both apply+delete selected, i.e. no param). This keeps
+        // bookmarkable URLs short for the common case.
+        List<String> actionsUrlParam = effectiveActions != null ? effectiveActions : List.of();
 
         boolean filterInDb = filterConfigService.isFilterInDb();
         String filterValue = filterConfigService.getEffectiveFilter();
 
         Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
-        var spec = specService.build(keyword, smartFilter, selectedLocations, selectedCompanies, selectedSkills, selectedSources);
+        var spec = specService.build(keyword, smartFilter, selectedLocations, selectedCompanies, selectedSkills, selectedSources, selectedActions);
         var jobPage = repository.findAll(spec, pageable);
 
         // Facet options: derived from the base (keyword + smart) filter only — so toggling a
@@ -132,6 +159,8 @@ public class VacanciesController {
         model.addAttribute("selectedCompanies", selectedCompanies);
         model.addAttribute("selectedSkills", selectedSkills);
         model.addAttribute("selectedSources", selectedSources);
+        model.addAttribute("selectedActions", selectedActions);
+        model.addAttribute("actionsUrlParam", actionsUrlParam);
 
         return "vacancies";
     }
