@@ -245,7 +245,11 @@
       "Bash(grep -oE 'type:[a-zA-Z_.]+\\\\.[A-Z_]{5,50}[^}]{0,200}' /tmp/inhire_app.js)",
       "Bash(grep *)",
       "WebFetch(domain:bulldogjob.pl)",
-      "WebFetch(domain:bulldogjob.com)"
+      "WebFetch(domain:bulldogjob.com)",
+      "Bash(mvn spring-boot:run *)",
+      "Bash(timeout 60 bash *)",
+      "Bash(docker-compose up *)",
+      "Bash(pkill -f \"mvn\\\\|java\")"
     ]
   }
 }

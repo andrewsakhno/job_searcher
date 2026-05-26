@@ -74,7 +74,7 @@ com.jobsearcher
 | url | VARCHAR(1000) | |
 | source | VARCHAR | JustJoinIt, LinkedIn, etc. |
 | salary | VARCHAR | Formatted, e.g. `8000–12000 PLN (b2b)` |
-| skills | VARCHAR(2000) | Comma-separated |
+| skills | VARCHAR(2000) | Comma-separated; may include proficiency levels as `skill:level` (e.g. `java:advanced, spring:intermediate`) |
 | description | TEXT | |
 | discovered_at | TIMESTAMP | |
 | notified | BOOLEAN | Telegram sent |
@@ -197,7 +197,7 @@ GET /vacancies?keyword=java&page=0
 
 | Scraper | Source | Mechanism | Config |
 |---|---|---|---|
-| `JustJoinItScraperService` | justjoin.it | Internal candidate API (`/api/candidate-api/offers`), cursor pagination, up to 1000 items, category=java | `scrapers.justjoinit.enabled` |
+| `JustJoinItScraperService` | justjoin.it | Internal candidate API (`/api/candidate-api/offers`), cursor pagination, up to 1000 items, category=java. Skills and languages extracted with proficiency levels in format `skill:level` or `language:level` (e.g. `java:advanced, spring:intermediate, polish:b1, english:c1`); each item+level combo is treated as distinct for filtering | `scrapers.justjoinit.enabled` |
 | `LinkedInScraperService` | linkedin.com | Guest jobs API (no auth), URLs from config | `scrapers.linkedin.enabled`, `scrapers.linkedin.urls[]` |
 | `RocketJobsScraperService` | rocketjobs.pl | Public Next.js proxy | `scrapers.rocketjobs.enabled` |
 | `NoFluffJobsScraperService` | nofluffjobs.com | Algolia-backed JSON API, URLs from config | `scrapers.nofluffjobs.enabled`, `scrapers.nofluffjobs.urls[]` |
@@ -281,6 +281,7 @@ job-searcher:
 - Keyword filter: title LIKE search, value persisted in `js_properties`
 - New vacancies indicator (💡 +N added): appears after search if new jobs found; disappears when active filter excludes all of them. State stored in `sessionStorage.lastSearch` (`{count, since: epoch_ms}`); checked via `GET /api/jobs/new-count` on each page load.
 - Row states: normal / applied (green bg) / dismissed (grey, links disabled)
+- Temporary filters toggle (above filter rows): when enabled, loads all vacancies on current page without any filters, displaying non-matching rows with 35% opacity and grey background (visual indication they don't meet selection criteria); toggle off reloads the page with filters re-applied. No data is modified in the database
 - Title-column age coloring: first column (Title) cell is tinted by `discoveredAt` age in calendar days vs today — 0=bright green, 1=dim green, 2=light yellow, 3=yellow, 4+=light pink. Computed server-side in Thymeleaf via `ChronoUnit.DAYS.between(discoveredAt.toLocalDate(), LocalDate.now())`. Suppressed for `row-applied` rows (their green bg uses `!important`).
 - Discovered-column relative label: Discovered cell shows a bold relative label only (no date/time). For today (ageDays ≤ 0): `today just now` if ≤ 30 minutes elapsed, `today Xm ago` if < 60 min, `today Xh ago` or `today Xh Ym ago` if ≥ 60 min — computed with `ChronoUnit.MINUTES`. For older entries: `1 day ago` / `N days ago` — computed with `ChronoUnit.DAYS`.
 - Inline recruiter field: saves on blur via PATCH
