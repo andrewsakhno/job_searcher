@@ -116,19 +116,45 @@ public class VacancySpecService {
         }
 
         if (selectedSkills != null && !selectedSkills.isEmpty()) {
-            specs.add((root, query, cb) -> {
-                var skillsLower = cb.lower(cb.coalesce(root.<String>get("skills"), ""));
-                var wrapped = cb.concat(cb.literal(","), cb.concat(skillsLower, cb.literal(",")));
-                var noSpaceAfter = cb.function("replace", String.class,
-                        wrapped, cb.literal(", "), cb.literal(","));
-                var normalized = cb.function("replace", String.class,
-                        noSpaceAfter, cb.literal(" ,"), cb.literal(","));
-                List<Predicate> orPreds = new ArrayList<>();
-                for (String skill : selectedSkills) {
-                    orPreds.add(cb.like(normalized, "%," + skill.toLowerCase().trim() + ",%"));
+            List<String> includedSkills = new ArrayList<>();
+            List<String> excludedSkills = new ArrayList<>();
+
+            for (String skill : selectedSkills) {
+                if (skill.startsWith("-")) {
+                    excludedSkills.add(skill.substring(1).trim());
+                } else {
+                    includedSkills.add(skill.trim());
                 }
-                return cb.or(orPreds.toArray(new Predicate[0]));
-            });
+            }
+
+            if (!includedSkills.isEmpty()) {
+                specs.add((root, query, cb) -> {
+                    var skillsLower = cb.lower(cb.coalesce(root.<String>get("skills"), ""));
+                    var wrapped = cb.concat(cb.literal(","), cb.concat(skillsLower, cb.literal(",")));
+                    var noSpaceAfter = cb.function("replace", String.class,
+                            wrapped, cb.literal(", "), cb.literal(","));
+                    var normalized = cb.function("replace", String.class,
+                            noSpaceAfter, cb.literal(" ,"), cb.literal(","));
+                    List<Predicate> orPreds = new ArrayList<>();
+                    for (String skill : includedSkills) {
+                        orPreds.add(cb.like(normalized, "%," + skill.toLowerCase().trim() + ",%"));
+                    }
+                    return cb.or(orPreds.toArray(new Predicate[0]));
+                });
+            }
+
+            for (String skill : excludedSkills) {
+                final String excludeSkill = skill;
+                specs.add((root, query, cb) -> {
+                    var skillsLower = cb.lower(cb.coalesce(root.<String>get("skills"), ""));
+                    var wrapped = cb.concat(cb.literal(","), cb.concat(skillsLower, cb.literal(",")));
+                    var noSpaceAfter = cb.function("replace", String.class,
+                            wrapped, cb.literal(", "), cb.literal(","));
+                    var normalized = cb.function("replace", String.class,
+                            noSpaceAfter, cb.literal(" ,"), cb.literal(","));
+                    return cb.not(cb.like(normalized, "%," + excludeSkill.toLowerCase().trim() + ",%"));
+                });
+            }
         }
 
         return specs.stream().reduce(Specification.where(null), Specification::and);

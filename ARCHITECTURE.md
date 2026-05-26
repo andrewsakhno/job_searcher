@@ -159,6 +159,7 @@ POST /api/jobs/search  (or @Scheduled)
 Crash recovery: if the drain phase dies, rows stay in staging — the next cycle's fan-out logs the leftover count and the drain re-runs over them.
 
 ### Filter rules (config-based, applied at scrape time)
+- `job-searcher.search.grab-all` — if `true`, all vacancies are collected without applying any filters (ignores `filter`, `locations`, and `skills` settings). Default `true`.
 - `job-searcher.search.filter` — comma-separated keywords; `-word` excludes, plain word includes (OR logic). Applied over `title + company + skills + location`. Tokens without letters/digits (`.`, `,`, `-`, etc.) are ignored — if no valid tokens remain, the filter is treated as absent and all jobs pass.
 - `job-searcher.search.locations` — same +/- syntax, applied to `location` field.
 - `job-searcher.search.skills` — same +/- syntax, applied to `skills` field (AND logic for includes).
@@ -241,6 +242,7 @@ job-searcher:
     filter: "java, spring, developer, ai, -quality, -german"
     locations: ["-warsaw", "-Lisbon"]
     skills: []
+    grab-all: true   # if true, collects all vacancies without applying any filters
   schedule:
     enabled: false
     fixed-delay: 3600000   # ms
@@ -268,7 +270,7 @@ job-searcher:
 - Sticky table header + sticky last 2 columns (Discovered, Actions)
 - Per-column filter dropdowns in the header:
   - **Company**, **Location** and **Source** — Bootstrap dropdown with a search box and a checkbox list of every distinct value present in the base (keyword + smartFilter) result set
-  - **Skills** — same idea, but each unique skill is a pill-shaped toggle button (`.skill-toggle`) that flips active/inactive
+  - **Skills** — read-only filter row above table (visible only when skills are selected) shows current selections as blue/red pills (blue=include, red=exclude). Clicking a skill badge in any table cell opens a modal with **Include** / **Exclude** / **Cancel** buttons. Selections support both include and exclude (prefixed with `-` in URL params). Modal and UI state refresh immediately; filter is persisted to DB after 2 seconds of inactivity
   - **Actions** — fixed 2-option checkbox list (`apply`, `delete`) with neither a search box nor facet derivation. Default state: both checked = applied/dismissed rows visible (same as no URL param). Unchecking one excludes rows in that status; "active" rows (neither applied nor dismissed) are always visible. Unchecking BOTH writes `?actions=none` to the URL (sentinel) so it can be distinguished from the default empty state — handled in JS via `EMPTY_SENTINELS` and on the server by `VacancySpecService.resolveActions`
   - Selections survive any other page action (pagination, keyword change, smart-filter toggle); the only way to clear them is the **"Clear filter"** button at the bottom of each dropdown (for Actions, "Clear" resets to the default both-checked state by removing the URL param)
   - Each dropdown footer also has **"sel all"** (select every currently visible option) and **"inv sel"** (invert selection of currently visible options) buttons; both respect the search-input scope — items hidden by the search keep their previous selected state

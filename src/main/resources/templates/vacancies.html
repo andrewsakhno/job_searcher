@@ -118,6 +118,60 @@
             padding: 1px 6px;
             font-size: 0.72rem;
         }
+        .clickable-skill:hover {
+            background-color: #e9ecef !important;
+            box-shadow: 0 0 4px rgba(0, 0, 0, 0.1);
+        }
+        .skill-filter-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 4px 8px;
+            background: #0d6efd;
+            color: #fff;
+            border-radius: 12px;
+            font-size: 0.75rem;
+            font-weight: 500;
+        }
+        .skill-filter-pill.exclude {
+            background: #dc3545;
+        }
+        .skill-filter-pill .remove-pill {
+            cursor: pointer;
+            font-weight: bold;
+            opacity: 0.8;
+        }
+        .skill-filter-pill .remove-pill:hover {
+            opacity: 1;
+        }
+        #skillModalDialog {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: white;
+            border: 1px solid #dee2e6;
+            border-radius: 8px;
+            padding: 20px;
+            z-index: 9999;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+            min-width: 300px;
+        }
+        #skillModalBackdrop {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.5);
+            z-index: 9998;
+        }
+        .skill-modal-buttons {
+            display: flex;
+            gap: 10px;
+            margin-top: 15px;
+            justify-content: flex-end;
+        }
     </style>
 </head>
 <body>
@@ -196,6 +250,20 @@
                         <path d="M0 3a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3zm5-1v12h9a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H5zm-1 0H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2V2z"/>
                     </svg>
                 </button>
+            </div>
+
+            <!-- Skills filter row (read-only) -->
+            <div id="skillsFilterRow" class="mb-3 p-2 border border-light rounded bg-light"
+                 style="display: none;">
+                <div class="d-flex gap-2 flex-wrap align-items-center">
+                    <span class="text-muted small fw-semibold">Skills:</span>
+                    <div id="skillsFilterPills" class="d-flex gap-1 flex-wrap">
+                        <!-- dynamically populated -->
+                    </div>
+                    <button type="button" id="clearSkillsFilterBtn" class="btn btn-sm btn-outline-secondary">
+                        Clear
+                    </button>
+                </div>
             </div>
 
             <!-- Empty state -->
@@ -318,36 +386,6 @@
                         </th>
                         <th>
                             <span>Skills</span>
-                            <div class="dropdown d-inline-block">
-                                <button type="button"
-                                        class="col-filter-btn"
-                                        th:classappend="${not #lists.isEmpty(selectedSkills)} ? 'active' : ''"
-                                        data-bs-toggle="dropdown" data-bs-auto-close="outside"
-                                        title="Filter skills">&#9660;</button>
-                                <div class="dropdown-menu skills-menu p-0">
-                                    <div class="filter-search px-2 pt-2">
-                                        <input type="text" class="form-control form-control-sm filter-input"
-                                               placeholder="Search...">
-                                    </div>
-                                    <div class="px-2 pt-2 d-flex flex-wrap col-filter-skill-list"
-                                         data-param="skills">
-                                        <button type="button"
-                                                th:each="sk : ${allSkills}"
-                                                class="skill-toggle col-filter-skill"
-                                                th:classappend="${selectedSkills.contains(sk)} ? 'active' : ''"
-                                                th:attr="data-value=${sk}"
-                                                th:text="${sk}"></button>
-                                        <div th:if="${#lists.isEmpty(allSkills)}" class="text-muted small px-1 py-2">
-                                            No values
-                                        </div>
-                                    </div>
-                                    <div class="col-filter-actions text-end px-2 mt-2">
-                                        <button type="button" class="btn btn-sm btn-outline-secondary col-filter-clear">
-                                            Clear filter
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
                         </th>
                         <th></th>
                         <th>Recruiter</th>
@@ -408,7 +446,9 @@
                         <td class="skills-cell">
                             <span th:if="${job.skills != null and !#strings.isEmpty(job.skills)}">
                                 <span th:each="skill : ${#strings.arraySplit(job.skills, ',')}"
-                                      class="badge bg-light text-dark border skill-badge"
+                                      class="badge bg-light text-dark border skill-badge clickable-skill"
+                                      style="cursor: pointer;"
+                                      th:attr="data-skill=${#strings.trim(skill)}"
                                       th:text="${#strings.trim(skill)}"></span>
                             </span>
                             <span th:unless="${job.skills != null and !#strings.isEmpty(job.skills)}"
@@ -478,6 +518,19 @@
 
     </div><!-- end flex wrapper -->
 
+</div>
+
+<!-- Skill filter modal -->
+<div id="skillModalBackdrop" style="display: none;"></div>
+<div id="skillModalDialog" style="display: none;">
+    <div style="font-weight: 600; margin-bottom: 10px;">
+        <span id="skillModalTitle"></span>
+    </div>
+    <div class="skill-modal-buttons">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="skillModalCancel">Cancel</button>
+        <button type="button" class="btn btn-sm btn-warning" id="skillModalExclude">Exclude</button>
+        <button type="button" class="btn btn-sm btn-primary" id="skillModalInclude">Include</button>
+    </div>
 </div>
 
 <script>
@@ -773,7 +826,153 @@
     // ========================
     // DOMContentLoaded
     // ========================
+    // ========================
+    // Skills filter modal
+    // ========================
+    let skillModalOpen = false;
+    let skillsFilterState = {}; // {skillName: 'include'|'exclude'}
+    let skillsFilterTimer = null;
+
+    function initializeSkillsFilter() {
+        const params = new URLSearchParams(window.location.search);
+        const skills = params.getAll('skills');
+        // Parse skills: if starts with '-' it's exclude, otherwise include
+        skills.forEach(skill => {
+            if (skill.startsWith('-')) {
+                skillsFilterState[skill.substring(1)] = 'exclude';
+            } else {
+                skillsFilterState[skill] = 'include';
+            }
+        });
+        updateSkillsFilterRow();
+    }
+
+    function updateSkillsFilterRow() {
+        const row = document.getElementById('skillsFilterRow');
+        const pillsContainer = document.getElementById('skillsFilterPills');
+
+        const skills = Object.entries(skillsFilterState);
+        if (skills.length === 0) {
+            row.style.display = 'none';
+            return;
+        }
+
+        row.style.display = 'block';
+        pillsContainer.innerHTML = '';
+
+        skills.forEach(([skill, type]) => {
+            const pill = document.createElement('div');
+            pill.className = `skill-filter-pill ${type === 'exclude' ? 'exclude' : ''}`;
+            pill.innerHTML = `${skill} <span class="remove-pill">×</span>`;
+            pill.querySelector('.remove-pill').addEventListener('click', () => {
+                removeSkillFilter(skill);
+            });
+            pillsContainer.appendChild(pill);
+        });
+    }
+
+    function removeSkillFilter(skill) {
+        delete skillsFilterState[skill];
+        updateSkillsFilterRow();
+        navigateWithSkillFilter();
+    }
+
+    function navigateWithSkillFilter() {
+        clearTimeout(skillsFilterTimer);
+        const url = new URL(window.location.href);
+        url.searchParams.delete('skills');
+        Object.entries(skillsFilterState).forEach(([skill, type]) => {
+            const value = type === 'exclude' ? `-${skill}` : skill;
+            url.searchParams.append('skills', value);
+        });
+        url.searchParams.set('page', '0');
+
+        // Schedule DB save in 2 seconds
+        skillsFilterTimer = setTimeout(() => {
+            const values = Object.entries(skillsFilterState)
+                .map(([skill, type]) => type === 'exclude' ? `-${skill}` : skill)
+                .sort()
+                .join(',');
+            fetch('/api/properties/filter-state/skills', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({value: values})
+            }).catch(() => {});
+        }, 2000);
+
+        window.location.href = url.toString();
+    }
+
+    function showSkillModal(skill) {
+        const backdrop = document.getElementById('skillModalBackdrop');
+        const dialog = document.getElementById('skillModalDialog');
+        document.getElementById('skillModalTitle').textContent = skill;
+
+        skillModalOpen = true;
+        backdrop.style.display = 'block';
+        dialog.style.display = 'block';
+
+        // Set up button handlers
+        const currentType = skillsFilterState[skill];
+        const includeBtn = document.getElementById('skillModalInclude');
+        const excludeBtn = document.getElementById('skillModalExclude');
+        const cancelBtn = document.getElementById('skillModalCancel');
+
+        // Visual feedback for current selection
+        includeBtn.classList.toggle('active', currentType === 'include');
+        excludeBtn.classList.toggle('active', currentType === 'exclude');
+
+        // Remove old listeners by cloning
+        const newIncludeBtn = includeBtn.cloneNode(true);
+        const newExcludeBtn = excludeBtn.cloneNode(true);
+        const newCancelBtn = cancelBtn.cloneNode(true);
+
+        includeBtn.replaceWith(newIncludeBtn);
+        excludeBtn.replaceWith(newExcludeBtn);
+        cancelBtn.replaceWith(newCancelBtn);
+
+        // Add new listeners
+        document.getElementById('skillModalInclude').addEventListener('click', () => {
+            skillsFilterState[skill] = 'include';
+            updateSkillsFilterRow();
+            navigateWithSkillFilter();
+        });
+        document.getElementById('skillModalExclude').addEventListener('click', () => {
+            skillsFilterState[skill] = 'exclude';
+            updateSkillsFilterRow();
+            navigateWithSkillFilter();
+        });
+        document.getElementById('skillModalCancel').addEventListener('click', closeSkillModal);
+
+        // Close on backdrop click (need fresh handler too)
+        const newBackdrop = backdrop.cloneNode(true);
+        backdrop.replaceWith(newBackdrop);
+        document.getElementById('skillModalBackdrop').addEventListener('click', closeSkillModal);
+    }
+
+    function closeSkillModal() {
+        skillModalOpen = false;
+        document.getElementById('skillModalBackdrop').style.display = 'none';
+        document.getElementById('skillModalDialog').style.display = 'none';
+    }
+
+    // Handle clicks on skill badges in table rows
+    document.addEventListener('click', (e) => {
+        if (e.target.classList.contains('clickable-skill')) {
+            const skill = e.target.dataset.skill;
+            showSkillModal(skill);
+        }
+    });
+
+    // Handle clear button
+    document.getElementById('clearSkillsFilterBtn')?.addEventListener('click', () => {
+        skillsFilterState = {};
+        updateSkillsFilterRow();
+        navigateWithSkillFilter();
+    });
+
     document.addEventListener('DOMContentLoaded', function () {
+        initializeSkillsFilter();
         refreshNewIndicator();
         refreshUnprocessed();
 
@@ -1024,19 +1223,6 @@
             });
         });
 
-        // Skill toggle buttons
-        document.querySelectorAll('.col-filter-skill-list').forEach(container => {
-            const param = container.dataset.param;
-            container.addEventListener('click', e => {
-                const btn = e.target.closest('.col-filter-skill');
-                if (!btn) return;
-                e.preventDefault();
-                btn.classList.toggle('active');
-                const active = Array.from(container.querySelectorAll('.col-filter-skill.active'))
-                                    .map(el => el.dataset.value);
-                navigateWithParam(param, active);
-            });
-        });
 
         // "Clear filter" buttons at the bottom of each dropdown
         document.querySelectorAll('.col-filter-clear').forEach(btn => {
