@@ -7,14 +7,17 @@ import com.jobsearcher.repository.FilterStateRepository;
 import com.jobsearcher.repository.JobPostingRepository;
 import com.jobsearcher.repository.JsPropertyRepository;
 import com.jobsearcher.service.VacancySpecService;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
@@ -160,4 +163,82 @@ public class VacanciesController {
         model.addAttribute("job", job);
         return "vacancy";
     }
+
+    @GetMapping("/api/vacancies/page")
+    public ResponseEntity<?> vacanciesJson(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(name = "locations", required = false) List<String> locations,
+            @RequestParam(name = "companies", required = false) List<String> companies,
+            @RequestParam(name = "titles",    required = false) List<String> titles,
+            @RequestParam(name = "skills",    required = false) List<String> skills,
+            @RequestParam(name = "sources",   required = false) List<String> sources,
+            @RequestParam(name = "actions",   required = false) List<String> actions
+    ) {
+        if (keyword != null) {
+            propertiesRepository.save(new JsProperty(PROP_ACTIVE_FILTER, keyword));
+        } else {
+            keyword = propertiesRepository.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
+        }
+
+        List<String> selectedLocations     = resolveFilter(locations, "locations");
+        List<String> selectedCompanies     = resolveFilter(companies, "companies");
+        List<String> selectedTitleFilters  = resolveFilter(titles,    "titles");
+        List<String> selectedSkills        = resolveFilter(skills,    "skills");
+        List<String> selectedSources       = resolveFilter(sources,   "sources");
+        List<String> effectiveActions = actions != null ? actions :
+            filterStateRepository.findById("actions")
+                .map(FilterState::getValue)
+                .filter(v -> !v.isBlank())
+                .<List<String>>map(v -> Arrays.asList(v.split(",")))
+                .orElse(null);
+        List<String> selectedActions   = VacancySpecService.resolveActions(effectiveActions);
+
+        Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
+        var spec = specService.build(keyword, selectedLocations, selectedCompanies, selectedTitleFilters, selectedSkills, selectedSources, selectedActions);
+        var jobPage = repository.findAll(spec, pageable);
+
+        var baseSpec = specService.build(keyword);
+        List<JobPosting> baseMatches = repository.findAll(baseSpec);
+
+        List<String> allLocations = baseMatches.stream()
+                .map(JobPosting::getLocation)
+                .filter(s -> s != null && !s.isBlank())
+                .distinct()
+                .sorted(String.CASE_INSENSITIVE_ORDER)
+                .toList();
+
+        List<String> allCompanies = baseMatches.stream()
+                .map(JobPosting::getCompany)
+                .filter(s -> s != null && !s.isBlank())
+                .distinct()
+                .sorted(String.CASE_INSENSITIVE_ORDER)
+                .toList();
+
+        List<String> allSources = baseMatches.stream()
+                .map(JobPosting::getSource)
+                .filter(s -> s != null && !s.isBlank())
+                .distinct()
+                .sorted(String.CASE_INSENSITIVE_ORDER)
+                .toList();
+
+        Set<String> skillSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (JobPosting j : baseMatches) {
+            String s = j.getSkills();
+            if (s == null || s.isBlank()) continue;
+            Arrays.stream(s.split(","))
+                    .map(String::trim)
+                    .filter(t -> !t.isBlank())
+                    .forEach(skillSet::add);
+        }
+        List<String> allSkills = new ArrayList<>(skillSet);
+
+        return ResponseEntity.ok(new VacanciesPageResponse(
+            jobPage,
+            new FacetOptions(allLocations, allCompanies, allSkills, allSources)
+        ));
+    }
+
+    public record FacetOptions(List<String> locations, List<String> companies, List<String> skills, List<String> sources) {}
+    public record VacanciesPageResponse(Page<JobPosting> jobs, FacetOptions facets) {}
 }
