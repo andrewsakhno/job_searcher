@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -90,6 +91,31 @@ public class JobSearchAgentService {
             return;
         }
         runSearch();
+    }
+
+    @Scheduled(
+            fixedDelayString = "${job-searcher.schedule.auto-check-interval:1800000}",
+            initialDelay = 30_000
+    )
+    public void autoCheckAndRunIfNeeded() {
+        if (!properties.getSchedule().isEnabled()) {
+            return;
+        }
+        var lastRun = searchRunRepository.findTopByOrderByRunAtDesc();
+        if (lastRun.isEmpty()) {
+            log.debug("No previous search runs found, skipping auto-check.");
+            return;
+        }
+        Duration timeSinceLastRun = Duration.between(lastRun.get().getRunAt(), LocalDateTime.now());
+        long thresholdMs = properties.getSchedule().getLastRunThreshold();
+        if (timeSinceLastRun.toMillis() > thresholdMs) {
+            log.info("Last search run was {} ms ago (threshold: {} ms), triggering auto-search.",
+                    timeSinceLastRun.toMillis(), thresholdMs);
+            runSearch();
+        } else {
+            log.debug("Last search run was {} ms ago, below threshold {} ms, skipping.",
+                    timeSinceLastRun.toMillis(), thresholdMs);
+        }
     }
 
     /**

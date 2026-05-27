@@ -136,7 +136,9 @@ Holds raw fetched rows between fan-out and drain. Conflict-on-PK uses Postgres `
 
 ### Search Cycle (parallel scrapers → staging → drain)
 ```
-POST /api/jobs/search  (or @Scheduled)
+POST /api/jobs/search  (manual)
+  or @Scheduled(fixed-delay)  (legacy automatic)
+  or autoCheckAndRunIfNeeded() (auto-check every 30 min, runs only if last run > 2 hours ago)
     └── JobSearchAgentService.runSearch()
             ├── FAN-OUT (parallel, ExecutorService, pool = #scrapers)
             │     for each scraper, in its own thread:
@@ -176,8 +178,8 @@ GET /vacancies?keyword=java&page=0
             ├── keyword present → save to js_properties(active_vacancies_filter)
             ├── keyword absent  → load from js_properties, or ""
             ├── JPA Specification (keyword LIKE title)
-            ├── JPA Specification (location IN selectedLocations)
-            ├── JPA Specification (company  IN selectedCompanies)
+            ├── JPA Specification (location NOT IN selectedLocations)
+            ├── JPA Specification (company  NOT IN selectedCompanies)
             ├── JPA Specification (source   IN selectedSources)
             ├── JPA Specification (title LIKE %titleFilter% per included title — OR; NOT LIKE per excluded title — AND)
             ├── JPA Specification (skills column LIKE %,skill,% per selected skill — OR)
@@ -245,7 +247,9 @@ job-searcher:
     grab-all: true   # if true, collects all vacancies without applying any filters
   schedule:
     enabled: false
-    fixed-delay: 3600000   # ms
+    fixed-delay: 3600000           # ms — delay between fixed-delay scheduled cycles
+    auto-check-interval: 1800000   # ms — interval for auto-check (default: 30 minutes)
+    last-run-threshold: 7200000    # ms — min time since last run before auto-triggering (default: 2 hours)
   scrapers:
     justjoinit:  { enabled: true }
     linkedin:    { enabled: true, urls: [...] }
@@ -269,16 +273,16 @@ job-searcher:
 - Bootstrap 5.3 dark-navbar layout
 - Unprocessed-staging indicator (navbar, left of Search button): polls `/api/jobs/unprocessed` and `/api/jobs/last-run` on page load and after a search; renders `Scraper: N unprocessed · … · last: DD/MM-HH:MM`; visible whenever any staging rows exist OR a last-run timestamp is available
 - Sticky table header + sticky last 2 columns (Discovered, Actions)
-- Per-column filter dropdowns in the header:
-  - **Company**, **Location** and **Source** — Bootstrap dropdown with a search box and a checkbox list of every distinct value present in the base (keyword + smartFilter) result set
+- Per-column filters:
+  - **Company** — read-only filter row above table shows excluded companies as red pills. Clicking any company cell in a table row immediately adds it to the exclusion list (blacklist). Excluded companies hide all matching rows (NOT IN query). Persisted to `filter_states` key `companies`
+  - **Location** — same behavior as Company; uses URL params `locations` and `filter_states` key `locations`
+  - **Source** — Bootstrap dropdown with a search box and a checkbox list of every distinct value present in the base (keyword) result set
   - **Title** — read-only filter row above table (visible only when title filters are selected) shows current selections as blue/red pills (blue=include, red=exclude). Each title cell has two small inline buttons (✓ include, ✗ exclude) that immediately add that title text as a LIKE filter. Selections support both include and exclude (prefixed with `-` in URL params); filter is persisted to DB after 2 seconds of inactivity (`filter_states` key `titles`)
-  - **Skills** — read-only filter row above table (visible only when skills are selected) shows current selections as blue/red pills (blue=include, red=exclude). Clicking a skill badge in any table cell opens a modal with **Include** / **Exclude** / **Cancel** buttons. Selections support both include and exclude (prefixed with `-` in URL params). Modal and UI state refresh immediately; filter is persisted to DB after 2 seconds of inactivity
+  - **Skills** — read-only filter row above table (visible only when skills are selected) shows current selections as blue/red pills (blue=include, red=exclude). Clicking a skill badge in any table cell opens an Exclude modal. Selections support both include and exclude (prefixed with `-` in URL params). Filter is persisted to DB via sendBeacon on navigation (`filter_states` key `skills`)
   - **Actions** — fixed 2-option checkbox list (`apply`, `delete`) with neither a search box nor facet derivation. Default state: both checked = applied/dismissed rows visible (same as no URL param). Unchecking one excludes rows in that status; "active" rows (neither applied nor dismissed) are always visible. Unchecking BOTH writes `?actions=none` to the URL (sentinel) so it can be distinguished from the default empty state — handled in JS via `EMPTY_SENTINELS` and on the server by `VacancySpecService.resolveActions`
-  - Selections survive any other page action (pagination, keyword change, smart-filter toggle); the only way to clear them is the **"Clear filter"** button at the bottom of each dropdown (for Actions, "Clear" resets to the default both-checked state by removing the URL param)
-  - Each dropdown footer also has **"sel all"** (select every currently visible option) and **"inv sel"** (invert selection of currently visible options) buttons; both respect the search-input scope — items hidden by the search keep their previous selected state
-  - State lives entirely in URL query params (`locations`, `companies`, `skills`, multi-value), so the page is bookmarkable and pagination links preserve the filters
-  - Dropdown menus are positioned with Popper `strategy: fixed` / `boundary: viewport` so they escape the `.table-responsive` overflow clip
-  - On `hidden.bs.dropdown` a 2-second timer is armed per dropdown; if it fires without the dropdown being re-shown, the current URL value of that column's filter param (sorted, comma-joined) is POSTed to `/api/properties/filter-state/{name}` and persisted into `filter_states`. The timer is cancelled by `show.bs.dropdown`; the server skips the write if the new value equals the stored one
+  - State lives entirely in URL query params, so the page is bookmarkable and pagination links preserve the filters
+  - Source dropdown is positioned with Popper `strategy: fixed` / `boundary: viewport` so it escapes the `.table-responsive` overflow clip
+  - `VacancySpecService`: `companies` and `locations` use blacklist logic (NOT IN query). `titles` and `skills` params support `-` prefix for exclude; plain values are include (LIKE-based matching)
 - Keyword filter: title LIKE search, value persisted in `js_properties`
 - New vacancies indicator (💡 +N added): appears after search if new jobs found; disappears when active filter excludes all of them. State stored in `sessionStorage.lastSearch` (`{count, since: epoch_ms}`); checked via `GET /api/jobs/new-count` on each page load.
 - Row states: normal / applied (green bg) / dismissed (grey, links disabled)

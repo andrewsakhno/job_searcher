@@ -68,6 +68,10 @@ job-searcher:
     enabled: false
     # Delay between search cycles in milliseconds (default: 1 hour)
     fixed-delay: 3600000
+    # Automatic check interval in milliseconds (default: 30 minutes)
+    auto-check-interval: 1800000
+    # Threshold: run auto-scraping only if last run was older than this (default: 2 hours)
+    last-run-threshold: 7200000
 
   translate:
     api-key: AIzaSyAH4IDyREn1cfWS24JYMZlj32XhBab47rA

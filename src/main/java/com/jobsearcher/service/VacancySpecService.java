@@ -34,11 +34,11 @@ public class VacancySpecService {
         }
 
         if (selectedLocations != null && !selectedLocations.isEmpty()) {
-            specs.add((root, query, cb) -> root.get("location").in(selectedLocations));
+            specs.add((root, query, cb) -> cb.not(root.get("location").in(selectedLocations)));
         }
 
         if (selectedCompanies != null && !selectedCompanies.isEmpty()) {
-            specs.add((root, query, cb) -> root.get("company").in(selectedCompanies));
+            specs.add((root, query, cb) -> cb.not(root.get("company").in(selectedCompanies)));
         }
 
         if (selectedSources != null && !selectedSources.isEmpty()) {

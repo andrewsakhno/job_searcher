@@ -66,12 +66,20 @@ public class JobSearcherProperties {
     public static class Schedule {
         private boolean enabled = false;
         private long fixedDelay = 3_600_000L;
+        private long autoCheckInterval = 1_800_000L;
+        private long lastRunThreshold = 7_200_000L;
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
 
         public long getFixedDelay() { return fixedDelay; }
         public void setFixedDelay(long fixedDelay) { this.fixedDelay = fixedDelay; }
+
+        public long getAutoCheckInterval() { return autoCheckInterval; }
+        public void setAutoCheckInterval(long autoCheckInterval) { this.autoCheckInterval = autoCheckInterval; }
+
+        public long getLastRunThreshold() { return lastRunThreshold; }
+        public void setLastRunThreshold(long lastRunThreshold) { this.lastRunThreshold = lastRunThreshold; }
     }
 
     public static class Scrapers {
