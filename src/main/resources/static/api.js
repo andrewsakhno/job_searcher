@@ -1,5 +1,7 @@
 // API calls
 
+import { escapeHtml, renderJobRow, adaptPagination } from './utils.js';
+
 export async function triggerSearch() {
     const btn = document.getElementById('searchBtn');
     const spinner = document.getElementById('searchSpinner');
@@ -176,3 +178,104 @@ export async function fetchVacanciesPage(pageNum) {
 }
 
 export { persistFilterState, clearFilterState };
+
+export async function getFilterState(name) {
+    const resp = await fetch(`/api/properties/filter-state/${encodeURIComponent(name)}`);
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
+export async function addFilterValue(name, value, preferred) {
+    await fetch(`/api/properties/filter-state/${encodeURIComponent(name)}`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({value, preferred: preferred ? 'true' : 'false'})
+    });
+}
+
+export async function removeFilterValue(name, value) {
+    await fetch(`/api/properties/filter-state/${encodeURIComponent(name)}/${encodeURIComponent(value)}`, {
+        method: 'DELETE'
+    });
+}
+
+function buildPageUrl(page) {
+    const params = new URLSearchParams(window.location.search);
+    params.set('page', page);
+    params.delete('companies');
+    params.delete('locations');
+    params.delete('titles');
+    params.delete('skills');
+    return '/vacancies?' + params.toString();
+}
+
+function rebuildPaginationNav(currentPage, totalPages) {
+    let nav = document.getElementById('paginationNav');
+
+    if (totalPages <= 1) {
+        nav?.remove();
+        return;
+    }
+
+    if (!nav) {
+        nav = document.createElement('nav');
+        nav.id = 'paginationNav';
+        nav.setAttribute('aria-label', 'Vacancies pagination');
+        nav.style.cssText = 'width:fit-content;margin:1rem auto';
+        document.getElementById('vacanciesTable')?.after(nav);
+    }
+
+    nav.dataset.current = currentPage;
+    nav.dataset.total = totalPages;
+
+    const prevDisabled = currentPage === 0 ? 'disabled' : '';
+    const nextDisabled = currentPage === totalPages - 1 ? 'disabled' : '';
+
+    let pagesHtml = '';
+    for (let i = 0; i < totalPages; i++) {
+        const active = i === currentPage ? 'active' : '';
+        pagesHtml += `<li class="page-item page-num-item ${active}" data-page="${i}">
+            <a class="page-link" href="${buildPageUrl(i)}">${i + 1}</a>
+        </li>`;
+    }
+
+    nav.innerHTML = `<ul class="pagination mb-0">
+        <li class="page-item ${prevDisabled}"><a class="page-link" href="${buildPageUrl(currentPage - 1)}">&#8592;</a></li>
+        ${pagesHtml}
+        <li class="page-item ${nextDisabled}"><a class="page-link" href="${buildPageUrl(currentPage + 1)}">&#8594;</a></li>
+    </ul>`;
+
+    adaptPagination();
+}
+
+export async function refreshVacanciesTable(page = 0) {
+    const params = new URLSearchParams(window.location.search);
+    const keyword = params.get('keyword') ?? '';
+    const url = new URL('/api/vacancies/page', window.location.origin);
+    url.searchParams.set('page', String(page));
+    if (keyword) url.searchParams.set('keyword', keyword);
+    params.getAll('sources').forEach(v => url.searchParams.append('sources', v));
+    params.getAll('actions').forEach(v => url.searchParams.append('actions', v));
+
+    const resp = await fetch(url.toString());
+    if (!resp.ok) return;
+    const data = await resp.json();
+
+    const tbody = document.querySelector('tbody');
+    tbody.innerHTML = '';
+    if (data.jobs.content.length === 0) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = '<td colspan="10" class="text-center text-muted py-4">No vacancies match the current filters</td>';
+        tbody.appendChild(tr);
+    } else {
+        data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job)));
+    }
+
+    const statsEl = document.getElementById('vacanciesStats');
+    if (statsEl) {
+        statsEl.innerHTML = `Showing <strong>${data.jobs.numberOfElements}</strong> of <strong>${data.jobs.totalElements}</strong> vacancies`
+            + (keyword ? ` for "<strong>${escapeHtml(keyword)}</strong>"` : '');
+    }
+
+    rebuildPaginationNav(page, data.jobs.totalPages);
+}

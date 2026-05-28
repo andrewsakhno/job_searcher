@@ -10,10 +10,10 @@ JavaScript and CSS files are served from `src/main/resources/static/` by Spring 
 
 | File | Description |
 |---|---|
-| `api.js` | Fetch wrappers for all REST endpoints |
-| `utils.js` | Shared helpers: `escapeHtml`, `escapeAttr`, `formatDiscoveredTime`, `getAgeDaysClass` |
-| `filters.js` | Per-column filter UI: skills modal, company/location/title/column-filter init |
-| `main.js` | Page init: recruiter inputs, apply/delete buttons, pagination adapt, `window.triggerSearch` |
+| `api.js` | Fetch wrappers for all REST endpoints; `refreshVacanciesTable` (AJAX table update + pagination rebuild) |
+| `utils.js` | Shared helpers: `escapeHtml`, `escapeAttr`, `formatDiscoveredTime`, `getAgeDaysClass`, `renderJobRow`, `adaptPagination` |
+| `filters.js` | Per-column filter UI: DB-backed pills for companies/locations/titles/skills (no URL params); sources/actions still URL-based; dispatches `filterChanged` custom event on change |
+| `main.js` | Page init: recruiter inputs, apply/delete buttons, pagination adapt, `window.triggerSearch`; listens to `filterChanged` → calls `refreshVacanciesTable` |
 | `notes.js` | Notes panel: CRUD, pagination, translate prompt buttons |
 | `temp-filters.js` | Temporary filters toggle (Vue.js): fetches all pages from `/api/vacancies/page`, highlights unmatched rows |
 | `vacancies.css` | Styles for `/vacancies` page |
@@ -268,8 +268,10 @@ GET /vacancies?keyword=java&page=0
 | `PATCH` | `/api/jobs/recruiter?jobId=` | Update recruiter field |
 | `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied |
 | `POST` | `/api/jobs/dismiss?jobId=` | Mark job as dismissed |
-| `POST` | `/api/properties/filter-state/{name}` | Upsert dropdown filter state into `filter_states` (name ∈ `companies`/`locations`/`sources`/`titles`/`skills`/`actions`, body `{value}`); no-op if value unchanged |
-| `DELETE` | `/api/properties/filter-states` | Delete all filter_states rows (clear all saved column filters). Called by the "Сбросить фильтры" banner button when saved filters hide all vacancies. |
+| `GET` | `/api/properties/filter-state/{name}` | Get stored filter values for a column as `[{value, preferred}]` (name ∈ `companies`/`locations`/`sources`/`titles`/`skills`/`actions`) |
+| `POST` | `/api/properties/filter-state/{name}` | Upsert a single filter value (body `{value, preferred}`); empty value clears all rows for that filter |
+| `DELETE` | `/api/properties/filter-state/{name}/{value}` | Delete a single filter value row |
+| `DELETE` | `/api/properties/filter-states` | Delete all filter rows across all filter types. Called by the "Сбросить фильтры" banner button. |
 | `GET` | `/api/notes` | Get all notes (newest first) |
 | `POST` | `/api/notes` | Create note (body: `{text, width, height}`) |
 | `PUT` | `/api/notes/{id}` | Update note text and dimensions |
@@ -322,13 +324,13 @@ job-searcher:
 - Unprocessed-staging indicator (navbar, left of Search button): polls `/api/jobs/unprocessed` and `/api/jobs/last-run` on page load and after a search; renders `Scraper: N unprocessed · … · last: DD/MM-HH:MM`; visible whenever any staging rows exist OR a last-run timestamp is available
 - Sticky table header + sticky last 2 columns (Discovered, Actions)
 - Per-column filters:
-  - **Company** — read-only filter row above table shows excluded companies as red pills. Clicking any company cell in a table row immediately adds it to the exclusion list (blacklist). Excluded companies hide all matching rows (NOT IN query). Persisted to `filter_states` key `companies`
-  - **Location** — same behavior as Company; uses URL params `locations` and `filter_states` key `locations`
-  - **Source** — Bootstrap dropdown with a search box and a checkbox list of every distinct value present in the base (keyword) result set
-  - **Title** — read-only filter row above table (visible only when title filters are selected) shows current selections as blue/red pills (blue=include, red=exclude). Each title cell has two small inline buttons (✓ include, ✗ exclude) that immediately add that title text as a LIKE filter. Selections support both include and exclude (prefixed with `-` in URL params); filter is persisted to DB after 2 seconds of inactivity (`filter_states` key `titles`)
-  - **Skills** — read-only filter row above table (visible only when skills are selected) shows current selections as blue/red pills (blue=include, red=exclude). Clicking a skill badge in any table cell opens an Exclude modal. Selections support both include and exclude (prefixed with `-` in URL params). Filter is persisted to DB via sendBeacon on navigation (`filter_states` key `skills`)
-  - **Actions** — fixed 2-option checkbox list (`apply`, `delete`) with neither a search box nor facet derivation. Default state: both checked = applied/dismissed rows visible (same as no URL param). Unchecking one excludes rows in that status; "active" rows (neither applied nor dismissed) are always visible. Unchecking BOTH writes `?actions=none` to the URL (sentinel) so it can be distinguished from the default empty state — handled in JS via `EMPTY_SENTINELS` and on the server by `VacancySpecService.resolveActions`
-  - State lives entirely in URL query params, so the page is bookmarkable and pagination links preserve the filters
+  - **Company** — read-only filter row above table shows pills loaded from DB (`GET /api/properties/filter-state/companies`). Clicking any company cell opens include/exclude modal → `POST /api/properties/filter-state/companies` with `{value, preferred}` → AJAX table refresh (no page reload). Red pill = exclude (NOT IN query), green = preferred boost. Removing a pill → `DELETE /api/properties/filter-state/companies/{value}` → refresh pills + table.
+  - **Location** — same behavior as Company; DB key `locations`
+  - **Source** — Bootstrap dropdown with a search box and a checkbox list; still URL-param based (`?sources=...`), persisted to DB after 2 s of inactivity
+  - **Title** — read-only filter row loaded from DB. Each title cell has two inline buttons (+ include = preferred boost, ✗ exclude = NOT LIKE). Stored in DB as `-title` with `preferred` flag. Pill ✕ deletes from DB + AJAX refresh.
+  - **Skills** — read-only filter row loaded from DB. Clicking a skill badge opens modal (include = boost, exclude = NOT LIKE). Stored as `-skill` with `preferred` flag. Pill ✕ deletes from DB + AJAX refresh.
+  - **Actions** — fixed 2-option checkbox list (`apply`, `delete`); URL-param based, persisted to DB. Unchecking BOTH writes `?actions=none` (sentinel).
+  - Companies/Locations/Titles/Skills state lives in DB only; URL stays clean (only `keyword`, `sources`, `actions`, `page`). Pagination links do NOT carry filter params — on page reload VacanciesController reads filters from DB as defaults.
   - Source dropdown is positioned with Popper `strategy: fixed` / `boundary: viewport` so it escapes the `.table-responsive` overflow clip
   - `VacancySpecService`: `companies` and `locations` use blacklist logic (NOT IN query). `titles` and `skills` params support `-` prefix for exclude; plain values are include (LIKE-based matching)
 - Keyword filter: title LIKE search, value persisted in `js_properties`

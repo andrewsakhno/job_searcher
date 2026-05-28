@@ -11,6 +11,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -59,50 +60,24 @@ public class VacanciesController {
             .orElse(List.of());
     }
 
-    @GetMapping("/")
-    public String index() {
-        return "redirect:/vacancies";
-    }
+    private record ResolvedSpec(
+        Specification<JobPosting> spec,
+        Sort sort,
+        List<String> preferredSkillNames,
+        List<String> preferredTitleNames,
+        List<String> preferredCompanyNames,
+        List<String> preferredLocationNames
+    ) {}
 
-    @GetMapping("/vacancies")
-    public String vacancies(
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(required = false) String keyword,
-            @RequestParam(name = "locations", required = false) List<String> locations,
-            @RequestParam(name = "companies", required = false) List<String> companies,
-            @RequestParam(name = "titles",    required = false) List<String> titles,
-            @RequestParam(name = "skills",    required = false) List<String> skills,
-            @RequestParam(name = "sources",   required = false) List<String> sources,
-            @RequestParam(name = "actions",   required = false) List<String> actions,
-            Model model
-    ) {
-        if (keyword != null) {
-            jsPropertyManager.save(new JsProperty(PROP_ACTIVE_FILTER, keyword));
-        } else {
-            keyword = jsPropertyManager.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
-        }
+    private ResolvedSpec buildSpecWithPreferred(
+            String keyword,
+            List<String> selectedLocations,
+            List<String> selectedCompanies,
+            List<String> selectedTitleFilters,
+            List<String> selectedSkills,
+            List<String> selectedSources,
+            List<String> selectedActions) {
 
-        List<String> selectedLocations     = resolveFilter(locations, "locations");
-        List<String> selectedCompanies     = resolveFilter(companies, "companies");
-        List<String> selectedTitleFilters  = resolveFilter(titles,    "titles");
-        List<String> selectedSkills        = resolveFilter(skills,    "skills");
-        List<String> selectedSources       = resolveFilter(sources,   "sources");
-        // actions: absent URL param → try DB; DB absent or empty → null (server default: both checked)
-        List<String> effectiveActions = actions != null ? actions :
-            filterStateManager.findById("actions")
-                .map(FilterState::getValue)
-                .filter(v -> !v.isBlank())
-                .<List<String>>map(v -> Arrays.asList(v.split(",")))
-                .orElse(null);
-        List<String> selectedActions   = VacancySpecService.resolveActions(effectiveActions);
-        // Hidden inputs / pagination links preserve the raw `actions` URL param only when
-        // it differs from the default (both apply+delete selected, i.e. no param). This keeps
-        // bookmarkable URLs short for the common case.
-        List<String> actionsUrlParam = effectiveActions != null ? effectiveActions : List.of();
-
-        // For each filter: preferred items (added via Include in modal) are excluded from the
-        // WHERE clause and instead boost matching vacancies to the top of results via ORDER BY.
-        // DB keys store values as-is from URL params (e.g. "-Java" for excluded skills/titles).
         Map<String, Boolean> skillsPreferredMap    = filterStateManager.findPreferredMap("skills");
         Map<String, Boolean> titlesPreferredMap    = filterStateManager.findPreferredMap("titles");
         Map<String, Boolean> companiesPreferredMap = filterStateManager.findPreferredMap("companies");
@@ -149,51 +124,80 @@ public class VacanciesController {
         boolean hasBoost = !preferredSkillNames.isEmpty() || !preferredTitleNames.isEmpty()
                 || !preferredCompanyNames.isEmpty() || !preferredLocationNames.isEmpty();
         Sort sort = hasBoost ? Sort.unsorted() : Sort.by("discoveredAt").descending();
-        Pageable pageable = PageRequest.of(page, 20, sort);
-        var spec = specService.build(keyword, regularLocations, regularCompanies, regularTitles, regularSkills, selectedSources, selectedActions)
-                              .and(specService.buildPreferredBoost(preferredSkillNames, preferredTitleNames, preferredCompanyNames, preferredLocationNames));
-        var jobPage = jobPostingManager.findAll(spec, pageable);
+        Specification<JobPosting> spec =
+                specService.build(keyword, regularLocations, regularCompanies, regularTitles,
+                                  regularSkills, selectedSources, selectedActions)
+                           .and(specService.buildPreferredBoost(preferredSkillNames, preferredTitleNames,
+                                                                preferredCompanyNames, preferredLocationNames));
+        return new ResolvedSpec(spec, sort, preferredSkillNames, preferredTitleNames,
+                                preferredCompanyNames, preferredLocationNames);
+    }
 
-        // Facet options: derived from the base (keyword) filter only — so toggling a
-        // location does not collapse the company/skills option lists, and vice versa.
-        var baseSpec = specService.build(keyword);
+    @GetMapping("/")
+    public String index() {
+        return "redirect:/vacancies";
+    }
+
+    @GetMapping("/vacancies")
+    public String vacancies(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(name = "locations", required = false) List<String> locations,
+            @RequestParam(name = "companies", required = false) List<String> companies,
+            @RequestParam(name = "titles",    required = false) List<String> titles,
+            @RequestParam(name = "skills",    required = false) List<String> skills,
+            @RequestParam(name = "sources",   required = false) List<String> sources,
+            @RequestParam(name = "actions",   required = false) List<String> actions,
+            Model model
+    ) {
+        if (keyword != null) {
+            jsPropertyManager.save(new JsProperty(PROP_ACTIVE_FILTER, keyword));
+        } else {
+            keyword = jsPropertyManager.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
+        }
+
+        List<String> selectedLocations    = resolveFilter(locations, "locations");
+        List<String> selectedCompanies    = resolveFilter(companies, "companies");
+        List<String> selectedTitleFilters = resolveFilter(titles,    "titles");
+        List<String> selectedSkills       = resolveFilter(skills,    "skills");
+        List<String> selectedSources      = resolveFilter(sources,   "sources");
+
+        List<String> effectiveActions = actions != null ? actions :
+            filterStateManager.findById("actions")
+                .map(FilterState::getValue)
+                .filter(v -> !v.isBlank())
+                .<List<String>>map(v -> Arrays.asList(v.split(",")))
+                .orElse(null);
+        List<String> selectedActions  = VacancySpecService.resolveActions(effectiveActions);
+        List<String> actionsUrlParam  = effectiveActions != null ? effectiveActions : List.of();
+
+        ResolvedSpec rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
+                selectedTitleFilters, selectedSkills, selectedSources, selectedActions);
+
+        Pageable pageable = PageRequest.of(page, 20, rs.sort());
+        var jobPage = jobPostingManager.findAll(rs.spec(), pageable);
+
+        var baseSpec    = specService.build(keyword);
         List<JobPosting> baseMatches = jobPostingManager.findAll(baseSpec);
 
         log.debug("[vacancies] repo: page={}/{} base={}", jobPage.getNumberOfElements(), jobPage.getTotalElements(), baseMatches.size());
-        log.debug("[vacancies] отобрано {}/{} (стр.{}, keyword='{}')",
-                jobPage.getTotalElements(), baseMatches.size(), page, keyword);
 
         List<String> allLocations = baseMatches.stream()
-                .map(JobPosting::getLocation)
-                .filter(s -> s != null && !s.isBlank())
-                .distinct()
-                .sorted(String.CASE_INSENSITIVE_ORDER)
-                .toList();
-
+                .map(JobPosting::getLocation).filter(s -> s != null && !s.isBlank())
+                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
         List<String> allCompanies = baseMatches.stream()
-                .map(JobPosting::getCompany)
-                .filter(s -> s != null && !s.isBlank())
-                .distinct()
-                .sorted(String.CASE_INSENSITIVE_ORDER)
-                .toList();
-
+                .map(JobPosting::getCompany).filter(s -> s != null && !s.isBlank())
+                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
         List<String> allSources = baseMatches.stream()
-                .map(JobPosting::getSource)
-                .filter(s -> s != null && !s.isBlank())
-                .distinct()
-                .sorted(String.CASE_INSENSITIVE_ORDER)
-                .toList();
+                .map(JobPosting::getSource).filter(s -> s != null && !s.isBlank())
+                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
 
         Set<String> skillSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (JobPosting j : baseMatches) {
             String s = j.getSkills();
             if (s == null || s.isBlank()) continue;
-            Arrays.stream(s.split(","))
-                    .map(String::trim)
-                    .filter(t -> !t.isBlank())
-                    .forEach(skillSet::add);
+            Arrays.stream(s.split(",")).map(String::trim).filter(t -> !t.isBlank()).forEach(skillSet::add);
         }
-        List<String> allSkills = new ArrayList<>(skillSet);
 
         model.addAttribute("jobs", jobPage);
         model.addAttribute("keyword", keyword);
@@ -201,7 +205,7 @@ public class VacanciesController {
         model.addAttribute("totalPages", jobPage.getTotalPages());
         model.addAttribute("allLocations", allLocations);
         model.addAttribute("allCompanies", allCompanies);
-        model.addAttribute("allSkills", allSkills);
+        model.addAttribute("allSkills", new ArrayList<>(skillSet));
         model.addAttribute("allSources", allSources);
         model.addAttribute("selectedLocations", selectedLocations);
         model.addAttribute("selectedCompanies", selectedCompanies);
@@ -209,10 +213,10 @@ public class VacanciesController {
         model.addAttribute("selectedSkills", selectedSkills);
         model.addAttribute("selectedSources", selectedSources);
         model.addAttribute("selectedActions", selectedActions);
-        model.addAttribute("preferredSkillNames", preferredSkillNames);
-        model.addAttribute("preferredTitleNames", preferredTitleNames);
-        model.addAttribute("preferredCompanyNames", preferredCompanyNames);
-        model.addAttribute("preferredLocationNames", preferredLocationNames);
+        model.addAttribute("preferredSkillNames",    rs.preferredSkillNames());
+        model.addAttribute("preferredTitleNames",    rs.preferredTitleNames());
+        model.addAttribute("preferredCompanyNames",  rs.preferredCompanyNames());
+        model.addAttribute("preferredLocationNames", rs.preferredLocationNames());
         model.addAttribute("actionsUrlParam", actionsUrlParam);
 
         return "vacancies";
@@ -244,63 +248,52 @@ public class VacanciesController {
             keyword = jsPropertyManager.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
         }
 
-        Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
-        var spec = noFilters
-                ? specService.build(keyword)
-                : specService.build(keyword,
-                        resolveFilter(locations, "locations"),
-                        resolveFilter(companies, "companies"),
-                        resolveFilter(titles,    "titles"),
-                        resolveFilter(skills,    "skills"),
-                        resolveFilter(sources,   "sources"),
-                        VacancySpecService.resolveActions(
-                                actions != null ? actions :
-                                filterStateManager.findById("actions")
-                                        .map(FilterState::getValue)
-                                        .filter(v -> !v.isBlank())
-                                        .<List<String>>map(v -> Arrays.asList(v.split(",")))
-                                        .orElse(null)));
-        var jobPage = jobPostingManager.findAll(spec, pageable);
+        Page<JobPosting> jobPage;
+        if (noFilters) {
+            Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
+            jobPage = jobPostingManager.findAll(specService.build(keyword), pageable);
+        } else {
+            List<String> selectedLocations    = resolveFilter(locations, "locations");
+            List<String> selectedCompanies    = resolveFilter(companies, "companies");
+            List<String> selectedTitleFilters = resolveFilter(titles,    "titles");
+            List<String> selectedSkills       = resolveFilter(skills,    "skills");
+            List<String> selectedSources      = resolveFilter(sources,   "sources");
+            List<String> effectiveActions = actions != null ? actions :
+                filterStateManager.findById("actions")
+                    .map(FilterState::getValue).filter(v -> !v.isBlank())
+                    .<List<String>>map(v -> Arrays.asList(v.split(","))).orElse(null);
+            List<String> selectedActions = VacancySpecService.resolveActions(effectiveActions);
+
+            ResolvedSpec rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
+                    selectedTitleFilters, selectedSkills, selectedSources, selectedActions);
+            Pageable pageable = PageRequest.of(page, 20, rs.sort());
+            jobPage = jobPostingManager.findAll(rs.spec(), pageable);
+        }
 
         List<JobPosting> baseMatches = noFilters
                 ? jobPage.getContent()
                 : jobPostingManager.findAll(specService.build(keyword));
 
         List<String> allLocations = baseMatches.stream()
-                .map(JobPosting::getLocation)
-                .filter(s -> s != null && !s.isBlank())
-                .distinct()
-                .sorted(String.CASE_INSENSITIVE_ORDER)
-                .toList();
-
+                .map(JobPosting::getLocation).filter(s -> s != null && !s.isBlank())
+                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
         List<String> allCompanies = baseMatches.stream()
-                .map(JobPosting::getCompany)
-                .filter(s -> s != null && !s.isBlank())
-                .distinct()
-                .sorted(String.CASE_INSENSITIVE_ORDER)
-                .toList();
-
+                .map(JobPosting::getCompany).filter(s -> s != null && !s.isBlank())
+                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
         List<String> allSources = baseMatches.stream()
-                .map(JobPosting::getSource)
-                .filter(s -> s != null && !s.isBlank())
-                .distinct()
-                .sorted(String.CASE_INSENSITIVE_ORDER)
-                .toList();
+                .map(JobPosting::getSource).filter(s -> s != null && !s.isBlank())
+                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
 
         Set<String> skillSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (JobPosting j : baseMatches) {
             String s = j.getSkills();
             if (s == null || s.isBlank()) continue;
-            Arrays.stream(s.split(","))
-                    .map(String::trim)
-                    .filter(t -> !t.isBlank())
-                    .forEach(skillSet::add);
+            Arrays.stream(s.split(",")).map(String::trim).filter(t -> !t.isBlank()).forEach(skillSet::add);
         }
-        List<String> allSkills = new ArrayList<>(skillSet);
 
         return ResponseEntity.ok(new VacanciesPageResponse(
             PageData.of(jobPage),
-            new FacetOptions(allLocations, allCompanies, allSkills, allSources)
+            new FacetOptions(allLocations, allCompanies, new ArrayList<>(skillSet), allSources)
         ));
     }
 

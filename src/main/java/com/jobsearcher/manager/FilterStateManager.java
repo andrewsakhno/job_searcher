@@ -105,10 +105,21 @@ public class FilterStateManager {
         actionsRepo.deleteAll();
     }
 
+    public void deleteByNameAndValue(String filterName, String value) {
+        switch (filterName) {
+            case "titles"    -> titlesRepo.findById(value).ifPresent(titlesRepo::delete);
+            case "skills"    -> skillsRepo.findById(value).ifPresent(skillsRepo::delete);
+            case "locations" -> locationsRepo.findById(value).ifPresent(locationsRepo::delete);
+            case "companies" -> companiesRepo.findById(value).ifPresent(companiesRepo::delete);
+            case "sources"   -> sourcesRepo.findById(value).ifPresent(sourcesRepo::delete);
+            case "actions"   -> actionsRepo.findById(value).ifPresent(actionsRepo::delete);
+        }
+    }
+
     // Syncs the stored rows with the new set of values:
     // - rows whose value is no longer in the new set are deleted
     // - values not yet stored are inserted with the given preferred flag
-    // - existing rows are left untouched (preserving their own preferred flag)
+    // - when no values were added or removed (set unchanged), updates preferred on rows that differ
     private <T extends AbstractFilterState> void merge(
             JpaRepository<T, String> repo,
             String csv,
@@ -116,7 +127,8 @@ public class FilterStateManager {
             boolean preferred,
             BiFunction<String, LocalDateTime, T> factory) {
         Set<String> newValues = parseValues(csv);
-        Set<String> existingValues = repo.findAll().stream()
+        List<T> existingRows = repo.findAll();
+        Set<String> existingValues = existingRows.stream()
                 .map(AbstractFilterState::getValue)
                 .collect(Collectors.toSet());
         existingValues.stream()
@@ -129,6 +141,14 @@ public class FilterStateManager {
                     entity.setPreferred(preferred);
                     repo.save(entity);
                 });
+        if (newValues.equals(existingValues)) {
+            existingRows.stream()
+                    .filter(row -> row.isPreferred() != preferred)
+                    .forEach(row -> {
+                        row.setPreferred(preferred);
+                        repo.save(row);
+                    });
+        }
     }
 
     private static Set<String> parseValues(String csv) {

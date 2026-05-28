@@ -32,3 +32,84 @@ export function getAgeDaysClass(discoveredAt) {
     const ageDays = Math.floor((Date.now() - new Date(discoveredAt).getTime()) / (1000 * 60 * 60 * 24));
     return ageDays <= 0 ? 'age-today' : (ageDays === 1 ? 'age-1' : (ageDays === 2 ? 'age-2' : (ageDays === 3 ? 'age-3' : 'age-4plus')));
 }
+
+export function renderJobRow(job) {
+    const tr = document.createElement('tr');
+    tr.id = 'row-' + job.jobId;
+    tr.dataset.url = job.url || '';
+    if (job.applied) tr.classList.add('row-applied');
+    else if (job.dismissed) tr.classList.add('row-dismissed');
+
+    const ageClass = getAgeDaysClass(job.discoveredAt);
+    const skillsHtml = job.skills
+        ? job.skills.split(',').map(s => s.trim()).filter(Boolean).map(s =>
+            `<span class="badge bg-light text-dark border skill-badge clickable-skill" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(s)}</span>`
+          ).join('')
+        : '<span class="text-muted small">—</span>';
+
+    tr.innerHTML = `
+        <td class="${ageClass}">
+            <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="fw-semibold text-decoration-none">${escapeHtml(job.title || '')}</a>
+            <div class="mt-1">
+                <button type="button" class="title-filter-btn title-include-btn" data-title="${escapeAttr(job.title || '')}" title="Include position">&#43;</button>
+                <button type="button" class="title-filter-btn title-exclude-btn" data-title="${escapeAttr(job.title || '')}" title="Exclude">&#10007;</button>
+            </div>
+        </td>
+        <td class="clickable-company" data-company="${escapeAttr(job.company || '')}">
+            <span class="company-badge">${escapeHtml(job.company || '')}</span>
+        </td>
+        <td class="clickable-location" data-location="${escapeAttr(job.location || '')}">
+            <span class="location-badge">${escapeHtml(job.location || '')}</span>
+        </td>
+        <td>
+            ${job.salary ? `<span class="badge bg-success salary-badge">${escapeHtml(job.salary)}</span>` : '<span class="text-muted small">—</span>'}
+        </td>
+        <td><span class="badge bg-secondary">${escapeHtml(job.source || '')}</span></td>
+        <td class="skills-cell">${skillsHtml}</td>
+        <td>${job.duplicateOf ? `<a href="/vacancy?id=${escapeAttr(job.duplicateOf)}" class="badge bg-warning text-dark text-decoration-none">дубликат</a>` : ''}</td>
+        <td>
+            <input type="text" class="form-control form-control-sm recruiter-input"
+                value="${escapeAttr(job.recruiter || '')}"
+                data-id="${escapeAttr(job.jobId)}"
+                placeholder="Agency / recruiter..."
+                style="min-width:130px">
+        </td>
+        <td class="text-muted small sticky-r sticky-r-discovered">
+            <strong>${formatDiscoveredTime(job.discoveredAt)}</strong>
+        </td>
+        <td class="text-nowrap text-center sticky-r sticky-r-actions">
+            <button class="btn btn-sm btn-outline-success me-1 apply-btn" data-id="${escapeAttr(job.jobId)}" ${job.applied || job.dismissed ? 'disabled' : ''}>Apply</button>
+            <button class="btn btn-sm btn-outline-danger delete-btn" data-id="${escapeAttr(job.jobId)}" ${job.applied || job.dismissed ? 'disabled' : ''}>Delete</button>
+        </td>
+    `;
+    return tr;
+}
+
+export function adaptPagination() {
+    const nav = document.getElementById('paginationNav');
+    if (!nav) return;
+    const ul = nav.querySelector('ul');
+    if (!ul) return;
+    ul.querySelectorAll('.page-ellipsis').forEach(e => e.remove());
+
+    const current = parseInt(nav.dataset.current);
+    const total   = parseInt(nav.dataset.total);
+    const w = window.innerWidth;
+    const delta = w < 480 ? 1 : w < 768 ? 2 : w < 1200 ? 3 : 5;
+
+    let lastShown = null;
+    ul.querySelectorAll('.page-num-item').forEach(item => {
+        const p = parseInt(item.dataset.page);
+        const show = p === 0 || p === total - 1 || Math.abs(p - current) <= delta;
+        item.hidden = !show;
+        if (show) {
+            if (lastShown !== null && p - lastShown > 1) {
+                const el = document.createElement('li');
+                el.className = 'page-item disabled page-ellipsis';
+                el.innerHTML = '<span class="page-link px-2">…</span>';
+                ul.insertBefore(el, item);
+            }
+            lastShown = p;
+        }
+    });
+}

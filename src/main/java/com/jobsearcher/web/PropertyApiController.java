@@ -1,15 +1,15 @@
 package com.jobsearcher.web;
 
 import com.jobsearcher.manager.FilterStateManager;
-import com.jobsearcher.model.FilterState;
+import com.jobsearcher.model.*;
+import com.jobsearcher.repository.*;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
+import java.util.*;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/properties")
@@ -18,16 +18,61 @@ public class PropertyApiController {
     private static final Set<String> ALLOWED_FILTER_NAMES =
             Set.of("companies", "locations", "sources", "skills", "actions", "titles");
 
+    private final FilterTitlesRepository titlesRepo;
+    private final FilterSkillsRepository skillsRepo;
+    private final FilterLocationsRepository locationsRepo;
+    private final FilterCompaniesRepository companiesRepo;
+    private final FilterSourcesRepository sourcesRepo;
+    private final FilterActionsRepository actionsRepo;
     private final FilterStateManager filterStateManager;
 
-    public PropertyApiController(FilterStateManager filterStateManager) {
+    public PropertyApiController(FilterTitlesRepository titlesRepo,
+                                 FilterSkillsRepository skillsRepo,
+                                 FilterLocationsRepository locationsRepo,
+                                 FilterCompaniesRepository companiesRepo,
+                                 FilterSourcesRepository sourcesRepo,
+                                 FilterActionsRepository actionsRepo,
+                                 FilterStateManager filterStateManager) {
+        this.titlesRepo = titlesRepo;
+        this.skillsRepo = skillsRepo;
+        this.locationsRepo = locationsRepo;
+        this.companiesRepo = companiesRepo;
+        this.sourcesRepo = sourcesRepo;
+        this.actionsRepo = actionsRepo;
         this.filterStateManager = filterStateManager;
+    }
+
+    public record FilterStateDto(String value, boolean preferred) {}
+
+    @GetMapping("/filter-state/{name}")
+    public List<FilterStateDto> getFilterState(@PathVariable String name) {
+        if (!ALLOWED_FILTER_NAMES.contains(name)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown filter name: " + name);
+        }
+        return filterStateManager.findPreferredMap(name).entrySet().stream()
+                .map(e -> new FilterStateDto(e.getKey(), e.getValue()))
+                .sorted(Comparator.comparing(FilterStateDto::value))
+                .collect(Collectors.toList());
     }
 
     @DeleteMapping("/filter-states")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void resetAllFilterStates() {
-        filterStateManager.deleteAll();
+        titlesRepo.deleteAll();
+        skillsRepo.deleteAll();
+        locationsRepo.deleteAll();
+        companiesRepo.deleteAll();
+        sourcesRepo.deleteAll();
+        actionsRepo.deleteAll();
+    }
+
+    @DeleteMapping("/filter-state/{name}/{value}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteFilterValue(@PathVariable String name, @PathVariable String value) {
+        if (!ALLOWED_FILTER_NAMES.contains(name)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown filter name: " + name);
+        }
+        filterStateManager.deleteByNameAndValue(name, value);
     }
 
     @PostMapping("/filter-state/{name}")
@@ -38,10 +83,56 @@ public class PropertyApiController {
         }
         String value = body.getOrDefault("value", "");
         boolean preferred = "true".equals(body.get("preferred"));
-        String existing = filterStateManager.findById(name).map(FilterState::getValue).orElse(null);
-        if (Objects.equals(existing, value)) return;
-        FilterState fs = new FilterState(name, value, LocalDateTime.now());
-        fs.setPreferred(preferred);
-        filterStateManager.save(fs);
+
+        switch (name) {
+            case "titles" -> {
+                if (value.isEmpty()) { titlesRepo.deleteAll(); return; }
+                Optional<FilterTitles> ex = titlesRepo.findById(value);
+                if (ex.isPresent() && ex.get().isPreferred() == preferred) return;
+                FilterTitles fs = new FilterTitles(value, LocalDateTime.now());
+                fs.setPreferred(preferred);
+                titlesRepo.save(fs);
+            }
+            case "skills" -> {
+                if (value.isEmpty()) { skillsRepo.deleteAll(); return; }
+                Optional<FilterSkills> ex = skillsRepo.findById(value);
+                if (ex.isPresent() && ex.get().isPreferred() == preferred) return;
+                FilterSkills fs = new FilterSkills(value, LocalDateTime.now());
+                fs.setPreferred(preferred);
+                skillsRepo.save(fs);
+            }
+            case "locations" -> {
+                if (value.isEmpty()) { locationsRepo.deleteAll(); return; }
+                Optional<FilterLocations> ex = locationsRepo.findById(value);
+                if (ex.isPresent() && ex.get().isPreferred() == preferred) return;
+                FilterLocations fs = new FilterLocations(value, LocalDateTime.now());
+                fs.setPreferred(preferred);
+                locationsRepo.save(fs);
+            }
+            case "companies" -> {
+                if (value.isEmpty()) { companiesRepo.deleteAll(); return; }
+                Optional<FilterCompanies> ex = companiesRepo.findById(value);
+                if (ex.isPresent() && ex.get().isPreferred() == preferred) return;
+                FilterCompanies fs = new FilterCompanies(value, LocalDateTime.now());
+                fs.setPreferred(preferred);
+                companiesRepo.save(fs);
+            }
+            case "sources" -> {
+                if (value.isEmpty()) { sourcesRepo.deleteAll(); return; }
+                Optional<FilterSources> ex = sourcesRepo.findById(value);
+                if (ex.isPresent() && ex.get().isPreferred() == preferred) return;
+                FilterSources fs = new FilterSources(value, LocalDateTime.now());
+                fs.setPreferred(preferred);
+                sourcesRepo.save(fs);
+            }
+            case "actions" -> {
+                if (value.isEmpty()) { actionsRepo.deleteAll(); return; }
+                Optional<FilterActions> ex = actionsRepo.findById(value);
+                if (ex.isPresent() && ex.get().isPreferred() == preferred) return;
+                FilterActions fs = new FilterActions(value, LocalDateTime.now());
+                fs.setPreferred(preferred);
+                actionsRepo.save(fs);
+            }
+        }
     }
 }

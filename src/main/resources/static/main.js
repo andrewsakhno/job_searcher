@@ -1,6 +1,7 @@
 // Main initialization and event handlers
 
-import { triggerSearch, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, updateRecruiterName } from './api.js';
+import { triggerSearch, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, updateRecruiterName, refreshVacanciesTable } from './api.js';
+import { adaptPagination } from './utils.js';
 import { initNotes } from './notes.js';
 import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initColumnFilters } from './filters.js';
 
@@ -84,34 +85,6 @@ function initDeleteButtons() {
     });
 }
 
-function adaptPagination() {
-    const nav = document.getElementById('paginationNav');
-    if (!nav) return;
-    const ul = nav.querySelector('ul');
-    ul.querySelectorAll('.page-ellipsis').forEach(e => e.remove());
-
-    const current = parseInt(nav.dataset.current);
-    const total   = parseInt(nav.dataset.total);
-    const w = window.innerWidth;
-    const delta = w < 480 ? 1 : w < 768 ? 2 : w < 1200 ? 3 : 5;
-
-    let lastShown = null;
-    ul.querySelectorAll('.page-num-item').forEach(item => {
-        const p = parseInt(item.dataset.page);
-        const show = p === 0 || p === total - 1 || Math.abs(p - current) <= delta;
-        item.hidden = !show;
-        if (show) {
-            if (lastShown !== null && p - lastShown > 1) {
-                const el = document.createElement('li');
-                el.className = 'page-item disabled page-ellipsis';
-                el.innerHTML = '<span class="page-link px-2">…</span>';
-                ul.insertBefore(el, item);
-            }
-            lastShown = p;
-        }
-    });
-}
-
 document.addEventListener('DOMContentLoaded', function () {
     initSkillsFilter();
     initTitlesFilter();
@@ -128,6 +101,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
     adaptPagination();
     window.addEventListener('resize', adaptPagination);
+
+    document.addEventListener('filterChanged', () => refreshVacanciesTable(0));
 });
 
 // Make triggerSearch globally accessible for inline onclick handler

@@ -131,17 +131,6 @@ th .col-filter-btn.active { color: #ffc107; }
     font-size: 0.85rem;
     white-space: nowrap;
 }
-/* Temporary filters mode - unmatched rows */
-tr.unmatched-row {
-    opacity: 0.35;
-    background-color: #e9ecef !important;
-}
-tr.unmatched-row td {
-    color: #6c757d;
-}
-tr.unmatched-row a {
-    color: #6c757d;
-}
 #skillModalDialog {
     position: fixed;
     top: 50%;
