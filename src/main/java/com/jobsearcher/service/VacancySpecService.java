@@ -2,6 +2,8 @@ package com.jobsearcher.service;
 
 import com.jobsearcher.model.JobPosting;
 import jakarta.persistence.criteria.Predicate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 
@@ -14,6 +16,8 @@ import java.util.List;
 
 @Service
 public class VacancySpecService {
+
+    private static final Logger log = LoggerFactory.getLogger(VacancySpecService.class);
 
     public Specification<JobPosting> build(String keyword) {
         return build(keyword, null, null, null, null, null, null);
@@ -129,7 +133,17 @@ public class VacancySpecService {
             }
         }
 
+        log.debug("Built spec: keyword={}, locations={}, companies={}, titles={}, skills={}, sources={}, actions={}",
+                keyword,
+                size(selectedLocations), size(selectedCompanies),
+                size(selectedTitleFilters), size(selectedSkills),
+                size(selectedSources), size(selectedActions));
+
         return specs.stream().reduce(Specification.where(null), Specification::and);
+    }
+
+    private static int size(Collection<?> c) {
+        return c == null ? 0 : c.size();
     }
 
     public Specification<JobPosting> buildWithSince(String keyword, long sinceEpochMs) {

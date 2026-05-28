@@ -180,9 +180,9 @@ public class JobSearchAgentService {
             if (jobs.isEmpty()) continue;
             candidatesTotal += jobs.size();
 
+            List<JobPosting> filtered = jobFilterService.filterAll(jobs, name);
             int savedFromThis = 0;
-            for (JobPosting job : jobs) {
-                if (!jobFilterService.shouldInclude(job)) continue;
+            for (JobPosting job : filtered) {
                 if (repository.existsById(job.getJobId())) {
                     if (job.getSkills() != null && !job.getSkills().isBlank()) {
                         repository.updateSkillsIfMissing(job.getJobId(), job.getSkills());

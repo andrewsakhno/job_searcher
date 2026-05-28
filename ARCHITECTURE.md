@@ -4,6 +4,24 @@
 
 Spring Boot 3.3.5 / Java 21 application that scrapes multiple job boards, stores postings in PostgreSQL, and displays them via a Thymeleaf web UI with server-side filtering and Telegram notifications.
 
+## Static Resources
+
+JavaScript and CSS files are served from `src/main/resources/static/` by Spring Boot's static resource handler:
+
+| File | Description |
+|---|---|
+| `api.js` | Fetch wrappers for all REST endpoints |
+| `utils.js` | Shared helpers: `escapeHtml`, `escapeAttr`, `formatDiscoveredTime`, `getAgeDaysClass` |
+| `filters.js` | Per-column filter UI: skills modal, company/location/title/column-filter init |
+| `main.js` | Page init: recruiter inputs, apply/delete buttons, pagination adapt, `window.triggerSearch` |
+| `notes.js` | Notes panel: CRUD, pagination, translate prompt buttons |
+| `temp-filters.js` | Temporary filters toggle (Vue.js): fetches all pages from `/api/vacancies/page`, highlights unmatched rows |
+| `vacancies.css` | Styles for `/vacancies` page |
+| `vacancy.css` | Styles for `/vacancy` page |
+| `vacancy.js` | Scripts for `/vacancy` page |
+
+Thymeleaf templates (HTML) remain in `src/main/resources/templates/`.
+
 ## Tech Stack
 
 | Layer | Technology |
@@ -25,7 +43,8 @@ Spring Boot 3.3.5 / Java 21 application that scrapes multiple job boards, stores
 com.jobsearcher
 ├── config/
 │   ├── JobSearcherProperties   — @ConfigurationProperties(prefix="job-searcher")
-│   └── RestTemplateConfig      — RestTemplate bean
+│   ├── RestTemplateConfig      — RestTemplate bean
+│   └── LoggingAspect           — AOP: logs HTTP method+URI for controller handlers (INFO); logs repo operation name+result+timing (DEBUG, enable via logging.level.com.jobsearcher.config.LoggingAspect=DEBUG)
 ├── model/
 │   ├── JobPosting              — entity → job_postings table
 │   ├── JsProperty              — entity → js_properties table (key-value store)
@@ -216,12 +235,13 @@ GET /vacancies?keyword=java&page=0
 | `POST` | `/api/jobs/search` | Trigger search cycle manually |
 | `GET` | `/api/jobs/unprocessed` | Per-scraper count of rows currently sitting in `staging_jobs_<key>` (non-empty entries only) — used by the UI indicator |
 | `GET` | `/api/jobs/last-run` | Timestamp of the most recent `search_runs` entry formatted as `DD/MM-HH:MM`; returns `{}` if no runs recorded yet — used by the UI indicator |
-| `GET` | `/api/vacancies/page?page=<int>&keyword=&locations=&companies=&titles=&skills=&sources=&actions=` | Get paginated vacancies as JSON with facets; accepts same filter params as GET /vacancies. Returns `{jobs: Page<JobPosting>, facets: {locations, companies, skills, sources}}` |
+| `GET` | `/api/vacancies/page?page=<int>&keyword=&locations=&companies=&titles=&skills=&sources=&actions=&noFilters=` | Get paginated vacancies as JSON with facets; accepts same filter params as GET /vacancies. `noFilters=true` bypasses all column filters and filter_states DB reads (only keyword applied) — used by `temp-filters.js` to fetch all vacancies for the temporary-filters overlay. Returns `{jobs: {content, number, size, totalElements, totalPages}, facets: {locations, companies, skills, sources}}`. |
 | `GET` | `/api/jobs/new-count?since=<ms>&keyword=&locations=&companies=&skills=&sources=&actions=` | Count new jobs (discoveredAt ≥ since) matching current filter (`actions` follows the same parsing rules as the /vacancies page) |
 | `PATCH` | `/api/jobs/recruiter?jobId=` | Update recruiter field |
 | `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied |
 | `POST` | `/api/jobs/dismiss?jobId=` | Mark job as dismissed |
 | `POST` | `/api/properties/filter-state/{name}` | Upsert dropdown filter state into `filter_states` (name ∈ `companies`/`locations`/`sources`/`titles`/`skills`/`actions`, body `{value}`); no-op if value unchanged |
+| `DELETE` | `/api/properties/filter-states` | Delete all filter_states rows (clear all saved column filters). Called by the "Сбросить фильтры" banner button when saved filters hide all vacancies. |
 | `GET` | `/api/notes` | Get all notes (newest first) |
 | `POST` | `/api/notes` | Create note (body: `{text, width, height}`) |
 | `PUT` | `/api/notes/{id}` | Update note text and dimensions |

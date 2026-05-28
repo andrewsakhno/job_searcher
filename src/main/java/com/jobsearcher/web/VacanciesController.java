@@ -11,6 +11,8 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
@@ -28,6 +30,8 @@ import java.util.TreeSet;
 
 @Controller
 public class VacanciesController {
+
+    private static final Logger log = LoggerFactory.getLogger(VacanciesController.class);
 
     private static final String PROP_ACTIVE_FILTER = "active_vacancies_filter";
 
@@ -105,6 +109,10 @@ public class VacanciesController {
         var baseSpec = specService.build(keyword);
         List<JobPosting> baseMatches = repository.findAll(baseSpec);
 
+        log.debug("[vacancies] repo: page={}/{} base={}", jobPage.getNumberOfElements(), jobPage.getTotalElements(), baseMatches.size());
+        log.debug("[vacancies] отобрано {}/{} (стр.{}, keyword='{}')",
+                jobPage.getTotalElements(), baseMatches.size(), page, keyword);
+
         List<String> allLocations = baseMatches.stream()
                 .map(JobPosting::getLocation)
                 .filter(s -> s != null && !s.isBlank())
@@ -173,7 +181,8 @@ public class VacanciesController {
             @RequestParam(name = "titles",    required = false) List<String> titles,
             @RequestParam(name = "skills",    required = false) List<String> skills,
             @RequestParam(name = "sources",   required = false) List<String> sources,
-            @RequestParam(name = "actions",   required = false) List<String> actions
+            @RequestParam(name = "actions",   required = false) List<String> actions,
+            @RequestParam(defaultValue = "false") boolean noFilters
     ) {
         if (keyword != null) {
             propertiesRepository.save(new JsProperty(PROP_ACTIVE_FILTER, keyword));
@@ -181,25 +190,27 @@ public class VacanciesController {
             keyword = propertiesRepository.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
         }
 
-        List<String> selectedLocations     = resolveFilter(locations, "locations");
-        List<String> selectedCompanies     = resolveFilter(companies, "companies");
-        List<String> selectedTitleFilters  = resolveFilter(titles,    "titles");
-        List<String> selectedSkills        = resolveFilter(skills,    "skills");
-        List<String> selectedSources       = resolveFilter(sources,   "sources");
-        List<String> effectiveActions = actions != null ? actions :
-            filterStateRepository.findById("actions")
-                .map(FilterState::getValue)
-                .filter(v -> !v.isBlank())
-                .<List<String>>map(v -> Arrays.asList(v.split(",")))
-                .orElse(null);
-        List<String> selectedActions   = VacancySpecService.resolveActions(effectiveActions);
-
         Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
-        var spec = specService.build(keyword, selectedLocations, selectedCompanies, selectedTitleFilters, selectedSkills, selectedSources, selectedActions);
+        var spec = noFilters
+                ? specService.build(keyword)
+                : specService.build(keyword,
+                        resolveFilter(locations, "locations"),
+                        resolveFilter(companies, "companies"),
+                        resolveFilter(titles,    "titles"),
+                        resolveFilter(skills,    "skills"),
+                        resolveFilter(sources,   "sources"),
+                        VacancySpecService.resolveActions(
+                                actions != null ? actions :
+                                filterStateRepository.findById("actions")
+                                        .map(FilterState::getValue)
+                                        .filter(v -> !v.isBlank())
+                                        .<List<String>>map(v -> Arrays.asList(v.split(",")))
+                                        .orElse(null)));
         var jobPage = repository.findAll(spec, pageable);
 
-        var baseSpec = specService.build(keyword);
-        List<JobPosting> baseMatches = repository.findAll(baseSpec);
+        List<JobPosting> baseMatches = noFilters
+                ? jobPage.getContent()
+                : repository.findAll(specService.build(keyword));
 
         List<String> allLocations = baseMatches.stream()
                 .map(JobPosting::getLocation)
@@ -234,11 +245,17 @@ public class VacanciesController {
         List<String> allSkills = new ArrayList<>(skillSet);
 
         return ResponseEntity.ok(new VacanciesPageResponse(
-            jobPage,
+            PageData.of(jobPage),
             new FacetOptions(allLocations, allCompanies, allSkills, allSources)
         ));
     }
 
+    public record PageData<T>(List<T> content, int number, int size, long totalElements, int totalPages) {
+        public static <T> PageData<T> of(Page<T> page) {
+            return new PageData<>(page.getContent(), page.getNumber(), page.getSize(),
+                    page.getTotalElements(), page.getTotalPages());
+        }
+    }
     public record FacetOptions(List<String> locations, List<String> companies, List<String> skills, List<String> sources) {}
-    public record VacanciesPageResponse(Page<JobPosting> jobs, FacetOptions facets) {}
+    public record VacanciesPageResponse(PageData<JobPosting> jobs, FacetOptions facets) {}
 }

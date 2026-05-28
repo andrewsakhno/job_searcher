@@ -24,11 +24,29 @@ public class JobFilterService {
         this.properties = properties;
     }
 
+    public List<JobPosting> filterAll(List<JobPosting> jobs, String scraperName) {
+        var search = properties.getSearch();
+        log.debug("[{}] filter params: grabAll={}, filter='{}', locations={}, skills={}",
+                scraperName, search.isGrabAll(), search.getFilter(),
+                search.getLocations(), search.getSkills());
+        List<JobPosting> result = jobs.stream().filter(this::shouldInclude).toList();
+        log.debug("[{}] filter: {}/{} passed", scraperName, result.size(), jobs.size());
+        return result;
+    }
+
     public boolean shouldInclude(JobPosting job) {
         if (properties.getSearch().isGrabAll()) {
             return true;
         }
-        return matchesFilter(job) && matchesLocation(job.getLocation()) && matchesSkills(job.getSkills());
+        boolean filterOk   = matchesFilter(job);
+        boolean locationOk = matchesLocation(job.getLocation());
+        boolean skillsOk   = matchesSkills(job.getSkills());
+        boolean include = filterOk && locationOk && skillsOk;
+        if (!include) {
+            String reason = !filterOk ? "title/company/skills filter" : !locationOk ? "location" : "skills";
+            log.debug("Excluded '{}' @ {} — {}", job.getTitle(), job.getCompany(), reason);
+        }
+        return include;
     }
 
     private boolean matchesFilter(JobPosting job) {

@@ -5,6 +5,8 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestTemplate;
 
@@ -14,6 +16,8 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/translate")
 public class TranslateController {
+
+    private static final Logger log = LoggerFactory.getLogger(TranslateController.class);
 
     private final JobSearcherProperties props;
     private final RestTemplate restTemplate;
@@ -61,12 +65,16 @@ public class TranslateController {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
 
+        log.info("Translate: promptKey={}, textLength={}", promptKey, text.length());
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> response = restTemplate.postForObject(
                     url, new HttpEntity<>(requestBody, headers), Map.class);
-            return ResponseEntity.ok(Map.of("result", extractText(response)));
+            String result = extractText(response);
+            log.debug("Translate OK: {} chars → {} chars", text.length(), result.length());
+            return ResponseEntity.ok(Map.of("result", result));
         } catch (Exception e) {
+            log.warn("Translate FAILED (promptKey={}): {}", promptKey, e.getMessage());
             return ResponseEntity.internalServerError().body(Map.of("error", "Gemini API error: " + e.getMessage()));
         }
     }

@@ -24,6 +24,12 @@ public class PropertyApiController {
         this.filterStateRepository = filterStateRepository;
     }
 
+    @DeleteMapping("/filter-states")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void resetAllFilterStates() {
+        filterStateRepository.deleteAll();
+    }
+
     @PostMapping("/filter-state/{name}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void saveFilterState(@PathVariable String name, @RequestBody Map<String, String> body) {
