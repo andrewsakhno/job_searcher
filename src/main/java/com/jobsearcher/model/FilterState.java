@@ -1,25 +1,13 @@
 package com.jobsearcher.model;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
-
 import java.time.LocalDateTime;
 
-@Entity
-@Table(name = "filter_states")
 public class FilterState {
 
-    @Id
-    @Column(name = "filter_name")
     private String filterName;
-
-    @Column(columnDefinition = "TEXT")
     private String value;
-
-    @Column(name = "updated_at")
     private LocalDateTime updatedAt;
+    private boolean preferred;
 
     public FilterState() {}
 
@@ -37,4 +25,7 @@ public class FilterState {
 
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+
+    public boolean isPreferred() { return preferred; }
+    public void setPreferred(boolean preferred) { this.preferred = preferred; }
 }

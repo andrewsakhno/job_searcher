@@ -1,11 +1,11 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.manager.FilterStateManager;
+import com.jobsearcher.manager.JobPostingManager;
+import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.FilterState;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
-import com.jobsearcher.repository.FilterStateRepository;
-import com.jobsearcher.repository.JobPostingRepository;
-import com.jobsearcher.repository.JsPropertyRepository;
 import com.jobsearcher.service.VacancySpecService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -19,12 +19,12 @@ import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -35,24 +35,24 @@ public class VacanciesController {
 
     private static final String PROP_ACTIVE_FILTER = "active_vacancies_filter";
 
-    private final JobPostingRepository repository;
-    private final JsPropertyRepository propertiesRepository;
+    private final JobPostingManager jobPostingManager;
+    private final JsPropertyManager jsPropertyManager;
     private final VacancySpecService specService;
-    private final FilterStateRepository filterStateRepository;
+    private final FilterStateManager filterStateManager;
 
-    public VacanciesController(JobPostingRepository repository,
-                               JsPropertyRepository propertiesRepository,
+    public VacanciesController(JobPostingManager jobPostingManager,
+                               JsPropertyManager jsPropertyManager,
                                VacancySpecService specService,
-                               FilterStateRepository filterStateRepository) {
-        this.repository = repository;
-        this.propertiesRepository = propertiesRepository;
+                               FilterStateManager filterStateManager) {
+        this.jobPostingManager = jobPostingManager;
+        this.jsPropertyManager = jsPropertyManager;
         this.specService = specService;
-        this.filterStateRepository = filterStateRepository;
+        this.filterStateManager = filterStateManager;
     }
 
     private List<String> resolveFilter(List<String> urlParam, String dbKey) {
         if (urlParam != null) return urlParam;
-        return filterStateRepository.findById(dbKey)
+        return filterStateManager.findById(dbKey)
             .map(FilterState::getValue)
             .filter(v -> !v.isBlank())
             .<List<String>>map(v -> Arrays.asList(v.split(",")))
@@ -77,9 +77,9 @@ public class VacanciesController {
             Model model
     ) {
         if (keyword != null) {
-            propertiesRepository.save(new JsProperty(PROP_ACTIVE_FILTER, keyword));
+            jsPropertyManager.save(new JsProperty(PROP_ACTIVE_FILTER, keyword));
         } else {
-            keyword = propertiesRepository.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
+            keyword = jsPropertyManager.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
         }
 
         List<String> selectedLocations     = resolveFilter(locations, "locations");
@@ -89,7 +89,7 @@ public class VacanciesController {
         List<String> selectedSources       = resolveFilter(sources,   "sources");
         // actions: absent URL param → try DB; DB absent or empty → null (server default: both checked)
         List<String> effectiveActions = actions != null ? actions :
-            filterStateRepository.findById("actions")
+            filterStateManager.findById("actions")
                 .map(FilterState::getValue)
                 .filter(v -> !v.isBlank())
                 .<List<String>>map(v -> Arrays.asList(v.split(",")))
@@ -100,14 +100,64 @@ public class VacanciesController {
         // bookmarkable URLs short for the common case.
         List<String> actionsUrlParam = effectiveActions != null ? effectiveActions : List.of();
 
-        Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
-        var spec = specService.build(keyword, selectedLocations, selectedCompanies, selectedTitleFilters, selectedSkills, selectedSources, selectedActions);
-        var jobPage = repository.findAll(spec, pageable);
+        // For each filter: preferred items (added via Include in modal) are excluded from the
+        // WHERE clause and instead boost matching vacancies to the top of results via ORDER BY.
+        // DB keys store values as-is from URL params (e.g. "-Java" for excluded skills/titles).
+        Map<String, Boolean> skillsPreferredMap    = filterStateManager.findPreferredMap("skills");
+        Map<String, Boolean> titlesPreferredMap    = filterStateManager.findPreferredMap("titles");
+        Map<String, Boolean> companiesPreferredMap = filterStateManager.findPreferredMap("companies");
+        Map<String, Boolean> locationsPreferredMap = filterStateManager.findPreferredMap("locations");
+
+        List<String> preferredSkillNames    = new ArrayList<>();
+        List<String> preferredTitleNames    = new ArrayList<>();
+        List<String> preferredCompanyNames  = new ArrayList<>();
+        List<String> preferredLocationNames = new ArrayList<>();
+        List<String> regularSkills    = new ArrayList<>();
+        List<String> regularTitles    = new ArrayList<>();
+        List<String> regularCompanies = new ArrayList<>();
+        List<String> regularLocations = new ArrayList<>();
+
+        for (String skill : selectedSkills) {
+            if (skill.startsWith("-") && skillsPreferredMap.getOrDefault(skill, false)) {
+                preferredSkillNames.add(skill.substring(1).trim());
+            } else {
+                regularSkills.add(skill);
+            }
+        }
+        for (String title : selectedTitleFilters) {
+            if (title.startsWith("-") && titlesPreferredMap.getOrDefault(title, false)) {
+                preferredTitleNames.add(title.substring(1).trim());
+            } else {
+                regularTitles.add(title);
+            }
+        }
+        for (String company : selectedCompanies) {
+            if (companiesPreferredMap.getOrDefault(company, false)) {
+                preferredCompanyNames.add(company);
+            } else {
+                regularCompanies.add(company);
+            }
+        }
+        for (String location : selectedLocations) {
+            if (locationsPreferredMap.getOrDefault(location, false)) {
+                preferredLocationNames.add(location);
+            } else {
+                regularLocations.add(location);
+            }
+        }
+
+        boolean hasBoost = !preferredSkillNames.isEmpty() || !preferredTitleNames.isEmpty()
+                || !preferredCompanyNames.isEmpty() || !preferredLocationNames.isEmpty();
+        Sort sort = hasBoost ? Sort.unsorted() : Sort.by("discoveredAt").descending();
+        Pageable pageable = PageRequest.of(page, 20, sort);
+        var spec = specService.build(keyword, regularLocations, regularCompanies, regularTitles, regularSkills, selectedSources, selectedActions)
+                              .and(specService.buildPreferredBoost(preferredSkillNames, preferredTitleNames, preferredCompanyNames, preferredLocationNames));
+        var jobPage = jobPostingManager.findAll(spec, pageable);
 
         // Facet options: derived from the base (keyword) filter only — so toggling a
         // location does not collapse the company/skills option lists, and vice versa.
         var baseSpec = specService.build(keyword);
-        List<JobPosting> baseMatches = repository.findAll(baseSpec);
+        List<JobPosting> baseMatches = jobPostingManager.findAll(baseSpec);
 
         log.debug("[vacancies] repo: page={}/{} base={}", jobPage.getNumberOfElements(), jobPage.getTotalElements(), baseMatches.size());
         log.debug("[vacancies] отобрано {}/{} (стр.{}, keyword='{}')",
@@ -159,6 +209,10 @@ public class VacanciesController {
         model.addAttribute("selectedSkills", selectedSkills);
         model.addAttribute("selectedSources", selectedSources);
         model.addAttribute("selectedActions", selectedActions);
+        model.addAttribute("preferredSkillNames", preferredSkillNames);
+        model.addAttribute("preferredTitleNames", preferredTitleNames);
+        model.addAttribute("preferredCompanyNames", preferredCompanyNames);
+        model.addAttribute("preferredLocationNames", preferredLocationNames);
         model.addAttribute("actionsUrlParam", actionsUrlParam);
 
         return "vacancies";
@@ -166,7 +220,7 @@ public class VacanciesController {
 
     @GetMapping("/vacancy")
     public String singleVacancy(@RequestParam String id, Model model) {
-        var job = repository.findById(id)
+        var job = jobPostingManager.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         model.addAttribute("job", job);
         return "vacancy";
@@ -185,9 +239,9 @@ public class VacanciesController {
             @RequestParam(defaultValue = "false") boolean noFilters
     ) {
         if (keyword != null) {
-            propertiesRepository.save(new JsProperty(PROP_ACTIVE_FILTER, keyword));
+            jsPropertyManager.save(new JsProperty(PROP_ACTIVE_FILTER, keyword));
         } else {
-            keyword = propertiesRepository.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
+            keyword = jsPropertyManager.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
         }
 
         Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
@@ -201,16 +255,16 @@ public class VacanciesController {
                         resolveFilter(sources,   "sources"),
                         VacancySpecService.resolveActions(
                                 actions != null ? actions :
-                                filterStateRepository.findById("actions")
+                                filterStateManager.findById("actions")
                                         .map(FilterState::getValue)
                                         .filter(v -> !v.isBlank())
                                         .<List<String>>map(v -> Arrays.asList(v.split(",")))
                                         .orElse(null)));
-        var jobPage = repository.findAll(spec, pageable);
+        var jobPage = jobPostingManager.findAll(spec, pageable);
 
         List<JobPosting> baseMatches = noFilters
                 ? jobPage.getContent()
-                : repository.findAll(specService.build(keyword));
+                : jobPostingManager.findAll(specService.build(keyword));
 
         List<String> allLocations = baseMatches.stream()
                 .map(JobPosting::getLocation)

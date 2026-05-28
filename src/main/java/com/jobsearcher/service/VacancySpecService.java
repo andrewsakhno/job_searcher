@@ -1,6 +1,7 @@
 package com.jobsearcher.service;
 
 import com.jobsearcher.model.JobPosting;
+import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -144,6 +145,59 @@ public class VacancySpecService {
 
     private static int size(Collection<?> c) {
         return c == null ? 0 : c.size();
+    }
+
+    // Returns a Specification that adds a single ORDER BY:
+    //   CASE WHEN <any preferred condition matches> THEN 0 ELSE 1 END ASC, discovered_at DESC
+    // All four filter types are folded into one CASE WHEN so only one orderBy() call is made.
+    // Skips the orderBy on count queries to avoid affecting pagination COUNT(*).
+    public Specification<JobPosting> buildPreferredBoost(
+            List<String> preferredSkills,
+            List<String> preferredTitles,
+            List<String> preferredCompanies,
+            List<String> preferredLocations) {
+
+        boolean hasAny = (preferredSkills != null && !preferredSkills.isEmpty())
+                || (preferredTitles != null && !preferredTitles.isEmpty())
+                || (preferredCompanies != null && !preferredCompanies.isEmpty())
+                || (preferredLocations != null && !preferredLocations.isEmpty());
+        if (!hasAny) return Specification.where(null);
+
+        return (root, query, cb) -> {
+            if (Long.class.equals(query.getResultType())) return null;
+
+            List<Predicate> boostPreds = new ArrayList<>();
+
+            if (preferredSkills != null) {
+                preferredSkills.forEach(s -> {
+                    var skillsLower = cb.lower(cb.coalesce(root.<String>get("skills"), ""));
+                    var wrapped = cb.concat(cb.literal(","), cb.concat(skillsLower, cb.literal(",")));
+                    var noSpaceAfter = cb.function("replace", String.class, wrapped, cb.literal(", "), cb.literal(","));
+                    var normalized = cb.function("replace", String.class, noSpaceAfter, cb.literal(" ,"), cb.literal(","));
+                    boostPreds.add(cb.like(normalized, "%," + s.toLowerCase() + ",%"));
+                });
+            }
+            if (preferredTitles != null) {
+                preferredTitles.forEach(t -> boostPreds.add(cb.like(
+                        cb.lower(cb.coalesce(root.<String>get("title"), "")),
+                        "%" + t.toLowerCase() + "%")));
+            }
+            if (preferredCompanies != null) {
+                preferredCompanies.forEach(c -> boostPreds.add(cb.equal(root.get("company"), c)));
+            }
+            if (preferredLocations != null) {
+                preferredLocations.forEach(l -> boostPreds.add(cb.equal(root.get("location"), l)));
+            }
+
+            Predicate notApplied   = cb.or(cb.isNull(root.get("applied")),   cb.isFalse(root.get("applied")));
+            Predicate notDismissed = cb.or(cb.isNull(root.get("dismissed")), cb.isFalse(root.get("dismissed")));
+            Predicate anyPreferred = cb.or(boostPreds.toArray(new Predicate[0]));
+            Expression<Integer> boost = cb.<Integer>selectCase()
+                    .when(cb.and(notApplied, notDismissed, anyPreferred), 0)
+                    .otherwise(1);
+            query.orderBy(cb.asc(boost), cb.desc(root.get("discoveredAt")));
+            return null;
+        };
     }
 
     public Specification<JobPosting> buildWithSince(String keyword, long sinceEpochMs) {

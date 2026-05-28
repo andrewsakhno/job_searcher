@@ -44,6 +44,10 @@
                 <input type="hidden" name="skills"    th:each="sk  : ${selectedSkills}"    th:value="${sk}">
                 <input type="hidden" name="sources"   th:each="src : ${selectedSources}"   th:value="${src}">
                 <input type="hidden" name="actions"   th:each="ac  : ${actionsUrlParam}"   th:value="${ac}">
+                <input type="hidden" class="pref-skill"    th:each="s : ${preferredSkillNames}"    th:value="${s}">
+                <input type="hidden" class="pref-title"    th:each="t : ${preferredTitleNames}"    th:value="${t}">
+                <input type="hidden" class="pref-company"  th:each="c : ${preferredCompanyNames}"  th:value="${c}">
+                <input type="hidden" class="pref-location" th:each="l : ${preferredLocationNames}" th:value="${l}">
                 <div class="input-group">
                     <input type="text" class="form-control" name="keyword"
                            th:value="${keyword}"
@@ -235,11 +239,23 @@
                             <a th:href="${job.url}" th:text="${job.title}"
                                target="_blank" rel="noopener noreferrer"
                                class="fw-semibold text-decoration-none"></a>
-                            <button type="button" class="title-filter-btn title-exclude-btn ms-1"
-                                    th:attr="data-title=${job.title}" title="Exclude">&#10007;</button>
+                            <div class="mt-1">
+                                <button type="button" class="title-filter-btn title-include-btn"
+                                        th:attr="data-title=${job.title}" title="Include position">&#43;</button>
+                                <button type="button" class="title-filter-btn title-exclude-btn"
+                                        th:attr="data-title=${job.title}" title="Exclude">&#10007;</button>
+                            </div>
                         </td>
-                        <td class="clickable-company" th:attr="data-company=${job.company}"><span class="company-badge" th:text="${job.company}"></span></td>
-                        <td class="clickable-location" th:attr="data-location=${job.location}"><span class="location-badge" th:text="${job.location}"></span></td>
+                        <td class="clickable-company" th:attr="data-company=${job.company}">
+                            <span class="company-badge"
+                                  th:classappend="${preferredCompanyNames.contains(job.company)} ? 'preferred-badge' : ''"
+                                  th:text="${job.company}"></span>
+                        </td>
+                        <td class="clickable-location" th:attr="data-location=${job.location}">
+                            <span class="location-badge"
+                                  th:classappend="${preferredLocationNames.contains(job.location)} ? 'preferred-badge' : ''"
+                                  th:text="${job.location}"></span>
+                        </td>
                         <td>
                             <span th:if="${job.salary != null and !#strings.isEmpty(job.salary)}"
                                   class="badge bg-success salary-badge" th:text="${job.salary}"></span>
@@ -251,6 +267,7 @@
                             <span th:if="${job.skills != null and !#strings.isEmpty(job.skills)}">
                                 <span th:each="skill : ${#strings.arraySplit(job.skills, ',')}"
                                       class="badge bg-light text-dark border skill-badge clickable-skill"
+                                      th:classappend="${preferredSkillNames.contains(#strings.trim(skill))} ? 'preferred-badge' : ''"
                                       style="cursor: pointer;"
                                       th:attr="data-skill=${#strings.trim(skill)}"
                                       th:text="${#strings.trim(skill)}"></span>
@@ -336,14 +353,19 @@
 
 </div>
 
-<!-- Skill filter modal -->
+<!-- Cell filter modal (skills / company / location / title) -->
 <div id="skillModalBackdrop" style="display: none;"></div>
 <div id="skillModalDialog" style="display: none;">
-    <div class="modal-header">exclude skill: <span id="skillModalTitle"></span></div>
-    <div class="modal-body">do you want to exclude <strong id="skillModalTitleBold"></strong>?</div>
-    <button type="button" id="skillModalExclude"
-            class="btn btn-danger w-100"
-            style="border-radius: 0;">&#10007; Exclude</button>
+    <div class="modal-header" id="skillModalHeader"></div>
+    <div class="modal-body">Add to filter: <strong id="skillModalTitleBold"></strong></div>
+    <div style="display:flex;">
+        <button type="button" id="skillModalInclude"
+                class="btn btn-success"
+                style="flex:1;border-radius:0;">&#10003; Include</button>
+        <button type="button" id="skillModalExclude"
+                class="btn btn-danger"
+                style="flex:1;border-radius:0;">&#10007; Exclude</button>
+    </div>
 </div>
 
 <script type="module">

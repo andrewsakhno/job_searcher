@@ -1,9 +1,9 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.manager.JobPostingManager;
+import com.jobsearcher.manager.SearchRunManager;
+import com.jobsearcher.manager.StagingJobManager;
 import com.jobsearcher.model.JobPosting;
-import com.jobsearcher.repository.JobPostingRepository;
-import com.jobsearcher.repository.SearchRunRepository;
-import com.jobsearcher.repository.StagingJobRepository;
 import com.jobsearcher.scraper.JobScraper;
 import com.jobsearcher.service.JobSearchAgentService;
 import com.jobsearcher.service.VacancySpecService;
@@ -23,23 +23,23 @@ public class JobApiController {
     private static final DateTimeFormatter LAST_RUN_FMT = DateTimeFormatter.ofPattern("dd/MM-HH:mm");
 
     private final JobSearchAgentService agentService;
-    private final JobPostingRepository repository;
+    private final JobPostingManager jobPostingManager;
     private final VacancySpecService specService;
-    private final StagingJobRepository stagingRepository;
-    private final SearchRunRepository searchRunRepository;
+    private final StagingJobManager stagingJobManager;
+    private final SearchRunManager searchRunManager;
     private final List<JobScraper> scrapers;
 
     public JobApiController(JobSearchAgentService agentService,
-                            JobPostingRepository repository,
+                            JobPostingManager jobPostingManager,
                             VacancySpecService specService,
-                            StagingJobRepository stagingRepository,
-                            SearchRunRepository searchRunRepository,
+                            StagingJobManager stagingJobManager,
+                            SearchRunManager searchRunManager,
                             List<JobScraper> scrapers) {
         this.agentService = agentService;
-        this.repository = repository;
+        this.jobPostingManager = jobPostingManager;
         this.specService = specService;
-        this.stagingRepository = stagingRepository;
-        this.searchRunRepository = searchRunRepository;
+        this.stagingJobManager = stagingJobManager;
+        this.searchRunManager = searchRunManager;
         this.scrapers = scrapers;
     }
 
@@ -53,7 +53,7 @@ public class JobApiController {
     public List<Map<String, Object>> unprocessed() {
         List<Map<String, Object>> out = new ArrayList<>();
         for (JobScraper s : scrapers) {
-            long c = stagingRepository.count(s.getKey());
+            long c = stagingJobManager.count(s.getKey());
             if (c > 0) out.add(Map.of("scraper", s.getName(), "count", c));
         }
         return out;
@@ -61,7 +61,7 @@ public class JobApiController {
 
     @GetMapping("/last-run")
     public Map<String, String> lastRun() {
-        return searchRunRepository.findTopByOrderByRunAtDesc()
+        return searchRunManager.findTopByOrderByRunAtDesc()
                 .map(r -> Map.of("lastRun", r.getRunAt().format(LAST_RUN_FMT)))
                 .orElse(Map.of());
     }
@@ -77,7 +77,7 @@ public class JobApiController {
             @RequestParam(name = "sources",   required = false) List<String> sources,
             @RequestParam(name = "actions",   required = false) List<String> actions
     ) {
-        long count = repository.count(specService.buildWithSince(
+        long count = jobPostingManager.count(specService.buildWithSince(
                 keyword, since, locations, companies, titles, skills, sources,
                 VacancySpecService.resolveActions(actions)));
         return Map.of("count", count);
@@ -86,27 +86,27 @@ public class JobApiController {
     @PatchMapping("/recruiter")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void updateRecruiter(@RequestParam String jobId, @RequestBody Map<String, String> body) {
-        JobPosting job = repository.findById(jobId)
+        JobPosting job = jobPostingManager.findById(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setRecruiter(body.get("recruiter"));
-        repository.save(job);
+        jobPostingManager.save(job);
     }
 
     @PatchMapping("/apply")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void applyJob(@RequestParam String jobId) {
-        JobPosting job = repository.findById(jobId)
+        JobPosting job = jobPostingManager.findById(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setApplied(true);
-        repository.save(job);
+        jobPostingManager.save(job);
     }
 
     @PostMapping("/dismiss")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void dismissJob(@RequestParam String jobId) {
-        JobPosting job = repository.findById(jobId)
+        JobPosting job = jobPostingManager.findById(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setDismissed(true);
-        repository.save(job);
+        jobPostingManager.save(job);
     }
 }

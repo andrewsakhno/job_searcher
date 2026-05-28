@@ -48,13 +48,25 @@ com.jobsearcher
 ├── model/
 │   ├── JobPosting              — entity → job_postings table
 │   ├── JsProperty              — entity → js_properties table (key-value store)
-│   ├── FilterState             — entity → filter_states table (last known dropdown filter state per column)
+│   ├── FilterState             — DTO (no @Entity); carries filterName/value/updatedAt between manager and controllers
+│   ├── AbstractFilterState     — @MappedSuperclass; shared id/value/updatedAt for filter entities
+│   ├── FilterTitles            — entity → filter_titles (singleton row, id=1)
+│   ├── FilterSkills            — entity → filter_skills (singleton row, id=1)
+│   ├── FilterLocations         — entity → filter_locations (singleton row, id=1)
+│   ├── FilterCompanies         — entity → filter_companies (singleton row, id=1)
+│   ├── FilterSources           — entity → filter_sources (singleton row, id=1)
+│   ├── FilterActions           — entity → filter_actions (singleton row, id=1)
 │   ├── Note                    — entity → notes table (user notes panel)
 │   └── SearchRun               — entity → search_runs table (per-scraper history)
 ├── repository/
 │   ├── JobPostingRepository    — JpaRepository + JpaSpecificationExecutor + findPrimaryId (cross-source duplicate)
 │   ├── JsPropertyRepository    — JpaRepository<JsProperty, String>
-│   ├── FilterStateRepository   — JpaRepository<FilterState, String>
+│   ├── FilterTitlesRepository   — JpaRepository<FilterTitles, Long>
+│   ├── FilterSkillsRepository   — JpaRepository<FilterSkills, Long>
+│   ├── FilterLocationsRepository — JpaRepository<FilterLocations, Long>
+│   ├── FilterCompaniesRepository — JpaRepository<FilterCompanies, Long>
+│   ├── FilterSourcesRepository  — JpaRepository<FilterSources, Long>
+│   ├── FilterActionsRepository  — JpaRepository<FilterActions, Long>
 │   ├── NoteRepository          — JpaRepository<Note, Long> + findAllByOrderByCreatedAtDesc
 │   ├── SearchRunRepository     — JpaRepository<SearchRun, Long> + findTopByOrderByRunAtDesc
 │   └── StagingJobRepository    — JdbcTemplate access to per-scraper staging tables `staging_jobs_<key>` (ensureTable / insertAll / readAll / truncate / count)
@@ -68,6 +80,13 @@ com.jobsearcher
 │   ├── ItdsPolskaScraperService
 │   ├── InhireScraperService
 │   └── BulldogJobScraperService
+├── manager/
+│   ├── JobPostingManager       — @Transactional wrapper for JobPostingRepository (count/findById/save/findAll)
+│   ├── SearchRunManager        — @Transactional wrapper for SearchRunRepository (save/findTopByOrderByRunAtDesc)
+│   ├── StagingJobManager       — @Transactional wrapper for StagingJobRepository (ensureTable/count/insertAll/readAll/truncate)
+│   ├── NoteManager             — @Transactional wrapper for NoteRepository (CRUD + findAllByOrderByCreatedAtDesc)
+│   ├── FilterStateManager      — @Transactional wrapper for FilterStateRepository (findById/save/deleteAll)
+│   └── JsPropertyManager       — @Transactional wrapper for JsPropertyRepository (findById/save)
 ├── service/
 │   ├── JobSearchAgentService   — orchestrates search cycle, saves SearchRun per scraper
 │   ├── JobFilterService        — applies config-based include/exclude rules
@@ -111,14 +130,19 @@ com.jobsearcher
 **Known keys:**
 - `active_vacancies_filter` — last keyword used in the /vacancies search box (persisted across sessions)
 
-### `filter_states`
+### `filter_titles`, `filter_skills`, `filter_locations`, `filter_companies`, `filter_sources`, `filter_actions`
+
+Six dedicated tables (one per filter column), each storing one row per selected value:
+
 | Column | Type | Notes |
 |---|---|---|
-| filter_name | VARCHAR (PK) | one of `companies`, `locations`, `sources`, `titles`, `skills`, `actions` |
-| value | TEXT | comma-joined sorted selected values (URL params) |
-| updated_at | TIMESTAMP | when the entry was last upserted |
+| value | TEXT PK | a single selected filter value (e.g. one company name, one skill) |
+| updated_at | TIMESTAMP | when this row was inserted |
+| preferred | BOOLEAN | true if the value was added via the Include button in the modal |
 
-Persists the current state of the per-column dropdown filters on the /vacancies page. Written by `POST /api/properties/filter-state/{name}` when a dropdown has been hidden for 2s without re-opening; writes are skipped if the new value equals the stored one. On page load, if a filter URL param is absent, `VacanciesController` reads the stored value from this table as the default (comma-split back to a list).
+Persists the current state of the per-column dropdown filters on the /vacancies page. Written by `POST /api/properties/filter-state/{name}` when a dropdown has been hidden for 2s without re-opening; writes are skipped if the new comma-joined value list equals the stored one. On page load, if a filter URL param is absent, `VacanciesController` reads the stored rows as defaults (all values joined with `,`). `FilterStateManager` routes reads/writes to the correct table by filter name. On save, rows removed from the selection are deleted; newly added rows are inserted with the provided `preferred` flag; existing rows are left untouched (preserving their own `preferred` flag).
+
+> Note: the legacy `filter_states` table remains in the DB as an orphan after migration and can be dropped manually.
 
 ### `search_runs`
 | Column | Type | Notes |
@@ -201,7 +225,11 @@ GET /vacancies?keyword=java&page=0
             ├── JPA Specification (company  NOT IN selectedCompanies)
             ├── JPA Specification (source   IN selectedSources)
             ├── JPA Specification (title LIKE %titleFilter% per included title — OR; NOT LIKE per excluded title — AND)
-            ├── JPA Specification (skills column LIKE %,skill,% per selected skill — OR)
+            ├── JPA Specification (skills column LIKE %,skill,% per selected skill — OR; preferred items excluded from WHERE)
+            ├── JPA Specification (preferred boost): if any filter has preferred=true items, a single
+            │     CASE WHEN (NOT applied AND NOT dismissed AND (company=X OR location=Y OR title LIKE Z OR skill LIKE W)) THEN 0 ELSE 1 END
+            │     ORDER BY is injected via Criteria API — vacancies matching any preferred value float
+            │     to the top (applied/dismissed rows are never boosted); secondary sort by discoveredAt DESC
             ├── JPA Specification (actions): if "apply" not in selectedActions → exclude applied=true;
             │     if "delete" not in selectedActions → exclude dismissed=true.
             │     Param parsing (VacancySpecService.resolveActions):

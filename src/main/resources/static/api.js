@@ -59,7 +59,7 @@ export async function refreshUnprocessed() {
 export function showNewIndicator(count) {
     const el = document.getElementById('newJobsIndicator');
     document.getElementById('newJobsCount').textContent = '+' + count + ' added';
-    el.classList.remove('d-none');
+    el.classList.remove('d-flex');
     el.classList.add('d-flex');
 }
 
@@ -110,11 +110,19 @@ export async function dismissJob(jobId) {
     return resp;
 }
 
-export async function persistFilterState(param, value) {
+async function persistFilterState(param, value) {
     fetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({value})
+    }).catch(() => {});
+}
+
+async function clearFilterState(param) {
+    await fetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({value: ''})
     }).catch(() => {});
 }
 
@@ -166,3 +174,5 @@ export async function fetchVacanciesPage(pageNum) {
     if (!resp.ok) throw new Error('Failed to fetch');
     return await resp.json();
 }
+
+export { persistFilterState, clearFilterState };

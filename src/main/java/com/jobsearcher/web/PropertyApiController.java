@@ -1,7 +1,7 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.model.FilterState;
-import com.jobsearcher.repository.FilterStateRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -18,16 +18,16 @@ public class PropertyApiController {
     private static final Set<String> ALLOWED_FILTER_NAMES =
             Set.of("companies", "locations", "sources", "skills", "actions", "titles");
 
-    private final FilterStateRepository filterStateRepository;
+    private final FilterStateManager filterStateManager;
 
-    public PropertyApiController(FilterStateRepository filterStateRepository) {
-        this.filterStateRepository = filterStateRepository;
+    public PropertyApiController(FilterStateManager filterStateManager) {
+        this.filterStateManager = filterStateManager;
     }
 
     @DeleteMapping("/filter-states")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void resetAllFilterStates() {
-        filterStateRepository.deleteAll();
+        filterStateManager.deleteAll();
     }
 
     @PostMapping("/filter-state/{name}")
@@ -37,8 +37,11 @@ public class PropertyApiController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown filter name: " + name);
         }
         String value = body.getOrDefault("value", "");
-        String existing = filterStateRepository.findById(name).map(FilterState::getValue).orElse(null);
+        boolean preferred = "true".equals(body.get("preferred"));
+        String existing = filterStateManager.findById(name).map(FilterState::getValue).orElse(null);
         if (Objects.equals(existing, value)) return;
-        filterStateRepository.save(new FilterState(name, value, LocalDateTime.now()));
+        FilterState fs = new FilterState(name, value, LocalDateTime.now());
+        fs.setPreferred(preferred);
+        filterStateManager.save(fs);
     }
 }

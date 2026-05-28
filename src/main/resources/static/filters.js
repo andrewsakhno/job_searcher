@@ -1,6 +1,11 @@
 // Filters logic
 
-import { persistFilterState } from './api.js';
+import { persistFilterState, clearFilterState } from './api.js';
+
+const preferredSkillsSet    = new Set(Array.from(document.querySelectorAll('.pref-skill')).map(el => el.value));
+const preferredTitlesSet    = new Set(Array.from(document.querySelectorAll('.pref-title')).map(el => el.value));
+const preferredCompaniesSet = new Set(Array.from(document.querySelectorAll('.pref-company')).map(el => el.value));
+const preferredLocationsSet = new Set(Array.from(document.querySelectorAll('.pref-location')).map(el => el.value));
 
 // Skills filter
 let skillsFilterState = {};
@@ -25,10 +30,14 @@ export function initSkillsFilter() {
     }
     updateSkillsFilterRow();
 
-    document.getElementById('clearSkillsFilterBtn')?.addEventListener('click', () => {
+    document.getElementById('clearSkillsFilterBtn')?.addEventListener('click', async () => {
         skillsFilterState = {};
         updateSkillsFilterRow();
-        navigateWithSkillFilter();
+        const url = new URL(window.location.href);
+        url.searchParams.delete('skills');
+        url.searchParams.set('page', '0');
+        await clearFilterState('skills');
+        window.location.href = url.toString();
     });
 
     document.addEventListener('click', (e) => {
@@ -53,7 +62,7 @@ function updateSkillsFilterRow() {
 
     skills.forEach(([skill, type]) => {
         const pill = document.createElement('div');
-        pill.className = `skill-filter-pill ${type === 'exclude' ? 'exclude' : ''}`;
+        pill.className = `skill-filter-pill${preferredSkillsSet.has(skill) ? ' preferred' : type === 'exclude' ? ' exclude' : ''}`;
         pill.innerHTML = `${skill} <span class="remove-pill">×</span>`;
         pill.querySelector('.remove-pill').addEventListener('click', () => {
             removeSkillFilter(skill);
@@ -68,7 +77,7 @@ function removeSkillFilter(skill) {
     navigateWithSkillFilter();
 }
 
-function navigateWithSkillFilter() {
+function navigateWithSkillFilter(preferred = false) {
     const url = new URL(window.location.href);
     url.searchParams.delete('skills');
     Object.entries(skillsFilterState).forEach(([skill, type]) => {
@@ -82,30 +91,39 @@ function navigateWithSkillFilter() {
         .sort().join(',');
     navigator.sendBeacon(
         '/api/properties/filter-state/skills',
-        new Blob([JSON.stringify({value: values})], {type: 'application/json'})
+        new Blob([JSON.stringify({value: values, preferred: preferred})], {type: 'application/json'})
     );
 
     window.location.href = url.toString();
 }
 
 function showSkillModal(skill) {
-    showExcludeModal('skill', skill, () => {
+    showCellModal('skill', skill, () => {
         skillsFilterState[skill] = 'exclude';
         updateSkillsFilterRow();
-        navigateWithSkillFilter();
+        navigateWithSkillFilter(true);
+    }, () => {
+        skillsFilterState[skill] = 'exclude';
+        updateSkillsFilterRow();
+        navigateWithSkillFilter(false);
     });
 }
 
-function showExcludeModal(label, value, onExclude) {
-    document.querySelector('#skillModalDialog .modal-header').textContent = 'exclude ' + label + ': ' + value;
+function showCellModal(type, value, onInclude, onExclude) {
+    document.getElementById('skillModalHeader').textContent = type + ': ' + value;
     document.getElementById('skillModalTitleBold').textContent = value;
     document.getElementById('skillModalBackdrop').style.display = 'block';
     document.getElementById('skillModalDialog').style.display = 'block';
 
+    const includeBtn = document.getElementById('skillModalInclude');
+    const newIncludeBtn = includeBtn.cloneNode(true);
+    includeBtn.replaceWith(newIncludeBtn);
+    newIncludeBtn.addEventListener('click', () => { closeSkillModal(); onInclude(); });
+
     const excludeBtn = document.getElementById('skillModalExclude');
-    const newBtn = excludeBtn.cloneNode(true);
-    excludeBtn.replaceWith(newBtn);
-    newBtn.addEventListener('click', () => { closeSkillModal(); onExclude(); });
+    const newExcludeBtn = excludeBtn.cloneNode(true);
+    excludeBtn.replaceWith(newExcludeBtn);
+    newExcludeBtn.addEventListener('click', () => { closeSkillModal(); onExclude(); });
 
     const backdrop = document.getElementById('skillModalBackdrop');
     const newBackdrop = backdrop.cloneNode(true);
@@ -141,15 +159,25 @@ export function initCompaniesFilter() {
         if (!td) return;
         const company = td.dataset.company;
         if (!company || !company.trim()) return;
-        companiesFilterState.add(company);
-        updateCompaniesFilterRow();
-        navigateWithCompaniesFilter();
+        showCellModal('company', company, () => {
+            companiesFilterState.add(company);
+            updateCompaniesFilterRow();
+            navigateWithCompaniesFilter(true);
+        }, () => {
+            companiesFilterState.add(company);
+            updateCompaniesFilterRow();
+            navigateWithCompaniesFilter(false);
+        });
     });
 
-    document.getElementById('clearCompaniesFilterBtn')?.addEventListener('click', () => {
+    document.getElementById('clearCompaniesFilterBtn')?.addEventListener('click', async () => {
         companiesFilterState.clear();
         updateCompaniesFilterRow();
-        navigateWithCompaniesFilter();
+        const url = new URL(window.location.href);
+        url.searchParams.delete('companies');
+        url.searchParams.set('page', '0');
+        await clearFilterState('companies');
+        window.location.href = url.toString();
     });
 }
 
@@ -161,7 +189,7 @@ function updateCompaniesFilterRow() {
     pillsContainer.innerHTML = '';
     Array.from(companiesFilterState).sort().forEach(company => {
         const pill = document.createElement('div');
-        pill.className = 'skill-filter-pill exclude';
+        pill.className = `skill-filter-pill${preferredCompaniesSet.has(company) ? ' preferred' : ' exclude'}`;
         const span = document.createElement('span');
         span.textContent = company;
         const removeSpan = document.createElement('span');
@@ -181,14 +209,14 @@ function removeCompanyFilter(company) {
     navigateWithCompaniesFilter();
 }
 
-function navigateWithCompaniesFilter() {
+function navigateWithCompaniesFilter(preferred = false) {
     const url = new URL(window.location.href);
     url.searchParams.delete('companies');
     Array.from(companiesFilterState).forEach(c => url.searchParams.append('companies', c));
     url.searchParams.set('page', '0');
     const values = Array.from(companiesFilterState).sort().join(',');
     navigator.sendBeacon('/api/properties/filter-state/companies',
-        new Blob([JSON.stringify({value: values})], {type: 'application/json'}));
+        new Blob([JSON.stringify({value: values, preferred: preferred})], {type: 'application/json'}));
     window.location.href = url.toString();
 }
 
@@ -215,15 +243,25 @@ export function initLocationsFilter() {
         if (!td) return;
         const location = td.dataset.location;
         if (!location || !location.trim()) return;
-        locationsFilterState.add(location);
-        updateLocationsFilterRow();
-        navigateWithLocationsFilter();
+        showCellModal('location', location, () => {
+            locationsFilterState.add(location);
+            updateLocationsFilterRow();
+            navigateWithLocationsFilter(true);
+        }, () => {
+            locationsFilterState.add(location);
+            updateLocationsFilterRow();
+            navigateWithLocationsFilter(false);
+        });
     });
 
-    document.getElementById('clearLocationsFilterBtn')?.addEventListener('click', () => {
+    document.getElementById('clearLocationsFilterBtn')?.addEventListener('click', async () => {
         locationsFilterState.clear();
         updateLocationsFilterRow();
-        navigateWithLocationsFilter();
+        const url = new URL(window.location.href);
+        url.searchParams.delete('locations');
+        url.searchParams.set('page', '0');
+        await clearFilterState('locations');
+        window.location.href = url.toString();
     });
 }
 
@@ -235,7 +273,7 @@ function updateLocationsFilterRow() {
     pillsContainer.innerHTML = '';
     Array.from(locationsFilterState).sort().forEach(location => {
         const pill = document.createElement('div');
-        pill.className = 'skill-filter-pill exclude';
+        pill.className = `skill-filter-pill${preferredLocationsSet.has(location) ? ' preferred' : ' exclude'}`;
         const span = document.createElement('span');
         span.textContent = location;
         const removeSpan = document.createElement('span');
@@ -255,14 +293,14 @@ function removeLocationFilter(location) {
     navigateWithLocationsFilter();
 }
 
-function navigateWithLocationsFilter() {
+function navigateWithLocationsFilter(preferred = false) {
     const url = new URL(window.location.href);
     url.searchParams.delete('locations');
     Array.from(locationsFilterState).forEach(l => url.searchParams.append('locations', l));
     url.searchParams.set('page', '0');
     const values = Array.from(locationsFilterState).sort().join(',');
     navigator.sendBeacon('/api/properties/filter-state/locations',
-        new Blob([JSON.stringify({value: values})], {type: 'application/json'}));
+        new Blob([JSON.stringify({value: values, preferred: preferred})], {type: 'application/json'}));
     window.location.href = url.toString();
 }
 
@@ -294,15 +332,19 @@ export function initTitlesFilter() {
         if (!btn) return;
         const title = btn.dataset.title;
         if (!title) return;
-        titlesFilterState[title] = btn.classList.contains('title-include-btn') ? 'include' : 'exclude';
+        titlesFilterState[title] = 'exclude';
         updateTitlesFilterRow();
-        navigateWithTitleFilter();
+        navigateWithTitleFilter(btn.classList.contains('title-include-btn'));
     });
 
-    document.getElementById('clearTitlesFilterBtn')?.addEventListener('click', () => {
+    document.getElementById('clearTitlesFilterBtn')?.addEventListener('click', async () => {
         titlesFilterState = {};
         updateTitlesFilterRow();
-        navigateWithTitleFilter();
+        const url = new URL(window.location.href);
+        url.searchParams.delete('titles');
+        url.searchParams.set('page', '0');
+        await clearFilterState('titles');
+        window.location.href = url.toString();
     });
 }
 
@@ -318,7 +360,7 @@ function updateTitlesFilterRow() {
     pillsContainer.innerHTML = '';
     entries.forEach(([title, type]) => {
         const pill = document.createElement('div');
-        pill.className = 'skill-filter-pill' + (type === 'exclude' ? ' exclude' : '');
+        pill.className = `skill-filter-pill${preferredTitlesSet.has(title) ? ' preferred' : type === 'exclude' ? ' exclude' : ''}`;
         const titleSpan = document.createElement('span');
         titleSpan.textContent = title;
         const removeSpan = document.createElement('span');
@@ -338,7 +380,7 @@ function removeTitleFilter(title) {
     navigateWithTitleFilter();
 }
 
-function navigateWithTitleFilter() {
+function navigateWithTitleFilter(preferred = false) {
     const url = new URL(window.location.href);
     url.searchParams.delete('titles');
     Object.entries(titlesFilterState).forEach(([title, type]) => {
@@ -351,7 +393,7 @@ function navigateWithTitleFilter() {
         .sort().join(',');
     navigator.sendBeacon(
         '/api/properties/filter-state/titles',
-        new Blob([JSON.stringify({value: values})], {type: 'application/json'})
+        new Blob([JSON.stringify({value: values, preferred: preferred})], {type: 'application/json'})
     );
 
     window.location.href = url.toString();

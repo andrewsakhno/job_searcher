@@ -203,6 +203,14 @@ tr.unmatched-row a {
 .skill-filter-pill.exclude {
     background: #dc3545;
 }
+.skill-filter-pill.preferred {
+    background: #198754;
+}
+.preferred-badge {
+    background-color: #d1e7dd !important;
+    border-color: #a3cfbb !important;
+    color: #0a3622 !important;
+}
 .skill-filter-pill .remove-pill {
     cursor: pointer;
     font-weight: bold;

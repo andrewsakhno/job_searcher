@@ -1,7 +1,7 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.manager.NoteManager;
 import com.jobsearcher.model.Note;
-import com.jobsearcher.repository.NoteRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -14,15 +14,15 @@ import java.util.Map;
 @RequestMapping("/api/notes")
 public class NoteApiController {
 
-    private final NoteRepository noteRepository;
+    private final NoteManager noteManager;
 
-    public NoteApiController(NoteRepository noteRepository) {
-        this.noteRepository = noteRepository;
+    public NoteApiController(NoteManager noteManager) {
+        this.noteManager = noteManager;
     }
 
     @GetMapping
     public List<Note> getNotes() {
-        return noteRepository.findAllByOrderByCreatedAtDesc();
+        return noteManager.findAllByOrderByCreatedAtDesc();
     }
 
     @PostMapping
@@ -33,26 +33,26 @@ public class NoteApiController {
         if (body.get("width") != null) note.setWidth(((Number) body.get("width")).intValue());
         if (body.get("height") != null) note.setHeight(((Number) body.get("height")).intValue());
         note.setCreatedAt(LocalDateTime.now());
-        return noteRepository.save(note);
+        return noteManager.save(note);
     }
 
     @PutMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void updateNote(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        Note note = noteRepository.findById(id)
+        Note note = noteManager.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         if (body.containsKey("text")) note.setText((String) body.get("text"));
         if (body.get("width") != null) note.setWidth(((Number) body.get("width")).intValue());
         if (body.get("height") != null) note.setHeight(((Number) body.get("height")).intValue());
-        noteRepository.save(note);
+        noteManager.save(note);
     }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteNote(@PathVariable Long id) {
-        if (!noteRepository.existsById(id)) {
+        if (!noteManager.existsById(id)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
-        noteRepository.deleteById(id);
+        noteManager.deleteById(id);
     }
 }
