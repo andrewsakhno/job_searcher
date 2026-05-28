@@ -81,6 +81,23 @@ public class FilterStateManager {
         };
     }
 
+    public List<String> findValues(String filterName) {
+        List<? extends AbstractFilterState> rows = switch (filterName) {
+            case "titles"    -> titlesRepo.findAll();
+            case "skills"    -> skillsRepo.findAll();
+            case "locations" -> locationsRepo.findAll();
+            case "companies" -> companiesRepo.findAll();
+            case "sources"   -> sourcesRepo.findAll();
+            case "actions"   -> actionsRepo.findAll();
+            default          -> List.of();
+        };
+        return rows.stream()
+                .map(AbstractFilterState::getValue)
+                .filter(v -> v != null && !v.isBlank())
+                .sorted()
+                .toList();
+    }
+
     public FilterState save(FilterState fs) {
         String csv = fs.getValue();
         LocalDateTime updatedAt = fs.getUpdatedAt();

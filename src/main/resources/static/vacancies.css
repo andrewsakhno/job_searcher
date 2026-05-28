@@ -208,3 +208,7 @@ th .col-filter-btn.active { color: #ffc107; }
 .skill-filter-pill .remove-pill:hover {
     opacity: 1;
 }
+
+/* Preferred-match highlight in Discovered column (ageDays <= 3) */
+td.sticky-r-discovered.discovered-preferred-highlight { background-color: #d4edda; }
+.table-hover tbody tr:hover td.sticky-r-discovered.discovered-preferred-highlight { background-color: #c3e6cb; }

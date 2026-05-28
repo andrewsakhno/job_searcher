@@ -33,7 +33,7 @@ export function getAgeDaysClass(discoveredAt) {
     return ageDays <= 0 ? 'age-today' : (ageDays === 1 ? 'age-1' : (ageDays === 2 ? 'age-2' : (ageDays === 3 ? 'age-3' : 'age-4plus')));
 }
 
-export function renderJobRow(job) {
+export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null) {
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
@@ -41,9 +41,14 @@ export function renderJobRow(job) {
     else if (job.dismissed) tr.classList.add('row-dismissed');
 
     const ageClass = getAgeDaysClass(job.discoveredAt);
+    const discoveredCellClass = 'text-muted small sticky-r sticky-r-discovered'
+        + (preferredHighlightSet?.has(job.jobId) ? ' discovered-preferred-highlight' : '');
+    const prefCompanies = preferredNames?.companies ?? new Set();
+    const prefLocations = preferredNames?.locations ?? new Set();
+    const prefSkills    = preferredNames?.skills    ?? new Set();
     const skillsHtml = job.skills
         ? job.skills.split(',').map(s => s.trim()).filter(Boolean).map(s =>
-            `<span class="badge bg-light text-dark border skill-badge clickable-skill" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(s)}</span>`
+            `<span class="badge bg-light text-dark border skill-badge clickable-skill${prefSkills.has(s) ? ' preferred-badge' : ''}" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(s)}</span>`
           ).join('')
         : '<span class="text-muted small">—</span>';
 
@@ -51,15 +56,14 @@ export function renderJobRow(job) {
         <td class="${ageClass}">
             <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="fw-semibold text-decoration-none">${escapeHtml(job.title || '')}</a>
             <div class="mt-1">
-                <button type="button" class="title-filter-btn title-include-btn" data-title="${escapeAttr(job.title || '')}" title="Include position">&#43;</button>
-                <button type="button" class="title-filter-btn title-exclude-btn" data-title="${escapeAttr(job.title || '')}" title="Exclude">&#10007;</button>
+                <button type="button" class="title-filter-btn" data-title="${escapeAttr(job.title || '')}" title="Add to filter">&#9660;</button>
             </div>
         </td>
         <td class="clickable-company" data-company="${escapeAttr(job.company || '')}">
-            <span class="company-badge">${escapeHtml(job.company || '')}</span>
+            <span class="company-badge${prefCompanies.has(job.company || '') ? ' preferred-badge' : ''}">${escapeHtml(job.company || '')}</span>
         </td>
         <td class="clickable-location" data-location="${escapeAttr(job.location || '')}">
-            <span class="location-badge">${escapeHtml(job.location || '')}</span>
+            <span class="location-badge${prefLocations.has(job.location || '') ? ' preferred-badge' : ''}">${escapeHtml(job.location || '')}</span>
         </td>
         <td>
             ${job.salary ? `<span class="badge bg-success salary-badge">${escapeHtml(job.salary)}</span>` : '<span class="text-muted small">—</span>'}
@@ -74,7 +78,7 @@ export function renderJobRow(job) {
                 placeholder="Agency / recruiter..."
                 style="min-width:130px">
         </td>
-        <td class="text-muted small sticky-r sticky-r-discovered">
+        <td class="${discoveredCellClass}">
             <strong>${formatDiscoveredTime(job.discoveredAt)}</strong>
         </td>
         <td class="text-nowrap text-center sticky-r sticky-r-actions">

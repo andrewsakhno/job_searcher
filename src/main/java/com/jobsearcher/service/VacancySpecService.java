@@ -192,8 +192,9 @@ public class VacancySpecService {
             Predicate notApplied   = cb.or(cb.isNull(root.get("applied")),   cb.isFalse(root.get("applied")));
             Predicate notDismissed = cb.or(cb.isNull(root.get("dismissed")), cb.isFalse(root.get("dismissed")));
             Predicate anyPreferred = cb.or(boostPreds.toArray(new Predicate[0]));
+            Predicate fresh = cb.greaterThanOrEqualTo(root.get("discoveredAt"), LocalDateTime.now().minusDays(2));
             Expression<Integer> boost = cb.<Integer>selectCase()
-                    .when(cb.and(notApplied, notDismissed, anyPreferred), 0)
+                    .when(cb.and(notApplied, notDismissed, anyPreferred, fresh), 0)
                     .otherwise(1);
             query.orderBy(cb.asc(boost), cb.desc(root.get("discoveredAt")));
             return null;

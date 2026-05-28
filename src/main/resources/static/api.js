@@ -268,7 +268,13 @@ export async function refreshVacanciesTable(page = 0) {
         tr.innerHTML = '<td colspan="10" class="text-center text-muted py-4">No vacancies match the current filters</td>';
         tbody.appendChild(tr);
     } else {
-        data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job)));
+        const preferredHighlightSet = new Set(data.preferredHighlightJobIds || []);
+        const preferredNames = {
+            companies: new Set(data.preferredCompanyNames  || []),
+            locations: new Set(data.preferredLocationNames || []),
+            skills:    new Set(data.preferredSkillNames    || [])
+        };
+        data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames)));
     }
 
     const statsEl = document.getElementById('vacanciesStats');

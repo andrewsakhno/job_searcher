@@ -10,9 +10,7 @@ async function loadFilterPills(name, rowId, pillsId) {
 }
 
 function displayValue(name, value) {
-    return (name === 'skills' || name === 'titles') && value.startsWith('-')
-        ? value.substring(1)
-        : value;
+    return value;
 }
 
 function renderPills(name, rowId, pillsId, items) {
@@ -68,9 +66,10 @@ export function initSkillsFilter() {
 
     document.addEventListener('click', (e) => {
         if (e.target.classList.contains('clickable-skill')) {
-            showCellModal('skill', e.target.dataset.skill,
-                () => addAndRefresh('skills', '-' + e.target.dataset.skill, true,  'skillsFilterRow', 'skillsFilterPills'),
-                () => addAndRefresh('skills', '-' + e.target.dataset.skill, false, 'skillsFilterRow', 'skillsFilterPills')
+            const skill = e.target.dataset.skill;
+            showCellModal('skill', skill,
+                () => addAndRefresh('skills', skill, true,  'skillsFilterRow', 'skillsFilterPills'),
+                () => addAndRefresh('skills', skill, false, 'skillsFilterRow', 'skillsFilterPills')
             );
         }
     });
@@ -128,8 +127,10 @@ export function initTitlesFilter() {
         if (!btn) return;
         const title = btn.dataset.title;
         if (!title) return;
-        const preferred = btn.classList.contains('title-include-btn');
-        addAndRefresh('titles', '-' + title, preferred, 'titlesFilterRow', 'titlesFilterPills');
+        showCellModal('title', title,
+            () => addAndRefresh('titles', title, true,  'titlesFilterRow', 'titlesFilterPills'),
+            () => addAndRefresh('titles', title, false, 'titlesFilterRow', 'titlesFilterPills')
+        );
     });
 
     document.getElementById('clearTitlesFilterBtn')?.addEventListener('click', () => {

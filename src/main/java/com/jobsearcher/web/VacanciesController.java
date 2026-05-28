@@ -3,7 +3,6 @@ package com.jobsearcher.web;
 import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
-import com.jobsearcher.model.FilterState;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.VacancySpecService;
@@ -22,12 +21,15 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 @Controller
 public class VacanciesController {
@@ -53,11 +55,39 @@ public class VacanciesController {
 
     private List<String> resolveFilter(List<String> urlParam, String dbKey) {
         if (urlParam != null) return urlParam;
-        return filterStateManager.findById(dbKey)
-            .map(FilterState::getValue)
-            .filter(v -> !v.isBlank())
-            .<List<String>>map(v -> Arrays.asList(v.split(",")))
-            .orElse(List.of());
+        return filterStateManager.findValues(dbKey);
+    }
+
+    private boolean isPreferredMatch(JobPosting job,
+            List<String> preferredCompanies, List<String> preferredLocations,
+            List<String> preferredTitles, List<String> preferredSkills) {
+        if (!preferredCompanies.isEmpty() && preferredCompanies.contains(job.getCompany())) return true;
+        if (!preferredLocations.isEmpty() && preferredLocations.contains(job.getLocation())) return true;
+        if (!preferredTitles.isEmpty() && job.getTitle() != null) {
+            String titleLower = job.getTitle().toLowerCase();
+            for (String t : preferredTitles) if (titleLower.contains(t.toLowerCase())) return true;
+        }
+        if (!preferredSkills.isEmpty() && job.getSkills() != null) {
+            String norm = "," + job.getSkills().toLowerCase().replace(", ", ",").replace(" ,", ",") + ",";
+            for (String s : preferredSkills) if (norm.contains("," + s.toLowerCase() + ",")) return true;
+        }
+        return false;
+    }
+
+    private Set<String> computePreferredHighlightJobIds(List<JobPosting> jobs,
+            List<String> preferredCompanies, List<String> preferredLocations,
+            List<String> preferredTitles, List<String> preferredSkills) {
+        if (preferredCompanies.isEmpty() && preferredLocations.isEmpty()
+                && preferredTitles.isEmpty() && preferredSkills.isEmpty()) return Set.of();
+        LocalDate today = LocalDate.now();
+        return jobs.stream()
+            .filter(job -> {
+                if (job.getDiscoveredAt() == null) return false;
+                long ageDays = ChronoUnit.DAYS.between(job.getDiscoveredAt().toLocalDate(), today);
+                return ageDays <= 3 && isPreferredMatch(job, preferredCompanies, preferredLocations, preferredTitles, preferredSkills);
+            })
+            .map(JobPosting::getJobId)
+            .collect(Collectors.toSet());
     }
 
     private record ResolvedSpec(
@@ -93,17 +123,17 @@ public class VacanciesController {
         List<String> regularLocations = new ArrayList<>();
 
         for (String skill : selectedSkills) {
-            if (skill.startsWith("-") && skillsPreferredMap.getOrDefault(skill, false)) {
-                preferredSkillNames.add(skill.substring(1).trim());
+            if (skillsPreferredMap.getOrDefault(skill, false)) {
+                preferredSkillNames.add(skill);
             } else {
-                regularSkills.add(skill);
+                regularSkills.add("-" + skill);
             }
         }
         for (String title : selectedTitleFilters) {
-            if (title.startsWith("-") && titlesPreferredMap.getOrDefault(title, false)) {
-                preferredTitleNames.add(title.substring(1).trim());
+            if (titlesPreferredMap.getOrDefault(title, false)) {
+                preferredTitleNames.add(title);
             } else {
-                regularTitles.add(title);
+                regularTitles.add("-" + title);
             }
         }
         for (String company : selectedCompanies) {
@@ -162,12 +192,8 @@ public class VacanciesController {
         List<String> selectedSkills       = resolveFilter(skills,    "skills");
         List<String> selectedSources      = resolveFilter(sources,   "sources");
 
-        List<String> effectiveActions = actions != null ? actions :
-            filterStateManager.findById("actions")
-                .map(FilterState::getValue)
-                .filter(v -> !v.isBlank())
-                .<List<String>>map(v -> Arrays.asList(v.split(",")))
-                .orElse(null);
+        List<String> dbActions = filterStateManager.findValues("actions");
+        List<String> effectiveActions = actions != null ? actions : (dbActions.isEmpty() ? null : dbActions);
         List<String> selectedActions  = VacancySpecService.resolveActions(effectiveActions);
         List<String> actionsUrlParam  = effectiveActions != null ? effectiveActions : List.of();
 
@@ -218,6 +244,10 @@ public class VacanciesController {
         model.addAttribute("preferredCompanyNames",  rs.preferredCompanyNames());
         model.addAttribute("preferredLocationNames", rs.preferredLocationNames());
         model.addAttribute("actionsUrlParam", actionsUrlParam);
+        model.addAttribute("preferredHighlightJobIds", computePreferredHighlightJobIds(
+            jobPage.getContent(),
+            rs.preferredCompanyNames(), rs.preferredLocationNames(),
+            rs.preferredTitleNames(), rs.preferredSkillNames()));
 
         return "vacancies";
     }
@@ -249,6 +279,7 @@ public class VacanciesController {
         }
 
         Page<JobPosting> jobPage;
+        ResolvedSpec rs = null;
         if (noFilters) {
             Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
             jobPage = jobPostingManager.findAll(specService.build(keyword), pageable);
@@ -258,13 +289,11 @@ public class VacanciesController {
             List<String> selectedTitleFilters = resolveFilter(titles,    "titles");
             List<String> selectedSkills       = resolveFilter(skills,    "skills");
             List<String> selectedSources      = resolveFilter(sources,   "sources");
-            List<String> effectiveActions = actions != null ? actions :
-                filterStateManager.findById("actions")
-                    .map(FilterState::getValue).filter(v -> !v.isBlank())
-                    .<List<String>>map(v -> Arrays.asList(v.split(","))).orElse(null);
+            List<String> dbActions2 = filterStateManager.findValues("actions");
+            List<String> effectiveActions = actions != null ? actions : (dbActions2.isEmpty() ? null : dbActions2);
             List<String> selectedActions = VacancySpecService.resolveActions(effectiveActions);
 
-            ResolvedSpec rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
+            rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
                     selectedTitleFilters, selectedSkills, selectedSources, selectedActions);
             Pageable pageable = PageRequest.of(page, 20, rs.sort());
             jobPage = jobPostingManager.findAll(rs.spec(), pageable);
@@ -291,9 +320,19 @@ public class VacanciesController {
             Arrays.stream(s.split(",")).map(String::trim).filter(t -> !t.isBlank()).forEach(skillSet::add);
         }
 
+        Set<String> preferredHighlightJobIds = (rs != null)
+            ? computePreferredHighlightJobIds(jobPage.getContent(),
+                rs.preferredCompanyNames(), rs.preferredLocationNames(),
+                rs.preferredTitleNames(), rs.preferredSkillNames())
+            : Set.of();
+
         return ResponseEntity.ok(new VacanciesPageResponse(
             PageData.of(jobPage),
-            new FacetOptions(allLocations, allCompanies, new ArrayList<>(skillSet), allSources)
+            new FacetOptions(allLocations, allCompanies, new ArrayList<>(skillSet), allSources),
+            preferredHighlightJobIds,
+            rs != null ? rs.preferredCompanyNames()  : List.of(),
+            rs != null ? rs.preferredLocationNames() : List.of(),
+            rs != null ? rs.preferredSkillNames()    : List.of()
         ));
     }
 
@@ -304,5 +343,12 @@ public class VacanciesController {
         }
     }
     public record FacetOptions(List<String> locations, List<String> companies, List<String> skills, List<String> sources) {}
-    public record VacanciesPageResponse(PageData<JobPosting> jobs, FacetOptions facets) {}
+    public record VacanciesPageResponse(
+        PageData<JobPosting> jobs,
+        FacetOptions facets,
+        Set<String> preferredHighlightJobIds,
+        List<String> preferredCompanyNames,
+        List<String> preferredLocationNames,
+        List<String> preferredSkillNames
+    ) {}
 }

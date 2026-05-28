@@ -232,10 +232,8 @@
                                target="_blank" rel="noopener noreferrer"
                                class="fw-semibold text-decoration-none"></a>
                             <div class="mt-1">
-                                <button type="button" class="title-filter-btn title-include-btn"
-                                        th:attr="data-title=${job.title}" title="Include position">&#43;</button>
-                                <button type="button" class="title-filter-btn title-exclude-btn"
-                                        th:attr="data-title=${job.title}" title="Exclude">&#10007;</button>
+                                <button type="button" class="title-filter-btn"
+                                        th:attr="data-title=${job.title}" title="Add to filter">&#9660;</button>
                             </div>
                         </td>
                         <td class="clickable-company" th:attr="data-company=${job.company}">
@@ -280,6 +278,7 @@
                                    style="min-width:130px">
                         </td>
                         <td class="text-muted small sticky-r sticky-r-discovered"
+                            th:classappend="${preferredHighlightJobIds.contains(job.jobId)} ? 'discovered-preferred-highlight' : ''"
                             th:with="ageDays=${job.discoveredAt == null ? null : T(java.time.temporal.ChronoUnit).DAYS.between(job.discoveredAt.toLocalDate(), T(java.time.LocalDate).now())},
                                      ageMinutes=${ageDays != null and ageDays <= 0 ? T(java.time.temporal.ChronoUnit).MINUTES.between(job.discoveredAt, T(java.time.LocalDateTime).now()) : null},
                                      ageHours=${ageMinutes != null ? ageMinutes / 60 : null},
