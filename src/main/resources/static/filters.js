@@ -149,9 +149,9 @@ export function initColumnFilters() {
     });
 
     const filterPersistTimers = {};
-    function currentFilterValue(param) {
+    function currentFilterValues(param) {
         const values = new URLSearchParams(window.location.search).getAll(param);
-        return values.slice().sort().join(',');
+        return values.slice().sort();
     }
 
     document.querySelectorAll('th .dropdown').forEach(dd => {
@@ -168,7 +168,7 @@ export function initColumnFilters() {
             if (filterPersistTimers[param]) clearTimeout(filterPersistTimers[param]);
             filterPersistTimers[param] = setTimeout(() => {
                 delete filterPersistTimers[param];
-                persistFilterState(param, currentFilterValue(param));
+                persistFilterStateValues(param, currentFilterValues(param));
             }, 2000);
         });
     });
@@ -329,10 +329,21 @@ function closeSkillModal() {
     document.getElementById('skillModalDialog').style.display = 'none';
 }
 
-function persistFilterState(param, value) {
-    fetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
+async function persistFilterStateValues(param, values) {
+    await clearAllFilterValues(param);
+    for (const value of values) {
+        await fetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({value, preferred: false})
+        }).catch(() => {});
+    }
+}
+
+async function clearAllFilterValues(param) {
+    await fetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({value})
+        body: JSON.stringify({value: ''})
     }).catch(() => {});
 }

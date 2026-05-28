@@ -12,7 +12,7 @@ JavaScript and CSS files are served from `src/main/resources/static/` by Spring 
 |---|---|
 | `api.js` | Fetch wrappers for all REST endpoints; `refreshVacanciesTable` (AJAX table update + pagination rebuild) |
 | `utils.js` | Shared helpers: `escapeHtml`, `escapeAttr`, `formatDiscoveredTime`, `getAgeDaysClass`, `renderJobRow`, `adaptPagination` |
-| `filters.js` | Per-column filter UI: DB-backed pills for companies/locations/titles/skills (no URL params); sources/actions still URL-based; dispatches `filterChanged` custom event on change |
+| `filters.js` | Per-column filter UI: DB-backed pills for companies/locations/titles/skills/sources/actions; dispatches `filterChanged` custom event on change |
 | `main.js` | Page init: recruiter inputs, apply/delete buttons, pagination adapt, `window.triggerSearch`; listens to `filterChanged` → calls `refreshVacanciesTable` |
 | `notes.js` | Notes panel: CRUD, pagination, translate prompt buttons |
 | `temp-filters.js` | Temporary filters toggle (Vue.js): fetches all pages from `/api/vacancies/page`, highlights unmatched rows |
