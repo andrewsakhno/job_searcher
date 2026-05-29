@@ -327,10 +327,14 @@
 </div>
 
 <!-- Filter popups (draggable, resizable) -->
-<div id="titlesFilterPopup" class="filter-popup" style="display:none;">
+<div id="titlesFilterPopup" class="filter-popup" style="display:none;" data-filter="titles">
     <div class="filter-popup-header">
         <span>Titles</span>
         <button class="filter-popup-close" title="Close">&times;</button>
+    </div>
+    <div class="filter-popup-search">
+        <input type="text" class="filter-popup-search-input" placeholder="Search...">
+        <button type="button" class="filter-popup-search-clear" style="visibility:hidden;">&times;</button>
     </div>
     <div class="filter-popup-body">
         <div id="titlesFilterPills" class="d-flex gap-1 flex-wrap"></div>
@@ -340,10 +344,14 @@
     </div>
 </div>
 
-<div id="skillsFilterPopup" class="filter-popup" style="display:none;">
+<div id="skillsFilterPopup" class="filter-popup" style="display:none;" data-filter="skills">
     <div class="filter-popup-header">
         <span>Skills</span>
         <button class="filter-popup-close" title="Close">&times;</button>
+    </div>
+    <div class="filter-popup-search">
+        <input type="text" class="filter-popup-search-input" placeholder="Search...">
+        <button type="button" class="filter-popup-search-clear" style="visibility:hidden;">&times;</button>
     </div>
     <div class="filter-popup-body">
         <div id="skillsFilterPills" class="d-flex gap-1 flex-wrap"></div>
@@ -353,10 +361,14 @@
     </div>
 </div>
 
-<div id="companiesFilterPopup" class="filter-popup" style="display:none;">
+<div id="companiesFilterPopup" class="filter-popup" style="display:none;" data-filter="companies">
     <div class="filter-popup-header">
         <span>Companies</span>
         <button class="filter-popup-close" title="Close">&times;</button>
+    </div>
+    <div class="filter-popup-search">
+        <input type="text" class="filter-popup-search-input" placeholder="Search...">
+        <button type="button" class="filter-popup-search-clear" style="visibility:hidden;">&times;</button>
     </div>
     <div class="filter-popup-body">
         <div id="companiesFilterPills" class="d-flex gap-1 flex-wrap"></div>
@@ -366,10 +378,14 @@
     </div>
 </div>
 
-<div id="locationsFilterPopup" class="filter-popup" style="display:none;">
+<div id="locationsFilterPopup" class="filter-popup" style="display:none;" data-filter="locations">
     <div class="filter-popup-header">
         <span>Locations</span>
         <button class="filter-popup-close" title="Close">&times;</button>
+    </div>
+    <div class="filter-popup-search">
+        <input type="text" class="filter-popup-search-input" placeholder="Search...">
+        <button type="button" class="filter-popup-search-clear" style="visibility:hidden;">&times;</button>
     </div>
     <div class="filter-popup-body">
         <div id="locationsFilterPills" class="d-flex gap-1 flex-wrap"></div>

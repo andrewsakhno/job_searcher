@@ -265,6 +265,40 @@ td.sticky-r-discovered.discovered-preferred-highlight { background-color: #d4edd
     padding: 0 2px;
 }
 .filter-popup-close:hover { color: #212529; }
+.filter-popup-search {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 8px;
+    border-bottom: 1px solid #dee2e6;
+}
+.filter-popup-search-input {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid #dee2e6;
+    border-radius: 4px;
+    padding: 3px 7px;
+    font-size: 0.8rem;
+    outline: none;
+    background: #fff;
+    color: #212529;
+}
+.filter-popup-search-input:focus {
+    border-color: #86b7fe;
+    box-shadow: 0 0 0 2px rgba(13, 110, 253, 0.15);
+}
+.filter-popup-search-clear {
+    flex-shrink: 0;
+    background: none;
+    border: none;
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+    color: #adb5bd;
+    padding: 0 2px;
+}
+.filter-popup-search-clear:hover { color: #495057; }
 .filter-popup-body {
     flex: 1;
     padding: 8px 10px;

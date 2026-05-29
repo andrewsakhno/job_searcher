@@ -130,6 +130,7 @@ com.jobsearcher
 
 **Known keys:**
 - `active_vacancies_filter` — last keyword used in the /vacancies search box (persisted across sessions)
+- `filter_popup_titles`, `filter_popup_skills`, `filter_popup_companies`, `filter_popup_locations` — JSON `{x,y,w,h}` geometry for each filter popup; written by `PUT /api/properties/kv/{key}`, read on page load
 
 ### `filter_titles`, `filter_skills`, `filter_locations`, `filter_companies`, `filter_sources`, `filter_actions`
 
@@ -264,6 +265,8 @@ GET /vacancies?keyword=java&page=0
 | `PATCH` | `/api/jobs/recruiter?jobId=` | Update recruiter field |
 | `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied |
 | `POST` | `/api/jobs/dismiss?jobId=` | Mark job as dismissed |
+| `GET` | `/api/properties/kv/{key}` | Get a raw `js_properties` entry as `{value}`; key must start with `filter_popup_` |
+| `PUT` | `/api/properties/kv/{key}` | Upsert a raw `js_properties` entry (body `{value}`); key must start with `filter_popup_` |
 | `GET` | `/api/properties/filter-state/{name}` | Get stored filter values for a column as `[{value, preferred}]` (name ∈ `companies`/`locations`/`sources`/`titles`/`skills`/`actions`) |
 | `POST` | `/api/properties/filter-state/{name}` | Upsert a single filter value (body `{value, preferred}`); empty value clears all rows for that filter |
 | `DELETE` | `/api/properties/filter-state/{name}/{value}` | Delete a single filter value row |

@@ -48,6 +48,8 @@ function renderPills(name, popupId, pillsId, items) {
         pill.appendChild(removeSpan);
         container.appendChild(pill);
     });
+
+    reapplyPopupSearch(popupId);
 }
 
 async function addAndRefresh(name, value, preferred, popupId, pillsId) {
@@ -422,33 +424,104 @@ async function clearAllFilterValues(param) {
     }).catch(() => {});
 }
 
-// ---- Filter popups (draggable, resizable) ----
+// ---- Filter popups (draggable, resizable, geometry persisted in js_properties) ----
+
+const _popupGeometry = {};   // { filterName: {x, y, w, h} }
+const _geoSaveTimers = {};   // debounce per filter
+
+async function loadAllPopupGeometries() {
+    const names = ['titles', 'skills', 'companies', 'locations'];
+    await Promise.all(names.map(async name => {
+        try {
+            const resp = await fetch(`/api/properties/kv/filter_popup_${name}`);
+            if (!resp.ok) return;
+            const data = await resp.json();
+            if (data.value) _popupGeometry[name] = JSON.parse(data.value);
+        } catch (e) {}
+    }));
+}
+
+function savePopupGeometry(filterName, popup) {
+    if (_geoSaveTimers[filterName]) clearTimeout(_geoSaveTimers[filterName]);
+    _geoSaveTimers[filterName] = setTimeout(async () => {
+        delete _geoSaveTimers[filterName];
+        const geo = {
+            x: Math.round(parseFloat(popup.style.left) || 0),
+            y: Math.round(parseFloat(popup.style.top)  || 0),
+            w: popup.offsetWidth,
+            h: popup.offsetHeight,
+        };
+        _popupGeometry[filterName] = geo;
+        await fetch(`/api/properties/kv/filter_popup_${filterName}`, {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({value: JSON.stringify(geo)})
+        }).catch(() => {});
+    }, 400);
+}
+
+function reapplyPopupSearch(popupId) {
+    const popup = document.getElementById(popupId);
+    if (!popup) return;
+    const input = popup.querySelector('.filter-popup-search-input');
+    if (!input) return;
+    const q = input.value.trim().toLowerCase();
+    if (!q) return;
+    popup.querySelector('.filter-popup-body')?.querySelectorAll('.skill-filter-pill').forEach(pill => {
+        const text = pill.querySelector('span')?.textContent?.toLowerCase() ?? '';
+        pill.style.display = text.includes(q) ? '' : 'none';
+    });
+}
+
+function applyGeometryToPopup(filterName, popup, fallbackRect) {
+    const g = _popupGeometry[filterName];
+    if (g) {
+        popup.style.left   = g.x + 'px';
+        popup.style.top    = g.y + 'px';
+        if (g.w) popup.style.width  = g.w + 'px';
+        if (g.h) popup.style.height = g.h + 'px';
+    } else {
+        popup.style.left = Math.max(0, fallbackRect.left) + 'px';
+        popup.style.top  = (fallbackRect.bottom + 4) + 'px';
+    }
+}
 
 let _dragState = null;
 
 document.addEventListener('mousemove', (e) => {
     if (!_dragState) return;
     _dragState.popup.style.left = (_dragState.startLeft + e.clientX - _dragState.startX) + 'px';
-    _dragState.popup.style.top = (_dragState.startTop + e.clientY - _dragState.startY) + 'px';
+    _dragState.popup.style.top  = (_dragState.startTop  + e.clientY - _dragState.startY) + 'px';
 });
 
-document.addEventListener('mouseup', () => { _dragState = null; });
+document.addEventListener('mouseup', () => {
+    if (_dragState) savePopupGeometry(_dragState.filterName, _dragState.popup);
+    _dragState = null;
+});
 
 export function initFilterPopups() {
+    // Pre-fetch stored geometries (fire & forget — applied when popup opens)
+    loadAllPopupGeometries();
+
     // Toggle popup open/close on button click
     document.querySelectorAll('.filter-summary-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-            const popupId = btn.dataset.popup;
-            const popup = document.getElementById(popupId);
+            const popupId  = btn.dataset.popup;
+            const filterName = btn.dataset.filter;
+            const popup    = document.getElementById(popupId);
             if (!popup) return;
 
             if (popup.style.display === 'flex') {
                 popup.style.display = 'none';
             } else {
-                const rect = btn.getBoundingClientRect();
-                popup.style.left = Math.max(0, rect.left) + 'px';
-                popup.style.top = (rect.bottom + 4) + 'px';
+                applyGeometryToPopup(filterName, popup, btn.getBoundingClientRect());
                 popup.style.display = 'flex';
+                // Reset search on every open
+                const searchInput = popup.querySelector('.filter-popup-search-input');
+                const searchClear = popup.querySelector('.filter-popup-search-clear');
+                if (searchInput) searchInput.value = '';
+                if (searchClear) searchClear.style.visibility = 'hidden';
+                popup.querySelectorAll('.skill-filter-pill').forEach(p => p.style.display = '');
             }
         });
     });
@@ -467,12 +540,49 @@ export function initFilterPopups() {
             const popup = header.closest('.filter-popup');
             _dragState = {
                 popup,
-                startX: e.clientX,
-                startY: e.clientY,
+                filterName: popup.dataset.filter,
+                startX:    e.clientX,
+                startY:    e.clientY,
                 startLeft: parseFloat(popup.style.left) || 0,
-                startTop: parseFloat(popup.style.top) || 0,
+                startTop:  parseFloat(popup.style.top)  || 0,
             };
             e.preventDefault();
+        });
+    });
+
+    // ResizeObserver — save geometry after user resizes popup
+    const resizeObserver = new ResizeObserver(entries => {
+        for (const entry of entries) {
+            const popup = entry.target;
+            if (popup.style.display !== 'flex') continue;
+            savePopupGeometry(popup.dataset.filter, popup);
+        }
+    });
+    document.querySelectorAll('.filter-popup').forEach(p => resizeObserver.observe(p));
+
+    // Search input — live filter pills, X clears
+    document.querySelectorAll('.filter-popup').forEach(popup => {
+        const input   = popup.querySelector('.filter-popup-search-input');
+        const clearBtn = popup.querySelector('.filter-popup-search-clear');
+        const body    = popup.querySelector('.filter-popup-body');
+        if (!input || !body) return;
+
+        function filterPills() {
+            const q = input.value.trim().toLowerCase();
+            clearBtn.style.visibility = q ? 'visible' : 'hidden';
+            body.querySelectorAll('.skill-filter-pill').forEach(pill => {
+                const text = pill.querySelector('span')?.textContent?.toLowerCase() ?? '';
+                pill.style.display = (!q || text.includes(q)) ? '' : 'none';
+            });
+        }
+
+        input.addEventListener('input', filterPills);
+
+        clearBtn.addEventListener('click', () => {
+            input.value = '';
+            clearBtn.style.visibility = 'hidden';
+            body.querySelectorAll('.skill-filter-pill').forEach(p => p.style.display = '');
+            input.focus();
         });
     });
 }

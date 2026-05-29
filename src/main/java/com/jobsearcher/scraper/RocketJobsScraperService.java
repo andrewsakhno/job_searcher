@@ -16,7 +16,6 @@ import org.springframework.web.client.RestTemplate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
 @Service
@@ -130,8 +129,8 @@ public class RocketJobsScraperService implements JobScraper {
         // salary: pick PLN entry first, fall back to first entry
         String salary = parseSalary(node.path("employmentTypes"));
 
-        // skills: requiredSkills[].name
-        String skills = parseSkills(node.path("requiredSkills"));
+        // skills: requiredSkills[].name + languages[].code:level
+        String skills = parseSkillsAndLanguages(node.path("requiredSkills"), node.path("languages"));
 
         String url = BASE_URL + "/oferta-pracy/" + slug;
 
@@ -176,14 +175,30 @@ public class RocketJobsScraperService implements JobScraper {
         return salary;
     }
 
-    private String parseSkills(JsonNode requiredSkills) {
-        if (!requiredSkills.isArray() || requiredSkills.isEmpty()) return null;
+    private String parseSkillsAndLanguages(JsonNode requiredSkills, JsonNode languages) {
+        List<String> allItems = new ArrayList<>();
 
-        String skills = StreamSupport.stream(requiredSkills.spliterator(), false)
-                .map(s -> s.path("name").asText("").trim())
-                .filter(s -> !s.isBlank())
-                .collect(Collectors.joining(", "));
+        if (requiredSkills.isArray()) {
+            StreamSupport.stream(requiredSkills.spliterator(), false)
+                    .map(s -> s.path("name").asText("").trim())
+                    .filter(s -> !s.isBlank())
+                    .forEach(allItems::add);
+        }
 
-        return skills.isBlank() ? null : skills;
+        if (languages.isArray()) {
+            StreamSupport.stream(languages.spliterator(), false)
+                    .map(l -> {
+                        String name = l.path("code").asText("").trim().toLowerCase();
+                        if (name.isBlank()) name = l.path("name").asText("").trim().toLowerCase();
+                        String level = l.path("level").asText("").trim().toLowerCase();
+                        if (name.isBlank()) return "";
+                        return level.isBlank() ? name : name + ":" + level;
+                    })
+                    .filter(s -> !s.isBlank())
+                    .forEach(allItems::add);
+        }
+
+        String result = String.join(", ", allItems);
+        return result.isBlank() ? null : result;
     }
 }

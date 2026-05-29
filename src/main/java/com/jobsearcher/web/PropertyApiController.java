@@ -1,6 +1,7 @@
 package com.jobsearcher.web;
 
 import com.jobsearcher.manager.FilterStateManager;
+import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.*;
 import com.jobsearcher.repository.*;
 import org.springframework.http.HttpStatus;
@@ -25,6 +26,7 @@ public class PropertyApiController {
     private final FilterSourcesRepository sourcesRepo;
     private final FilterActionsRepository actionsRepo;
     private final FilterStateManager filterStateManager;
+    private final JsPropertyManager jsPropertyManager;
 
     public PropertyApiController(FilterTitlesRepository titlesRepo,
                                  FilterSkillsRepository skillsRepo,
@@ -32,7 +34,8 @@ public class PropertyApiController {
                                  FilterCompaniesRepository companiesRepo,
                                  FilterSourcesRepository sourcesRepo,
                                  FilterActionsRepository actionsRepo,
-                                 FilterStateManager filterStateManager) {
+                                 FilterStateManager filterStateManager,
+                                 JsPropertyManager jsPropertyManager) {
         this.titlesRepo = titlesRepo;
         this.skillsRepo = skillsRepo;
         this.locationsRepo = locationsRepo;
@@ -40,6 +43,25 @@ public class PropertyApiController {
         this.sourcesRepo = sourcesRepo;
         this.actionsRepo = actionsRepo;
         this.filterStateManager = filterStateManager;
+        this.jsPropertyManager = jsPropertyManager;
+    }
+
+    @GetMapping("/kv/{key}")
+    public Map<String, String> getKvProperty(@PathVariable String key) {
+        if (!key.startsWith("filter_popup_")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown key: " + key);
+        }
+        String value = jsPropertyManager.findById(key).map(JsProperty::getValue).orElse("");
+        return Map.of("value", value);
+    }
+
+    @PutMapping("/kv/{key}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void setKvProperty(@PathVariable String key, @RequestBody Map<String, String> body) {
+        if (!key.startsWith("filter_popup_")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown key: " + key);
+        }
+        jsPropertyManager.save(new JsProperty(key, body.getOrDefault("value", "")));
     }
 
     public record FilterStateDto(String value, boolean preferred) {}

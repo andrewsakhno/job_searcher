@@ -116,10 +116,13 @@ public class JustJoinItScraperService implements JobScraper {
         String location      = "remote".equalsIgnoreCase(workplaceType) ? "Remote" : city;
         String salary        = parseSalary(node.path("employmentTypes"));
         JsonNode requiredSkills = node.path("requiredSkills");
-        JsonNode languages   = requiredSkills.isArray() && !requiredSkills.isEmpty()
-                ? fetchDetailLanguages(slug)
-                : objectMapper.missingNode();
-        String skills        = parseSkillsAndLanguages(requiredSkills, languages);
+        JsonNode listLanguages  = node.path("languages");
+        JsonNode languages      = listLanguages.isArray() && !listLanguages.isEmpty()
+                ? listLanguages
+                : (requiredSkills.isArray() && !requiredSkills.isEmpty()
+                        ? fetchDetailLanguages(slug)
+                        : objectMapper.missingNode());
+        String skills           = parseSkillsAndLanguages(requiredSkills, languages);
 
         JobPosting job = new JobPosting();
         job.setJobId("justjoinit-" + slug);
@@ -207,7 +210,8 @@ public class JustJoinItScraperService implements JobScraper {
         if (languages.isArray()) {
             StreamSupport.stream(languages.spliterator(), false)
                     .map(l -> {
-                        String name = l.path("name").asText("").trim().toLowerCase();
+                        String name = l.path("code").asText("").trim().toLowerCase();
+                        if (name.isBlank()) name = l.path("name").asText("").trim().toLowerCase();
                         String level = l.path("level").asText("").trim().toLowerCase();
                         if (name.isBlank()) return "";
                         return level.isBlank() ? name : name + ":" + level;
