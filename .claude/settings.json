@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "postgres": {
+      "command": "npx",
+      "args": [
+        "@modelcontextprotocol/server-postgres",
+        "--connection-string",
+        "postgresql://jobsearcher:jobsearcher@localhost:5432/jobsearcher"
+      ]
+    }
+  }
+}

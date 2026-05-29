@@ -1,5 +1,6 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.config.VacanciesColumnsConfig;
 import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
@@ -42,15 +43,18 @@ public class VacanciesController {
     private final JsPropertyManager jsPropertyManager;
     private final VacancySpecService specService;
     private final FilterStateManager filterStateManager;
+    private final VacanciesColumnsConfig columnsConfig;
 
     public VacanciesController(JobPostingManager jobPostingManager,
                                JsPropertyManager jsPropertyManager,
                                VacancySpecService specService,
-                               FilterStateManager filterStateManager) {
+                               FilterStateManager filterStateManager,
+                               VacanciesColumnsConfig columnsConfig) {
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
         this.specService = specService;
         this.filterStateManager = filterStateManager;
+        this.columnsConfig = columnsConfig;
     }
 
     private List<String> resolveFilter(List<String> urlParam, String dbKey) {
@@ -249,6 +253,12 @@ public class VacanciesController {
             rs.preferredCompanyNames(), rs.preferredLocationNames(),
             rs.preferredTitleNames(), rs.preferredSkillNames()));
 
+        Map<String, Boolean> columnVisibility = new java.util.HashMap<>();
+        for (var col : columnsConfig.getColumns()) {
+            columnVisibility.put(col.getTitle(), col.isVisible());
+        }
+        model.addAttribute("columnVisibility", columnVisibility);
+
         return "vacancies";
     }
 
@@ -326,13 +336,19 @@ public class VacanciesController {
                 rs.preferredTitleNames(), rs.preferredSkillNames())
             : Set.of();
 
+        Map<String, Boolean> columnVisibility = new java.util.HashMap<>();
+        for (var col : columnsConfig.getColumns()) {
+            columnVisibility.put(col.getTitle(), col.isVisible());
+        }
+
         return ResponseEntity.ok(new VacanciesPageResponse(
             PageData.of(jobPage),
             new FacetOptions(allLocations, allCompanies, new ArrayList<>(skillSet), allSources),
             preferredHighlightJobIds,
             rs != null ? rs.preferredCompanyNames()  : List.of(),
             rs != null ? rs.preferredLocationNames() : List.of(),
-            rs != null ? rs.preferredSkillNames()    : List.of()
+            rs != null ? rs.preferredSkillNames()    : List.of(),
+            columnVisibility
         ));
     }
 
@@ -349,6 +365,7 @@ public class VacanciesController {
         Set<String> preferredHighlightJobIds,
         List<String> preferredCompanyNames,
         List<String> preferredLocationNames,
-        List<String> preferredSkillNames
+        List<String> preferredSkillNames,
+        Map<String, Boolean> columnVisibility
     ) {}
 }

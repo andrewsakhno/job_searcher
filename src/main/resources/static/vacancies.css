@@ -14,8 +14,8 @@ td.age-3      { background-color: #fde047; }
 td.age-4plus  { background-color: #fbcfe8; }
 
 tr.row-applied,
-tr.row-applied > td { background-color: #d1e7dd !important; }
-tr.row-applied .recruiter-input { background-color: #d1e7dd; }
+tr.row-applied > td { background-color: #cfe2ff !important; }
+tr.row-applied .recruiter-input { background-color: #cfe2ff; }
 tr.row-dismissed td { color: #adb5bd !important; }
 tr.row-dismissed a { color: #adb5bd !important; pointer-events: none; }
 tr.row-dismissed .badge { opacity: 0.4; }
@@ -29,10 +29,10 @@ thead th { position: sticky; top: 0; z-index: 2; }
 .sticky-r { position: sticky; z-index: 1; }
 th.sticky-r  { background: #212529; z-index: 3; }
 td.sticky-r  { background: #fff; }
-tr.row-applied   td.sticky-r { background: #d1e7dd !important; }
+tr.row-applied   td.sticky-r { background: #cfe2ff !important; }
 tr.row-dismissed td.sticky-r { background: #fff; }
 .table-hover tbody tr:hover td.sticky-r { background: #f0f0f0; }
-.table-hover tbody tr.row-applied:hover td.sticky-r { background: #d1e7dd !important; }
+.table-hover tbody tr.row-applied:hover td.sticky-r { background: #cfe2ff !important; }
 .sticky-r-actions   { right: 0;      min-width: 145px; }
 .sticky-r-discovered{ right: 145px;  min-width: 130px; border-left: 1px solid #dee2e6; }
 

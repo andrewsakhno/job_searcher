@@ -30,7 +30,7 @@ createApp({
                 tbody.innerHTML = '';
 
                 data.jobs.content.forEach(job => {
-                    tbody.appendChild(renderJobRow(job));
+                    tbody.appendChild(renderJobRow(job, null, null, data.columnVisibility));
                 });
 
                 currentTempPage = pageNum;

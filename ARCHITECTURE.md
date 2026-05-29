@@ -43,6 +43,7 @@ Thymeleaf templates (HTML) remain in `src/main/resources/templates/`.
 com.jobsearcher
 ├── config/
 │   ├── JobSearcherProperties   — @ConfigurationProperties(prefix="job-searcher")
+│   ├── VacanciesColumnsConfig  — Loads vacancies-columns.yml; exposes column visibility map
 │   ├── RestTemplateConfig      — RestTemplate bean
 │   └── LoggingAspect           — AOP: logs HTTP method+URI for controller handlers (INFO); logs repo operation name+result+timing (DEBUG, enable via logging.level.com.jobsearcher.config.LoggingAspect=DEBUG)
 ├── model/
@@ -211,11 +212,6 @@ Crash recovery: if the drain phase dies, rows stay in staging — the next cycle
 ### Vacancies Page
 ```
 GET /vacancies?keyword=java&page=0
-              &locations=Warsaw&locations=Krakow
-              &companies=Foo&companies=Bar
-              &titles=Senior+Java+Developer&titles=-Junior
-              &skills=Java&skills=Spring
-              &sources=JustJoinIt&sources=LinkedIn
               &actions=apply           # see actions-param rules below
     └── VacanciesController
             ├── keyword present → save to js_properties(active_vacancies_filter)
@@ -318,6 +314,36 @@ job-searcher:
       to-polish:    { label: "Translate to Polish",  text: "..." }
 ```
 
+## Configuration (`vacancies-columns.yml`)
+
+Located at `src/main/resources/vacancies-columns.yml`, defines which columns are visible on the `/vacancies` table:
+
+```yaml
+columns:
+  - title: Title
+    visible: true
+  - title: Company
+    visible: true
+  - title: Location
+    visible: true
+  - title: Salary
+    visible: true
+  - title: Source
+    visible: true
+  - title: Skills
+    visible: true
+  - title: Duplicate
+    visible: true
+  - title: Recruiter
+    visible: false
+  - title: Discovered
+    visible: true
+  - title: Actions
+    visible: true
+```
+
+Loaded by `VacanciesColumnsConfig` component and passed to Thymeleaf model (`columnVisibility` map) and `/api/vacancies/page` JSON response. The `renderJobRow` JavaScript function respects visibility settings for AJAX-rendered rows.
+
 ## UI Features (`vacancies.html`)
 
 - Bootstrap 5.3 dark-navbar layout
@@ -326,11 +352,11 @@ job-searcher:
 - Per-column filters:
   - **Company** — read-only filter row above table shows pills loaded from DB (`GET /api/properties/filter-state/companies`). Clicking any company cell opens include/exclude modal → `POST /api/properties/filter-state/companies` with `{value, preferred}` → AJAX table refresh (no page reload). Red pill = exclude (NOT IN query), green = preferred boost. Removing a pill → `DELETE /api/properties/filter-state/companies/{value}` → refresh pills + table.
   - **Location** — same behavior as Company; DB key `locations`
-  - **Source** — Bootstrap dropdown with a search box and a checkbox list; still URL-param based (`?sources=...`), persisted to DB after 2 s of inactivity
+  - **Source** — Bootstrap dropdown with a search box and a checkbox list; DB-backed, persisted to `filter_sources` table after 2 s of inactivity in the dropdown
   - **Title** — read-only filter row loaded from DB. Each title cell has two inline buttons (+ include = preferred boost, ✗ exclude = NOT LIKE). Stored in DB as `-title` with `preferred` flag. Pill ✕ deletes from DB + AJAX refresh.
   - **Skills** — read-only filter row loaded from DB. Clicking a skill badge opens modal (include = boost, exclude = NOT LIKE). Stored as `-skill` with `preferred` flag. Pill ✕ deletes from DB + AJAX refresh.
   - **Actions** — fixed 2-option checkbox list (`apply`, `delete`); URL-param based, persisted to DB. Unchecking BOTH writes `?actions=none` (sentinel).
-  - Companies/Locations/Titles/Skills state lives in DB only; URL stays clean (only `keyword`, `sources`, `actions`, `page`). Pagination links do NOT carry filter params — on page reload VacanciesController reads filters from DB as defaults.
+  - Companies/Locations/Titles/Skills/Sources state lives in DB only; URL stays clean (only `keyword`, `actions`, `page`). Pagination links do NOT carry filter params — on page reload VacanciesController reads filters from DB as defaults.
   - Source dropdown is positioned with Popper `strategy: fixed` / `boundary: viewport` so it escapes the `.table-responsive` overflow clip
   - `VacancySpecService`: `companies` and `locations` use blacklist logic (NOT IN query). `titles` and `skills` params support `-` prefix for exclude; plain values are include (LIKE-based matching)
 - Keyword filter: title LIKE search, value persisted in `js_properties`

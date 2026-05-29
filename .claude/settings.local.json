@@ -249,7 +249,8 @@
       "Bash(mvn spring-boot:run *)",
       "Bash(timeout 60 bash *)",
       "Bash(docker-compose up *)",
-      "Bash(pkill -f \"mvn\\\\|java\")"
+      "Bash(pkill -f \"mvn\\\\|java\")",
+      "Skill(update-config)"
     ]
   }
 }

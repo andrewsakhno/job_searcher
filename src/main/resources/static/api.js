@@ -76,7 +76,6 @@ export async function refreshNewIndicator() {
     params.getAll('companies').forEach(v => colParams.append('companies', v));
     params.getAll('titles').forEach(v => colParams.append('titles', v));
     params.getAll('skills').forEach(v => colParams.append('skills', v));
-    params.getAll('sources').forEach(v => colParams.append('sources', v));
     params.getAll('actions').forEach(v => colParams.append('actions', v));
     const colStr = colParams.toString();
     try {
@@ -254,7 +253,6 @@ export async function refreshVacanciesTable(page = 0) {
     const url = new URL('/api/vacancies/page', window.location.origin);
     url.searchParams.set('page', String(page));
     if (keyword) url.searchParams.set('keyword', keyword);
-    params.getAll('sources').forEach(v => url.searchParams.append('sources', v));
     params.getAll('actions').forEach(v => url.searchParams.append('actions', v));
 
     const resp = await fetch(url.toString());
@@ -265,7 +263,8 @@ export async function refreshVacanciesTable(page = 0) {
     tbody.innerHTML = '';
     if (data.jobs.content.length === 0) {
         const tr = document.createElement('tr');
-        tr.innerHTML = '<td colspan="10" class="text-center text-muted py-4">No vacancies match the current filters</td>';
+        const colspan = (data.columnVisibility?.Recruiter ?? true) ? 10 : 9;
+        tr.innerHTML = `<td colspan="${colspan}" class="text-center text-muted py-4">No vacancies match the current filters</td>`;
         tbody.appendChild(tr);
     } else {
         const preferredHighlightSet = new Set(data.preferredHighlightJobIds || []);
@@ -274,7 +273,7 @@ export async function refreshVacanciesTable(page = 0) {
             locations: new Set(data.preferredLocationNames || []),
             skills:    new Set(data.preferredSkillNames    || [])
         };
-        data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames)));
+        data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility)));
     }
 
     const statsEl = document.getElementById('vacanciesStats');

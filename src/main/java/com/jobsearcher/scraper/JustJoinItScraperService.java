@@ -115,7 +115,11 @@ public class JustJoinItScraperService implements JobScraper {
         String city          = node.path("city").asText(null);
         String location      = "remote".equalsIgnoreCase(workplaceType) ? "Remote" : city;
         String salary        = parseSalary(node.path("employmentTypes"));
-        String skills        = parseSkillsAndLanguages(node.path("requiredSkills"), node.path("languages"));
+        JsonNode requiredSkills = node.path("requiredSkills");
+        JsonNode languages   = requiredSkills.isArray() && !requiredSkills.isEmpty()
+                ? fetchDetailLanguages(slug)
+                : objectMapper.missingNode();
+        String skills        = parseSkillsAndLanguages(requiredSkills, languages);
 
         JobPosting job = new JobPosting();
         job.setJobId("justjoinit-" + slug);
@@ -129,6 +133,34 @@ public class JustJoinItScraperService implements JobScraper {
         job.setDiscoveredAt(LocalDateTime.now());
         job.setNotified(false);
         return job;
+    }
+
+    private JsonNode fetchDetailLanguages(String slug) {
+        try {
+            String url = API_URL + "/" + slug;
+
+            HttpHeaders headers = new HttpHeaders();
+            headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+            headers.set("Accept", "application/json");
+            headers.set("Referer", BASE_URL + "/job-offer/" + slug);
+
+            ResponseEntity<String> resp = restTemplate.exchange(
+                    url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+
+            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
+                log.warn("JustJoinIt detail: HTTP {} for slug {}", resp.getStatusCode(), slug);
+                return objectMapper.missingNode();
+            }
+
+            JsonNode detail = objectMapper.readTree(resp.getBody());
+            JsonNode languages = detail.path("data").path("languages");
+            if (!languages.isArray()) languages = detail.path("languages");
+            return languages;
+
+        } catch (Exception e) {
+            log.warn("JustJoinIt detail: failed to fetch languages for slug {}", slug, e);
+            return objectMapper.missingNode();
+        }
     }
 
     private String parseSalary(JsonNode employmentTypes) {

@@ -38,7 +38,6 @@
 
             <!-- Keyword filter -->
             <form method="get" action="/vacancies" class="mb-2" id="keywordForm">
-                <input type="hidden" name="sources"   th:each="src : ${selectedSources}"   th:value="${src}">
                 <input type="hidden" name="actions"   th:each="ac  : ${actionsUrlParam}"   th:value="${ac}">
                 <div class="input-group">
                     <input type="text" class="form-control" name="keyword"
@@ -46,19 +45,12 @@
                            placeholder="Filter by title (e.g. Java, Spring)...">
                     <button class="btn btn-primary" type="submit">Filter</button>
                     <a class="btn btn-outline-secondary"
-                       th:href="@{/vacancies(keyword='', sources=${selectedSources}, actions=${actionsUrlParam})}">Clear</a>
+                       th:href="@{/vacancies(keyword='', actions=${actionsUrlParam})}">Clear</a>
                 </div>
             </form>
 
-            <!-- Stats -->
-            <div class="d-flex justify-content-between align-items-center mb-3">
-                <span id="vacanciesStats" class="text-muted small">
-                    Showing <strong th:text="${jobs.numberOfElements}"></strong>
-                    of <strong th:text="${jobs.totalElements}"></strong> vacancies
-                    <span th:if="${not #strings.isEmpty(keyword)}">
-                        for "<strong th:text="${keyword}"></strong>"
-                    </span>
-                </span>
+            <!-- Top right button (Notes toggle) -->
+            <div class="d-flex justify-content-end mb-3">
                 <button id="notesPanelToggle" class="btn btn-sm btn-outline-secondary" title="Панель заметок">
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
                         <path d="M0 3a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3zm5-1v12h9a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H5zm-1 0H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2V2z"/>
@@ -138,6 +130,17 @@
                 </div>
             </div>
 
+            <!-- Stats (above table, right-aligned) -->
+            <div class="text-end mb-2">
+                <span id="vacanciesStats" class="text-muted small">
+                    Showing <strong th:text="${jobs.numberOfElements}"></strong>
+                    of <strong th:text="${jobs.totalElements}"></strong> vacancies
+                    <span th:if="${not #strings.isEmpty(keyword)}">
+                        for "<strong th:text="${keyword}"></strong>"
+                    </span>
+                </span>
+            </div>
+
             <!-- Table -->
             <div id="vacanciesTable" class="table-responsive">
                 <table class="table table-hover align-middle bg-white rounded shadow-sm">
@@ -186,7 +189,7 @@
                             <span>Skills</span>
                         </th>
                         <th></th>
-                        <th>Recruiter</th>
+                        <th th:if="${columnVisibility.get('Recruiter')}">Recruiter</th>
                         <th class="sticky-r sticky-r-discovered">Discovered</th>
                         <th class="sticky-r sticky-r-actions text-center">
                             <span>Actions</span>
@@ -270,7 +273,7 @@
                                th:href="@{/vacancy(id=${job.duplicateOf})}"
                                class="badge bg-warning text-dark text-decoration-none">дубликат</a>
                         </td>
-                        <td>
+                        <td th:if="${columnVisibility.get('Recruiter')}">
                             <input type="text" class="form-control form-control-sm recruiter-input"
                                    th:value="${job.recruiter}"
                                    th:attr="data-id=${job.jobId}"
@@ -299,7 +302,7 @@
                         </td>
                     </tr>
                     <tr th:if="${jobs.totalElements == 0}">
-                        <td colspan="10" class="text-center text-muted py-4">No vacancies match the current filters</td>
+                        <td th:attr="colspan=${columnVisibility.get('Recruiter') ? 10 : 9}" class="text-center text-muted py-4">No vacancies match the current filters</td>
                     </tr>
                     </tbody>
                 </table>
@@ -311,18 +314,18 @@
                  aria-label="Vacancies pagination" style="width:fit-content;margin:1rem auto">
                 <ul class="pagination mb-0">
                     <li class="page-item" th:classappend="${currentPage == 0} ? disabled">
-                        <a class="page-link" th:href="@{/vacancies(page=${currentPage - 1}, keyword=${keyword}, sources=${selectedSources}, actions=${actionsUrlParam})}">&#8592;</a>
+                        <a class="page-link" th:href="@{/vacancies(page=${currentPage - 1}, keyword=${keyword}, actions=${actionsUrlParam})}">&#8592;</a>
                     </li>
                     <li class="page-item page-num-item"
                         th:each="i : ${#numbers.sequence(0, totalPages - 1)}"
                         th:classappend="${i == currentPage} ? active"
                         th:attr="data-page=${i}">
                         <a class="page-link"
-                           th:href="@{/vacancies(page=${i}, keyword=${keyword}, sources=${selectedSources}, actions=${actionsUrlParam})}"
+                           th:href="@{/vacancies(page=${i}, keyword=${keyword}, actions=${actionsUrlParam})}"
                            th:text="${i + 1}"></a>
                     </li>
                     <li class="page-item" th:classappend="${currentPage == totalPages - 1} ? disabled">
-                        <a class="page-link" th:href="@{/vacancies(page=${currentPage + 1}, keyword=${keyword}, sources=${selectedSources}, actions=${actionsUrlParam})}">&#8594;</a>
+                        <a class="page-link" th:href="@{/vacancies(page=${currentPage + 1}, keyword=${keyword}, actions=${actionsUrlParam})}">&#8594;</a>
                     </li>
                 </ul>
             </nav>

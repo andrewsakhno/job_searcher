@@ -138,7 +138,7 @@ export function initTitlesFilter() {
     });
 }
 
-// ---- Column filter dropdowns (sources, actions — still URL-based) ----
+// ---- Column filter dropdowns (actions — URL-based, sources — DB-backed) ----
 
 export function initColumnFilters() {
     document.querySelectorAll('th .col-filter-btn[data-bs-toggle="dropdown"]').forEach(btn => {
@@ -158,19 +158,40 @@ export function initColumnFilters() {
         const itemsEl = dd.querySelector('[data-param]');
         if (!itemsEl) return;
         const param = itemsEl.dataset.param;
-        dd.addEventListener('show.bs.dropdown', () => {
-            if (filterPersistTimers[param]) {
-                clearTimeout(filterPersistTimers[param]);
-                delete filterPersistTimers[param];
-            }
-        });
-        dd.addEventListener('hidden.bs.dropdown', () => {
-            if (filterPersistTimers[param]) clearTimeout(filterPersistTimers[param]);
-            filterPersistTimers[param] = setTimeout(() => {
-                delete filterPersistTimers[param];
-                persistFilterStateValues(param, currentFilterValues(param));
-            }, 2000);
-        });
+
+        // Sources uses DB-backed storage; actions still uses URL-based
+        if (param === 'sources') {
+            dd.addEventListener('hidden.bs.dropdown', () => {
+                if (filterPersistTimers[param]) clearTimeout(filterPersistTimers[param]);
+                filterPersistTimers[param] = setTimeout(async () => {
+                    delete filterPersistTimers[param];
+                    const checked = Array.from(itemsEl.querySelectorAll('.col-filter-cb:checked')).map(el => el.value);
+                    await persistFilterStateValues(param, checked);
+                    updateSourcesActiveClass();
+                    document.dispatchEvent(new CustomEvent('filterChanged'));
+                }, 2000);
+            });
+            dd.addEventListener('show.bs.dropdown', () => {
+                if (filterPersistTimers[param]) {
+                    clearTimeout(filterPersistTimers[param]);
+                    delete filterPersistTimers[param];
+                }
+            });
+        } else {
+            dd.addEventListener('show.bs.dropdown', () => {
+                if (filterPersistTimers[param]) {
+                    clearTimeout(filterPersistTimers[param]);
+                    delete filterPersistTimers[param];
+                }
+            });
+            dd.addEventListener('hidden.bs.dropdown', () => {
+                if (filterPersistTimers[param]) clearTimeout(filterPersistTimers[param]);
+                filterPersistTimers[param] = setTimeout(() => {
+                    delete filterPersistTimers[param];
+                    persistFilterStateValues(param, currentFilterValues(param));
+                }, 2000);
+            });
+        }
     });
 
     function navigateWithParam(name, values) {
@@ -228,16 +249,29 @@ export function initColumnFilters() {
             const cb = e.target;
             if (!cb.classList.contains('col-filter-cb')) return;
             const checked = Array.from(container.querySelectorAll('.col-filter-cb:checked')).map(el => el.value);
-            navigateWithFilterChange(param, checked);
+            // Sources uses DB-backed storage; actions still uses URL-based navigation
+            if (param === 'sources') {
+                // Schedule DB save (will be triggered by dropdown hidden event)
+            } else {
+                navigateWithFilterChange(param, checked);
+            }
         });
     });
 
     document.querySelectorAll('.col-filter-clear').forEach(btn => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
             const menu = btn.closest('.dropdown-menu');
             const itemsEl = menu.querySelector('[data-param]');
             if (!itemsEl) return;
-            navigateWithParam(itemsEl.dataset.param, []);
+            const param = itemsEl.dataset.param;
+            if (param === 'sources') {
+                await persistFilterStateValues(param, []);
+                itemsEl.querySelectorAll('.col-filter-cb').forEach(cb => cb.checked = false);
+                updateSourcesActiveClass();
+                document.dispatchEvent(new CustomEvent('filterChanged'));
+            } else {
+                navigateWithParam(param, []);
+            }
         });
     });
 
@@ -266,20 +300,44 @@ export function initColumnFilters() {
         selAllBtn.type = 'button';
         selAllBtn.className = 'btn btn-sm btn-outline-secondary me-1';
         selAllBtn.textContent = 'sel all';
-        selAllBtn.addEventListener('click', () => {
+        selAllBtn.addEventListener('click', async () => {
             const data = collectFilterEntries(actions.closest('.dropdown-menu'));
             if (!data) return;
-            navigateWithFilterChange(data.param, data.entries.filter(e => e.visible || e.selected).map(e => e.value));
+            const values = data.entries.filter(e => e.visible || e.selected).map(e => e.value);
+            if (data.param === 'sources') {
+                const itemsEl = actions.closest('.dropdown-menu').querySelector('[data-param]');
+                data.entries.forEach(e => {
+                    const cb = itemsEl.querySelector(`.col-filter-cb[value="${e.value}"]`);
+                    if (cb) cb.checked = e.visible || e.selected;
+                });
+                await persistFilterStateValues(data.param, values);
+                updateSourcesActiveClass();
+                document.dispatchEvent(new CustomEvent('filterChanged'));
+            } else {
+                navigateWithFilterChange(data.param, values);
+            }
         });
 
         const invBtn = document.createElement('button');
         invBtn.type = 'button';
         invBtn.className = 'btn btn-sm btn-outline-secondary me-1';
         invBtn.textContent = 'inv sel';
-        invBtn.addEventListener('click', () => {
+        invBtn.addEventListener('click', async () => {
             const data = collectFilterEntries(actions.closest('.dropdown-menu'));
             if (!data) return;
-            navigateWithFilterChange(data.param, data.entries.filter(e => e.visible ? !e.selected : e.selected).map(e => e.value));
+            const values = data.entries.filter(e => e.visible ? !e.selected : e.selected).map(e => e.value);
+            if (data.param === 'sources') {
+                const itemsEl = actions.closest('.dropdown-menu').querySelector('[data-param]');
+                data.entries.forEach(e => {
+                    const cb = itemsEl.querySelector(`.col-filter-cb[value="${e.value}"]`);
+                    if (cb) cb.checked = e.visible ? !e.selected : e.selected;
+                });
+                await persistFilterStateValues(data.param, values);
+                updateSourcesActiveClass();
+                document.dispatchEvent(new CustomEvent('filterChanged'));
+            } else {
+                navigateWithFilterChange(data.param, values);
+            }
         });
 
         actions.insertBefore(selAllBtn, clearBtn);
@@ -327,6 +385,15 @@ function showCellModal(type, value, onInclude, onExclude) {
 function closeSkillModal() {
     document.getElementById('skillModalBackdrop').style.display = 'none';
     document.getElementById('skillModalDialog').style.display = 'none';
+}
+
+function updateSourcesActiveClass() {
+    const itemsEl = document.querySelector('[data-param="sources"]');
+    if (!itemsEl) return;
+    const btn = itemsEl.closest('.dropdown')?.querySelector('[data-bs-toggle="dropdown"]');
+    if (!btn) return;
+    const hasSelected = itemsEl.querySelectorAll('.col-filter-cb:checked').length > 0;
+    btn.classList.toggle('active', hasSelected);
 }
 
 async function persistFilterStateValues(param, values) {

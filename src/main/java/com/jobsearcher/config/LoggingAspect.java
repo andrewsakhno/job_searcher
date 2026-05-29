@@ -57,25 +57,36 @@ public class LoggingAspect {
         }
     }
 
-    @Around("bean(*Repository)")
+    @Around("bean(*Repository) && !execution(* com.*..*RepositoryFactory*.*(..))")
     public Object logRepository(ProceedingJoinPoint pjp) throws Throwable {
+        String methodName = pjp.getSignature().getName();
+        if (isIgnoredMethod(methodName)) {
+            return pjp.proceed();
+        }
+
         String repoName = Arrays.stream(pjp.getTarget().getClass().getInterfaces())
                 .filter(i -> i.getPackageName().startsWith("com.jobsearcher"))
                 .map(Class::getSimpleName)
                 .findFirst()
                 .orElse(pjp.getTarget().getClass().getSimpleName());
-        String method = pjp.getSignature().getName();
 
-        log.debug("[Repo] {}.{}", repoName, method);
+        log.debug("[Repo] {}.{}", repoName, methodName);
         long start = System.currentTimeMillis();
         try {
             Object result = pjp.proceed();
-            log.debug("[Repo] {}.{} → {} ({}ms)", repoName, method, describeResult(result), System.currentTimeMillis() - start);
+            log.debug("[Repo] {}.{} → {} ({}ms)", repoName, methodName, describeResult(result), System.currentTimeMillis() - start);
             return result;
         } catch (Throwable t) {
-            log.warn("[Repo] {}.{} FAILED: {}", repoName, method, t.getMessage());
+            log.warn("[Repo] {}.{} FAILED: {}", repoName, methodName, t.getMessage());
             throw t;
         }
+    }
+
+    private static boolean isIgnoredMethod(String methodName) {
+        return switch (methodName) {
+            case "getObjectType", "getObjectClass", "toString", "hashCode", "equals" -> true;
+            default -> false;
+        };
     }
 
     private static String describeResult(Object result) {

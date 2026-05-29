@@ -33,7 +33,7 @@ export function getAgeDaysClass(discoveredAt) {
     return ageDays <= 0 ? 'age-today' : (ageDays === 1 ? 'age-1' : (ageDays === 2 ? 'age-2' : (ageDays === 3 ? 'age-3' : 'age-4plus')));
 }
 
-export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null) {
+export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null) {
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
@@ -51,6 +51,15 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
             `<span class="badge bg-light text-dark border skill-badge clickable-skill${prefSkills.has(s) ? ' preferred-badge' : ''}" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(s)}</span>`
           ).join('')
         : '<span class="text-muted small">—</span>';
+
+    const recruiterCell = (columnVisibility?.Recruiter ?? true) ? `
+        <td>
+            <input type="text" class="form-control form-control-sm recruiter-input"
+                value="${escapeAttr(job.recruiter || '')}"
+                data-id="${escapeAttr(job.jobId)}"
+                placeholder="Agency / recruiter..."
+                style="min-width:130px">
+        </td>` : '';
 
     tr.innerHTML = `
         <td class="${ageClass}">
@@ -71,13 +80,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         <td><span class="badge bg-secondary">${escapeHtml(job.source || '')}</span></td>
         <td class="skills-cell">${skillsHtml}</td>
         <td>${job.duplicateOf ? `<a href="/vacancy?id=${escapeAttr(job.duplicateOf)}" class="badge bg-warning text-dark text-decoration-none">дубликат</a>` : ''}</td>
-        <td>
-            <input type="text" class="form-control form-control-sm recruiter-input"
-                value="${escapeAttr(job.recruiter || '')}"
-                data-id="${escapeAttr(job.jobId)}"
-                placeholder="Agency / recruiter..."
-                style="min-width:130px">
-        </td>
+        ${recruiterCell}
         <td class="${discoveredCellClass}">
             <strong>${formatDiscoveredTime(job.discoveredAt)}</strong>
         </td>

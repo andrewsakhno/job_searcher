@@ -1,0 +1,6 @@
+{
+  "postgres": {
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://jobsearcher:jobsearcher@localhost:5432/jobsearcher"]
+  }
+}
