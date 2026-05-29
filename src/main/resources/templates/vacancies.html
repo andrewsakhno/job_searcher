@@ -82,52 +82,16 @@
                 </span>
             </div>
 
-            <!-- Titles filter row (read-only) -->
-            <div id="titlesFilterRow" class="mb-1 p-1 border border-light rounded bg-light"
-                 style="display: none;">
-                <div class="d-flex gap-1 align-items-center" style="overflow-x: auto; white-space: nowrap; flex-wrap: nowrap;">
-                    <span class="text-muted small fw-semibold flex-shrink-0">Title:</span>
-                    <div id="titlesFilterPills" class="d-flex gap-1 flex-shrink-0">
-                        <!-- dynamically populated -->
-                    </div>
-                    <button type="button" id="clearTitlesFilterBtn" class="btn btn-sm btn-outline-secondary flex-shrink-0" style="font-size: 0.7rem; padding: 2px 6px;">
-                        Clear
-                    </button>
-                </div>
-            </div>
-
-            <!-- Skills filter row (read-only) -->
-            <div id="skillsFilterRow" class="mb-1 p-1 border border-light rounded bg-light"
-                 style="display: none;">
-                <div class="d-flex gap-1 align-items-center" style="overflow-x: auto; white-space: nowrap; flex-wrap: nowrap;">
-                    <span class="text-muted small fw-semibold flex-shrink-0">Skills:</span>
-                    <div id="skillsFilterPills" class="d-flex gap-1 flex-shrink-0">
-                        <!-- dynamically populated -->
-                    </div>
-                    <button type="button" id="clearSkillsFilterBtn" class="btn btn-sm btn-outline-secondary flex-shrink-0" style="font-size: 0.7rem; padding: 2px 6px;">
-                        Clear
-                    </button>
-                </div>
-            </div>
-
-            <!-- Companies filter row (read-only) -->
-            <div id="companiesFilterRow" class="mb-1 p-1 border border-light rounded bg-light"
-                 style="display: none;">
-                <div class="d-flex gap-1 align-items-center" style="overflow-x: auto; white-space: nowrap; flex-wrap: nowrap;">
-                    <span class="text-muted small fw-semibold flex-shrink-0">Company:</span>
-                    <div id="companiesFilterPills" class="d-flex gap-1 flex-shrink-0"></div>
-                    <button type="button" id="clearCompaniesFilterBtn" class="btn btn-sm btn-outline-secondary flex-shrink-0" style="font-size: 0.7rem; padding: 2px 6px;">Clear</button>
-                </div>
-            </div>
-
-            <!-- Locations filter row (read-only) -->
-            <div id="locationsFilterRow" class="mb-1 p-1 border border-light rounded bg-light"
-                 style="display: none;">
-                <div class="d-flex gap-1 align-items-center" style="overflow-x: auto; white-space: nowrap; flex-wrap: nowrap;">
-                    <span class="text-muted small fw-semibold flex-shrink-0">Location:</span>
-                    <div id="locationsFilterPills" class="d-flex gap-1 flex-shrink-0"></div>
-                    <button type="button" id="clearLocationsFilterBtn" class="btn btn-sm btn-outline-secondary flex-shrink-0" style="font-size: 0.7rem; padding: 2px 6px;">Clear</button>
-                </div>
+            <!-- Filter buttons — click to open draggable popup with pills -->
+            <div class="mb-2 d-flex gap-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
+                        data-filter="titles" data-popup="titlesFilterPopup">Titles: +0 | -0</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
+                        data-filter="skills" data-popup="skillsFilterPopup">Skills: +0 | -0</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
+                        data-filter="companies" data-popup="companiesFilterPopup">Companies: +0 | -0</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
+                        data-filter="locations" data-popup="locationsFilterPopup">Locations: +0 | -0</button>
             </div>
 
             <!-- Stats (above table, right-aligned) -->
@@ -359,6 +323,59 @@
         <button type="button" id="skillModalExclude"
                 class="btn btn-danger"
                 style="flex:1;border-radius:0;">&#10007; Exclude</button>
+    </div>
+</div>
+
+<!-- Filter popups (draggable, resizable) -->
+<div id="titlesFilterPopup" class="filter-popup" style="display:none;">
+    <div class="filter-popup-header">
+        <span>Titles</span>
+        <button class="filter-popup-close" title="Close">&times;</button>
+    </div>
+    <div class="filter-popup-body">
+        <div id="titlesFilterPills" class="d-flex gap-1 flex-wrap"></div>
+    </div>
+    <div class="filter-popup-footer">
+        <button type="button" id="clearTitlesFilterBtn" class="btn btn-sm btn-link text-danger p-0">Clear all</button>
+    </div>
+</div>
+
+<div id="skillsFilterPopup" class="filter-popup" style="display:none;">
+    <div class="filter-popup-header">
+        <span>Skills</span>
+        <button class="filter-popup-close" title="Close">&times;</button>
+    </div>
+    <div class="filter-popup-body">
+        <div id="skillsFilterPills" class="d-flex gap-1 flex-wrap"></div>
+    </div>
+    <div class="filter-popup-footer">
+        <button type="button" id="clearSkillsFilterBtn" class="btn btn-sm btn-link text-danger p-0">Clear all</button>
+    </div>
+</div>
+
+<div id="companiesFilterPopup" class="filter-popup" style="display:none;">
+    <div class="filter-popup-header">
+        <span>Companies</span>
+        <button class="filter-popup-close" title="Close">&times;</button>
+    </div>
+    <div class="filter-popup-body">
+        <div id="companiesFilterPills" class="d-flex gap-1 flex-wrap"></div>
+    </div>
+    <div class="filter-popup-footer">
+        <button type="button" id="clearCompaniesFilterBtn" class="btn btn-sm btn-link text-danger p-0">Clear all</button>
+    </div>
+</div>
+
+<div id="locationsFilterPopup" class="filter-popup" style="display:none;">
+    <div class="filter-popup-header">
+        <span>Locations</span>
+        <button class="filter-popup-close" title="Close">&times;</button>
+    </div>
+    <div class="filter-popup-body">
+        <div id="locationsFilterPills" class="d-flex gap-1 flex-wrap"></div>
+    </div>
+    <div class="filter-popup-footer">
+        <button type="button" id="clearLocationsFilterBtn" class="btn btn-sm btn-link text-danger p-0">Clear all</button>
     </div>
 </div>
 

@@ -212,3 +212,71 @@ th .col-filter-btn.active { color: #ffc107; }
 /* Preferred-match highlight in Discovered column (ageDays <= 3) */
 td.sticky-r-discovered.discovered-preferred-highlight { background-color: #d4edda; }
 .table-hover tbody tr:hover td.sticky-r-discovered.discovered-preferred-highlight { background-color: #c3e6cb; }
+
+/* Filter summary buttons */
+.filter-summary-btn {
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+.filter-summary-btn.active {
+    color: #ffc107 !important;
+    border-color: #ffc107 !important;
+}
+
+/* Filter popups */
+.filter-popup {
+    position: fixed;
+    flex-direction: column;
+    background: #fff;
+    border: 1px solid #dee2e6;
+    border-radius: 8px;
+    z-index: 9000;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    min-width: 200px;
+    min-height: 80px;
+    width: 300px;
+    max-height: 350px;
+    resize: both;
+    overflow: hidden;
+}
+.filter-popup-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 7px 12px;
+    background: #f8f9fa;
+    border-bottom: 1px solid #dee2e6;
+    cursor: move;
+    user-select: none;
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #6c757d;
+}
+.filter-popup-close {
+    background: none;
+    border: none;
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+    color: #6c757d;
+    padding: 0 2px;
+}
+.filter-popup-close:hover { color: #212529; }
+.filter-popup-body {
+    flex: 1;
+    padding: 8px 10px;
+    overflow-y: auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-content: flex-start;
+}
+.filter-popup-footer {
+    flex-shrink: 0;
+    padding: 4px 10px;
+    border-top: 1px solid #dee2e6;
+    text-align: right;
+}

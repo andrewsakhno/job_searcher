@@ -3,7 +3,7 @@
 import { triggerSearch, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, updateRecruiterName, refreshVacanciesTable } from './api.js';
 import { adaptPagination } from './utils.js';
 import { initNotes } from './notes.js';
-import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initColumnFilters } from './filters.js';
+import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initColumnFilters, initFilterPopups } from './filters.js';
 
 function initRecruiterInputs() {
     const inputStates = new Map();
@@ -91,6 +91,7 @@ document.addEventListener('DOMContentLoaded', function () {
     initCompaniesFilter();
     initLocationsFilter();
     initColumnFilters();
+    initFilterPopups();
     initNotes();
     initRecruiterInputs();
     initApplyButtons();

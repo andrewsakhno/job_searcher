@@ -4,25 +4,32 @@ import { getFilterState, addFilterValue, removeFilterValue, clearFilterState } f
 
 // ---- Shared helpers ----
 
-async function loadFilterPills(name, rowId, pillsId) {
+async function loadFilterPills(name, popupId, pillsId) {
     const items = await getFilterState(name);
-    renderPills(name, rowId, pillsId, items);
+    renderPills(name, popupId, pillsId, items);
 }
 
 function displayValue(name, value) {
     return value;
 }
 
-function renderPills(name, rowId, pillsId, items) {
-    const row = document.getElementById(rowId);
+function renderPills(name, popupId, pillsId, items) {
     const container = document.getElementById(pillsId);
-    if (!row || !container) return;
-    if (!items || items.length === 0) {
-        row.style.display = 'none';
-        return;
+    if (!container) return;
+
+    // Update button label with +include | -exclude counts
+    const preferredCount = items ? items.filter(i => i.preferred).length : 0;
+    const excludeCount = items ? items.filter(i => !i.preferred).length : 0;
+    const btn = document.querySelector(`.filter-summary-btn[data-filter="${name}"]`);
+    if (btn) {
+        const label = name.charAt(0).toUpperCase() + name.slice(1);
+        btn.textContent = `${label}: +${preferredCount} | -${excludeCount}`;
+        btn.classList.toggle('active', items && items.length > 0);
     }
-    row.style.display = 'block';
+
     container.innerHTML = '';
+    if (!items || items.length === 0) return;
+
     items.forEach(({value, preferred}) => {
         const pill = document.createElement('div');
         pill.className = 'skill-filter-pill' + (preferred ? ' preferred' : ' exclude');
@@ -33,7 +40,7 @@ function renderPills(name, rowId, pillsId, items) {
         removeSpan.textContent = '×';
         removeSpan.addEventListener('click', async () => {
             await removeFilterValue(name, value);
-            await loadFilterPills(name, rowId, pillsId);
+            await loadFilterPills(name, popupId, pillsId);
             document.dispatchEvent(new CustomEvent('filterChanged'));
         });
         pill.appendChild(span);
@@ -43,33 +50,33 @@ function renderPills(name, rowId, pillsId, items) {
     });
 }
 
-async function addAndRefresh(name, value, preferred, rowId, pillsId) {
+async function addAndRefresh(name, value, preferred, popupId, pillsId) {
     await addFilterValue(name, value, preferred);
-    await loadFilterPills(name, rowId, pillsId);
+    await loadFilterPills(name, popupId, pillsId);
     document.dispatchEvent(new CustomEvent('filterChanged'));
 }
 
-async function clearAndRefresh(name, rowId, pillsId) {
+async function clearAndRefresh(name, popupId, pillsId) {
     await clearFilterState(name);
-    await loadFilterPills(name, rowId, pillsId);
+    await loadFilterPills(name, popupId, pillsId);
     document.dispatchEvent(new CustomEvent('filterChanged'));
 }
 
 // ---- Skills filter ----
 
 export function initSkillsFilter() {
-    loadFilterPills('skills', 'skillsFilterRow', 'skillsFilterPills');
+    loadFilterPills('skills', 'skillsFilterPopup', 'skillsFilterPills');
 
     document.getElementById('clearSkillsFilterBtn')?.addEventListener('click', () => {
-        clearAndRefresh('skills', 'skillsFilterRow', 'skillsFilterPills');
+        clearAndRefresh('skills', 'skillsFilterPopup', 'skillsFilterPills');
     });
 
     document.addEventListener('click', (e) => {
         if (e.target.classList.contains('clickable-skill')) {
             const skill = e.target.dataset.skill;
             showCellModal('skill', skill,
-                () => addAndRefresh('skills', skill, true,  'skillsFilterRow', 'skillsFilterPills'),
-                () => addAndRefresh('skills', skill, false, 'skillsFilterRow', 'skillsFilterPills')
+                () => addAndRefresh('skills', skill, true,  'skillsFilterPopup', 'skillsFilterPills'),
+                () => addAndRefresh('skills', skill, false, 'skillsFilterPopup', 'skillsFilterPills')
             );
         }
     });
@@ -78,7 +85,7 @@ export function initSkillsFilter() {
 // ---- Companies filter ----
 
 export function initCompaniesFilter() {
-    loadFilterPills('companies', 'companiesFilterRow', 'companiesFilterPills');
+    loadFilterPills('companies', 'companiesFilterPopup', 'companiesFilterPills');
 
     document.addEventListener('click', (e) => {
         const td = e.target.closest('.clickable-company');
@@ -86,20 +93,20 @@ export function initCompaniesFilter() {
         const company = td.dataset.company;
         if (!company?.trim()) return;
         showCellModal('company', company,
-            () => addAndRefresh('companies', company, true,  'companiesFilterRow', 'companiesFilterPills'),
-            () => addAndRefresh('companies', company, false, 'companiesFilterRow', 'companiesFilterPills')
+            () => addAndRefresh('companies', company, true,  'companiesFilterPopup', 'companiesFilterPills'),
+            () => addAndRefresh('companies', company, false, 'companiesFilterPopup', 'companiesFilterPills')
         );
     });
 
     document.getElementById('clearCompaniesFilterBtn')?.addEventListener('click', () => {
-        clearAndRefresh('companies', 'companiesFilterRow', 'companiesFilterPills');
+        clearAndRefresh('companies', 'companiesFilterPopup', 'companiesFilterPills');
     });
 }
 
 // ---- Locations filter ----
 
 export function initLocationsFilter() {
-    loadFilterPills('locations', 'locationsFilterRow', 'locationsFilterPills');
+    loadFilterPills('locations', 'locationsFilterPopup', 'locationsFilterPills');
 
     document.addEventListener('click', (e) => {
         const td = e.target.closest('.clickable-location');
@@ -107,20 +114,20 @@ export function initLocationsFilter() {
         const location = td.dataset.location;
         if (!location?.trim()) return;
         showCellModal('location', location,
-            () => addAndRefresh('locations', location, true,  'locationsFilterRow', 'locationsFilterPills'),
-            () => addAndRefresh('locations', location, false, 'locationsFilterRow', 'locationsFilterPills')
+            () => addAndRefresh('locations', location, true,  'locationsFilterPopup', 'locationsFilterPills'),
+            () => addAndRefresh('locations', location, false, 'locationsFilterPopup', 'locationsFilterPills')
         );
     });
 
     document.getElementById('clearLocationsFilterBtn')?.addEventListener('click', () => {
-        clearAndRefresh('locations', 'locationsFilterRow', 'locationsFilterPills');
+        clearAndRefresh('locations', 'locationsFilterPopup', 'locationsFilterPills');
     });
 }
 
 // ---- Titles filter ----
 
 export function initTitlesFilter() {
-    loadFilterPills('titles', 'titlesFilterRow', 'titlesFilterPills');
+    loadFilterPills('titles', 'titlesFilterPopup', 'titlesFilterPills');
 
     document.addEventListener('click', (e) => {
         const btn = e.target.closest('.title-filter-btn');
@@ -128,13 +135,13 @@ export function initTitlesFilter() {
         const title = btn.dataset.title;
         if (!title) return;
         showCellModal('title', title,
-            () => addAndRefresh('titles', title, true,  'titlesFilterRow', 'titlesFilterPills'),
-            () => addAndRefresh('titles', title, false, 'titlesFilterRow', 'titlesFilterPills')
+            () => addAndRefresh('titles', title, true,  'titlesFilterPopup', 'titlesFilterPills'),
+            () => addAndRefresh('titles', title, false, 'titlesFilterPopup', 'titlesFilterPills')
         );
     });
 
     document.getElementById('clearTitlesFilterBtn')?.addEventListener('click', () => {
-        clearAndRefresh('titles', 'titlesFilterRow', 'titlesFilterPills');
+        clearAndRefresh('titles', 'titlesFilterPopup', 'titlesFilterPills');
     });
 }
 
@@ -413,4 +420,59 @@ async function clearAllFilterValues(param) {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({value: ''})
     }).catch(() => {});
+}
+
+// ---- Filter popups (draggable, resizable) ----
+
+let _dragState = null;
+
+document.addEventListener('mousemove', (e) => {
+    if (!_dragState) return;
+    _dragState.popup.style.left = (_dragState.startLeft + e.clientX - _dragState.startX) + 'px';
+    _dragState.popup.style.top = (_dragState.startTop + e.clientY - _dragState.startY) + 'px';
+});
+
+document.addEventListener('mouseup', () => { _dragState = null; });
+
+export function initFilterPopups() {
+    // Toggle popup open/close on button click
+    document.querySelectorAll('.filter-summary-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const popupId = btn.dataset.popup;
+            const popup = document.getElementById(popupId);
+            if (!popup) return;
+
+            if (popup.style.display === 'flex') {
+                popup.style.display = 'none';
+            } else {
+                const rect = btn.getBoundingClientRect();
+                popup.style.left = Math.max(0, rect.left) + 'px';
+                popup.style.top = (rect.bottom + 4) + 'px';
+                popup.style.display = 'flex';
+            }
+        });
+    });
+
+    // X button closes popup
+    document.querySelectorAll('.filter-popup-close').forEach(closeBtn => {
+        closeBtn.addEventListener('click', () => {
+            closeBtn.closest('.filter-popup').style.display = 'none';
+        });
+    });
+
+    // Drag via header
+    document.querySelectorAll('.filter-popup-header').forEach(header => {
+        header.addEventListener('mousedown', (e) => {
+            if (e.target.classList.contains('filter-popup-close')) return;
+            const popup = header.closest('.filter-popup');
+            _dragState = {
+                popup,
+                startX: e.clientX,
+                startY: e.clientY,
+                startLeft: parseFloat(popup.style.left) || 0,
+                startTop: parseFloat(popup.style.top) || 0,
+            };
+            e.preventDefault();
+        });
+    });
 }
