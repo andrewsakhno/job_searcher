@@ -1,0 +1,10 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://postgres:5432/jobsearcher
+    driver-class-name: org.postgresql.Driver
+    username: ${DB_USER:jobsearcher}
+    password: ${DB_PASSWORD:jobsearcher}
+  jpa:
+    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    hibernate:
+      ddl-auto: update

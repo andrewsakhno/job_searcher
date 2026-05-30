@@ -1,6 +1,19 @@
 {
-  "postgres": {
-    "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://jobsearcher:jobsearcher@localhost:5432/jobsearcher"]
+  "mcpServers": {
+    "postgres": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-postgres-server"
+      ],
+      "env": {
+        "PG_HOST": "localhost",
+        "PG_PORT": "5432",
+        "PG_USER": "jobsearcher",
+        "PG_PASSWORD": "jobsearcher",
+        "PG_DATABASE": "jobsearcher"
+      }
+    }
   }
 }
+

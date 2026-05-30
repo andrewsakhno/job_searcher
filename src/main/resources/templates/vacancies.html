@@ -113,6 +113,7 @@
                 <table class="table table-hover align-middle bg-white rounded shadow-sm">
                     <thead class="table-dark">
                     <tr>
+                        <th>id</th>
                         <th>Title</th>
                         <th>Company</th>
                         <th>Location</th>
@@ -196,6 +197,7 @@
                     <tr th:each="job : ${jobs}" th:id="|row-${job.jobId}|"
                         th:classappend="${job.applied} ? 'row-applied' : (${job.dismissed} ? 'row-dismissed' : '')"
                         th:attr="data-url=${job.url}">
+                        <td class="text-muted small" th:text="${job.id}"></td>
                         <td th:with="ageDays=${job.discoveredAt == null ? null : T(java.time.temporal.ChronoUnit).DAYS.between(job.discoveredAt.toLocalDate(), T(java.time.LocalDate).now())}"
                             th:class="${ageDays == null ? '' : (ageDays &lt;= 0 ? 'age-today' : (ageDays == 1 ? 'age-1' : (ageDays == 2 ? 'age-2' : (ageDays == 3 ? 'age-3' : 'age-4plus'))))}">
                             <a th:href="${job.url}" th:text="${job.title}"
@@ -269,7 +271,7 @@
                         </td>
                     </tr>
                     <tr th:if="${jobs.totalElements == 0}">
-                        <td th:attr="colspan=${columnVisibility.get('Recruiter') ? 10 : 9}" class="text-center text-muted py-4">No vacancies match the current filters</td>
+                        <td th:attr="colspan=${columnVisibility.get('Recruiter') ? 11 : 10}" class="text-center text-muted py-4">No vacancies match the current filters</td>
                     </tr>
                     </tbody>
                 </table>

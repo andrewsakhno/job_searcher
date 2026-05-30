@@ -269,7 +269,16 @@
       "PowerShell(cmd /c \"npx -y @modelcontextprotocol/server-postgres postgresql://jobsearcher:jobsearcher@localhost:5432/jobsearcher\" 2>&1 | Select-Object -First 20)",
       "PowerShell(echo \"\" | npx -y @modelcontextprotocol/server-postgres \"postgresql://jobsearcher:jobsearcher@localhost:5432/jobsearcher\" 2>&1 | Select-Object -First 30)",
       "PowerShell(npx -y @modelcontextprotocol/server-postgres --help 2>&1 | Select-Object -First 20)",
-      "PowerShell(Stop-Job *)"
+      "PowerShell(Stop-Job *)",
+      "PowerShell(docker compose ps *)",
+      "Bash(docker compose *)",
+      "Bash(npx --version)",
+      "mcp__postgres__list_tables",
+      "mcp__postgres__query",
+      "mcp__postgres__execute"
     ]
-  }
+  },
+  "enabledMcpjsonServers": [
+    "postgres"
+  ]
 }

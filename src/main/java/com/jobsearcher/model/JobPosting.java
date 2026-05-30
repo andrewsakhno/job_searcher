@@ -11,6 +11,9 @@ import java.time.LocalDateTime;
 @Table(name = "job_postings")
 public class JobPosting {
 
+    @Column(name = "id")
+    private Long id;
+
     @Id
     private String jobId;
     private String title;
@@ -46,6 +49,9 @@ public class JobPosting {
     private String duplicateOf;
 
     public JobPosting() {}
+
+    public Long getId() { return id; }
+    public void setId(Long id) { this.id = id; }
 
     public String getJobId() { return jobId; }
     public void setJobId(String jobId) { this.jobId = jobId; }

@@ -62,6 +62,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         </td>` : '';
 
     tr.innerHTML = `
+        <td class="text-muted small">${job.id != null ? job.id : ''}</td>
         <td class="${ageClass}">
             <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="fw-semibold text-decoration-none">${escapeHtml(job.title || '')}</a>
             <div class="mt-1">

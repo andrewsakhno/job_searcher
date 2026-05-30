@@ -263,7 +263,7 @@ export async function refreshVacanciesTable(page = 0) {
     tbody.innerHTML = '';
     if (data.jobs.content.length === 0) {
         const tr = document.createElement('tr');
-        const colspan = (data.columnVisibility?.Recruiter ?? true) ? 10 : 9;
+        const colspan = (data.columnVisibility?.Recruiter ?? true) ? 11 : 10;
         tr.innerHTML = `<td colspan="${colspan}" class="text-center text-muted py-4">No vacancies match the current filters</td>`;
         tbody.appendChild(tr);
     } else {

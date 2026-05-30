@@ -25,3 +25,10 @@ Never start with broad project exploration if `ARCHITECTURE.md` already describe
 - changes to infrastructure (docker-compose, profiles)
 
 If anything is affected, update `ARCHITECTURE.md` immediately — before reporting the task as complete.
+
+## Database checks via MCP
+
+Use the MCP postgres agent (`mcp__postgres__query` / `mcp__postgres__execute`) to verify DB state automatically — no need to ask the user to run queries manually.
+
+- **Read-only queries** (`SELECT`): run without asking confirmation.
+- **Any mutating operation** (`INSERT`, `UPDATE`, `DELETE`, `ALTER`, `DROP`, `CREATE`, `TRUNCATE`, etc.): show the SQL and ask for explicit confirmation before executing.
