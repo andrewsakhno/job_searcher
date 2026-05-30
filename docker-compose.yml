@@ -10,10 +10,9 @@ services:
     ports:
       - "8080:8080"
     environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/jobsearcher
-      SPRING_DATASOURCE_USERNAME: jobsearcher
-      SPRING_DATASOURCE_PASSWORD: jobsearcher
-      SPRING_JPA_HIBERNATE_DDL_AUTO: update
+      SPRING_PROFILES_ACTIVE: prod
+      DB_USER: jobsearcher
+      DB_PASSWORD: jobsearcher
     restart: unless-stopped
 
   postgres:

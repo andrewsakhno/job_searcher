@@ -34,7 +34,6 @@ public class JobSearchAgentService {
     private final StagingJobRepository stagingRepository;
     private final TelegramNotificationService telegramService;
     private final JobSearcherProperties properties;
-    private final JobFilterService jobFilterService;
 
     private ExecutorService executor;
 
@@ -43,15 +42,13 @@ public class JobSearchAgentService {
                                  SearchRunRepository searchRunRepository,
                                  StagingJobRepository stagingRepository,
                                  TelegramNotificationService telegramService,
-                                 JobSearcherProperties properties,
-                                 JobFilterService jobFilterService) {
+                                 JobSearcherProperties properties) {
         this.scrapers = scrapers;
         this.repository = repository;
         this.searchRunRepository = searchRunRepository;
         this.stagingRepository = stagingRepository;
         this.telegramService = telegramService;
         this.properties = properties;
-        this.jobFilterService = jobFilterService;
     }
 
     @PostConstruct
@@ -129,8 +126,7 @@ public class JobSearchAgentService {
      * picked up by the next drain — so the next run heals itself.
      */
     public int runSearch() {
-        log.info("Starting parallel job search cycle. Filter: \"{}\"",
-                properties.getSearch().getFilter());
+        log.info("Starting parallel job search cycle.");
 
         LocalDateTime runAt = LocalDateTime.now();
 
@@ -180,9 +176,8 @@ public class JobSearchAgentService {
             if (jobs.isEmpty()) continue;
             candidatesTotal += jobs.size();
 
-            List<JobPosting> filtered = jobFilterService.filterAll(jobs, name);
             int savedFromThis = 0;
-            for (JobPosting job : filtered) {
+            for (JobPosting job : jobs) {
                 if (repository.existsById(job.getJobId())) {
                     if (job.getSkills() != null && !job.getSkills().isBlank()) {
                         repository.updateSkillsIfMissing(job.getJobId(), job.getSkills());

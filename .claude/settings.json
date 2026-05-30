@@ -3,8 +3,8 @@
     "postgres": {
       "command": "npx",
       "args": [
+        "-y",
         "@modelcontextprotocol/server-postgres",
-        "--connection-string",
         "postgresql://jobsearcher:jobsearcher@localhost:5432/jobsearcher"
       ]
     }

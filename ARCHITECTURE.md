@@ -90,14 +90,13 @@ com.jobsearcher
 │   └── JsPropertyManager       — @Transactional wrapper for JsPropertyRepository (findById/save)
 ├── service/
 │   ├── JobSearchAgentService   — orchestrates search cycle, saves SearchRun per scraper
-│   ├── JobFilterService        — applies config-based include/exclude rules
 │   ├── VacancySpecService      — builds JPA Specifications (keyword, since, column filters)
 │   └── TelegramNotificationService
 └── web/
     ├── VacanciesController     — GET /vacancies (Thymeleaf)
     ├── JobApiController        — REST /api/jobs/*
     ├── NoteApiController       — REST /api/notes/* (CRUD for user notes)
-    ├── PropertyApiController   — REST /api/properties/* (per-column filter-state persistence)
+    ├── PropertyApiController   — REST /api/properties/* (per-column filter-state persistence); GET/PUT /kv/{key} allows keys with `filter_popup_` prefix or `search_divider_width`
     └── TranslateController     — REST /api/translate/* (Gemini-powered text translation)
 ```
 
@@ -131,6 +130,7 @@ com.jobsearcher
 **Known keys:**
 - `active_vacancies_filter` — last keyword used in the /vacancies search box (persisted across sessions)
 - `filter_popup_titles`, `filter_popup_skills`, `filter_popup_companies`, `filter_popup_locations` — JSON `{x,y,w,h}` geometry for each filter popup; written by `PUT /api/properties/kv/{key}`, read on page load
+- `search_divider_width` — pixel width of the keyword search input group (draggable divider position); integer stored as string; written by `PUT /api/properties/kv/search_divider_width`, read on page load; default 200 px
 
 ### `filter_titles`, `filter_skills`, `filter_locations`, `filter_companies`, `filter_sources`, `filter_actions`
 
@@ -195,7 +195,6 @@ POST /api/jobs/search  (manual)
             └── DRAIN (sequential)
                   for each scraper:
                     ├── StagingJobRepository.readAll(key)       → List<JobPosting>
-                    ├── JobFilterService.shouldInclude()         → filter by config rules
                     ├── JobPostingRepository.existsById()        → same-source dedup (skips already-saved, updates skills if missing)
                     ├── JobPostingRepository.findPrimaryId()     → cross-source dedup (title+company)
                     ├── JobPostingRepository.save()              → persist new (with duplicateOf if detected)
@@ -203,12 +202,6 @@ POST /api/jobs/search  (manual)
                     └── StagingJobRepository.truncate(key)        → DELETE FROM staging_jobs_<key>
 ```
 Crash recovery: if the drain phase dies, rows stay in staging — the next cycle's fan-out logs the leftover count and the drain re-runs over them.
-
-### Filter rules (config-based, applied at scrape time)
-- `job-searcher.search.grab-all` — if `true`, all vacancies are collected without applying any filters (ignores `filter`, `locations`, and `skills` settings). Default `true`.
-- `job-searcher.search.filter` — comma-separated keywords; `-word` excludes, plain word includes (OR logic). Applied over `title + company + skills + location`. Tokens without letters/digits (`.`, `,`, `-`, etc.) are ignored — if no valid tokens remain, the filter is treated as absent and all jobs pass.
-- `job-searcher.search.locations` — same +/- syntax, applied to `location` field.
-- `job-searcher.search.skills` — same +/- syntax, applied to `skills` field (AND logic for includes).
 
 ### Vacancies Page
 ```
@@ -289,11 +282,6 @@ job-searcher:
   telegram:
     token: ${TELEGRAM_BOT_TOKEN:}
     chat-id: ${TELEGRAM_CHAT_ID:}
-  search:
-    filter: "java, spring, developer, ai, -quality, -german"
-    locations: ["-warsaw", "-Lisbon"]
-    skills: []
-    grab-all: true   # if true, collects all vacancies without applying any filters
   schedule:
     enabled: false
     fixed-delay: 3600000           # ms — delay between fixed-delay scheduled cycles
@@ -361,7 +349,7 @@ Loaded by `VacanciesColumnsConfig` component and passed to Thymeleaf model (`col
   - `VacancySpecService`: `companies` and `locations` use blacklist logic (NOT IN query). `titles` and `skills` params support `-` prefix for exclude; plain values are include (LIKE-based matching)
 - Keyword filter: title LIKE search, value persisted in `js_properties`
 - New vacancies indicator (💡 +N added): appears after search if new jobs found; disappears when active filter excludes all of them. State stored in `sessionStorage.lastSearch` (`{count, since: epoch_ms}`); checked via `GET /api/jobs/new-count` on each page load.
-- Row states: normal / applied (green bg) / dismissed (grey, links disabled)
+- Row states: normal / applied (`#cfe2ff` light-blue bg, class `row-applied`) / dismissed (grey, links disabled). Applied and dismissed rows always land in sort-block 1 (non-preferred) because the preferred-boost CASE WHEN requires `NOT applied AND NOT dismissed`; within block 1 secondary sort is `discoveredAt DESC`.
 - **Temporary filters toggle** (above filter rows, Vue.js managed): when enabled, fetches all vacancies from `/api/vacancies/page` (JSON API) without filters and re-renders table rows with Vue; non-matching rows displayed with 35% opacity and grey background (visual indication they don't meet selection criteria). Toggle off restores the original filtered view instantly without page reload. No data modifications; uses virtual DOM for efficient DOM updates
 - Title-column age coloring: first column (Title) cell is tinted by `discoveredAt` age in calendar days vs today — 0=bright green, 1=dim green, 2=light yellow, 3=yellow, 4+=light pink. Computed server-side in Thymeleaf via `ChronoUnit.DAYS.between(discoveredAt.toLocalDate(), LocalDate.now())`. Suppressed for `row-applied` rows (their green bg uses `!important`).
 - Discovered-column preferred highlight: the Discovered cell gets a light-green background (`discovered-preferred-highlight` CSS class) when the vacancy matches any preferred (include) filter value (company exact match, location exact match, title LIKE, or skill exact match in the comma-separated skills field) **and** `ageDays ≤ 3`. Computed server-side in `VacanciesController.computePreferredHighlightJobIds`; the set of matching job IDs is passed to the Thymeleaf model and included in the `/api/vacancies/page` JSON response (`preferredHighlightJobIds`) for AJAX-rendered rows.
@@ -386,4 +374,6 @@ docker-compose.yml
                env: SPRING_JPA_HIBERNATE_DDL_AUTO=update
 ```
 
-Local dev uses `application-postgres.yml` profile with `localhost:5432`.
+Docker runs inside **WSL (Debian)** on Windows 11. The PostgreSQL container is also running there; `localhost:5432` on the Windows host resolves to the WSL instance via WSL2 port forwarding.
+
+Local dev uses `application-postgres.yml` profile with `localhost:5432`. Docker uses `application-prod.yml` profile (`SPRING_PROFILES_ACTIVE=prod`) with `postgres:5432` (Docker Compose service name).

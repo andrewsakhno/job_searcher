@@ -12,16 +12,12 @@ import java.util.Map;
 public class JobSearcherProperties {
 
     private Telegram telegram = new Telegram();
-    private Search search = new Search();
     private Schedule schedule = new Schedule();
     private Scrapers scrapers = new Scrapers();
     private Translate translate = new Translate();
 
     public Telegram getTelegram() { return telegram; }
     public void setTelegram(Telegram telegram) { this.telegram = telegram; }
-
-    public Search getSearch() { return search; }
-    public void setSearch(Search search) { this.search = search; }
 
     public Schedule getSchedule() { return schedule; }
     public void setSchedule(Schedule schedule) { this.schedule = schedule; }
@@ -41,26 +37,6 @@ public class JobSearcherProperties {
 
         public String getChatId() { return chatId; }
         public void setChatId(String chatId) { this.chatId = chatId; }
-    }
-
-    public static class Search {
-        /** Filter: comma-separated words to search in job description. Example: "spring, hibernate, kafka" */
-        private String filter = "";
-        private List<String> locations = new ArrayList<>();
-        private List<String> skills = new ArrayList<>();
-        private boolean grabAll = true;
-
-        public String getFilter() { return filter; }
-        public void setFilter(String filter) { this.filter = filter; }
-
-        public List<String> getLocations() { return locations; }
-        public void setLocations(List<String> locations) { this.locations = locations; }
-
-        public List<String> getSkills() { return skills; }
-        public void setSkills(List<String> skills) { this.skills = skills; }
-
-        public boolean isGrabAll() { return grabAll; }
-        public void setGrabAll(boolean grabAll) { this.grabAll = grabAll; }
     }
 
     public static class Schedule {

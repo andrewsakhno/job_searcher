@@ -46,9 +46,13 @@ public class PropertyApiController {
         this.jsPropertyManager = jsPropertyManager;
     }
 
+    private static boolean isAllowedKvKey(String key) {
+        return key.startsWith("filter_popup_") || key.equals("search_divider_width");
+    }
+
     @GetMapping("/kv/{key}")
     public Map<String, String> getKvProperty(@PathVariable String key) {
-        if (!key.startsWith("filter_popup_")) {
+        if (!isAllowedKvKey(key)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown key: " + key);
         }
         String value = jsPropertyManager.findById(key).map(JsProperty::getValue).orElse("");
@@ -58,7 +62,7 @@ public class PropertyApiController {
     @PutMapping("/kv/{key}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void setKvProperty(@PathVariable String key, @RequestBody Map<String, String> body) {
-        if (!key.startsWith("filter_popup_")) {
+        if (!isAllowedKvKey(key)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown key: " + key);
         }
         jsPropertyManager.save(new JsProperty(key, body.getOrDefault("value", "")));

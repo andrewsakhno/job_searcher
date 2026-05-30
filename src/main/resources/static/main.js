@@ -85,6 +85,78 @@ function initDeleteButtons() {
     });
 }
 
+const SEARCH_DIVIDER_KEY = 'search_divider_width';
+const SEARCH_DIVIDER_MIN = 80;
+const SEARCH_DIVIDER_DEFAULT = 200;
+
+async function initSearchDivider() {
+    const handle = document.getElementById('searchDivider');
+    const inputGroup = document.getElementById('keywordInputGroup');
+    if (!handle || !inputGroup) return;
+
+    const applyWidth = (w) => {
+        inputGroup.style.width = w + 'px';
+        inputGroup.style.flexShrink = '0';
+    };
+
+    let savedWidth = SEARCH_DIVIDER_DEFAULT;
+    try {
+        const resp = await fetch('/api/properties/kv/' + SEARCH_DIVIDER_KEY);
+        if (resp.ok) {
+            const data = await resp.json();
+            const w = parseInt(data.value, 10);
+            if (!isNaN(w) && w >= SEARCH_DIVIDER_MIN) savedWidth = w;
+        }
+    } catch (e) {}
+    applyWidth(savedWidth);
+
+    let startX, startWidth;
+
+    handle.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        handle.setPointerCapture(e.pointerId);
+        startX = e.clientX;
+        startWidth = inputGroup.offsetWidth;
+        handle.classList.add('dragging');
+        document.body.style.userSelect = 'none';
+    });
+
+    handle.addEventListener('pointermove', (e) => {
+        if (!handle.hasPointerCapture(e.pointerId)) return;
+        applyWidth(Math.max(SEARCH_DIVIDER_MIN, startWidth + (e.clientX - startX)));
+    });
+
+    const onDragEnd = (e) => {
+        if (!handle.hasPointerCapture(e.pointerId)) return;
+        handle.releasePointerCapture(e.pointerId);
+        handle.classList.remove('dragging');
+        document.body.style.userSelect = '';
+        const finalWidth = Math.max(SEARCH_DIVIDER_MIN, startWidth + (e.clientX - startX));
+        fetch('/api/properties/kv/' + SEARCH_DIVIDER_KEY, {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({value: String(finalWidth)})
+        }).catch(() => {});
+    };
+    handle.addEventListener('pointerup', onDragEnd);
+    handle.addEventListener('pointercancel', onDragEnd);
+}
+
+function initKeywordInput() {
+    const input = document.querySelector('#keywordForm input[name="keyword"]');
+    const form = document.getElementById('keywordForm');
+    if (!input || !form) return;
+
+    let emptyTimer = null;
+
+    input.addEventListener('input', () => {
+        clearTimeout(emptyTimer);
+        if (input.value === '') {
+            emptyTimer = setTimeout(() => form.submit(), 2000);
+        }
+    });
+}
+
 document.addEventListener('DOMContentLoaded', function () {
     initSkillsFilter();
     initTitlesFilter();
@@ -104,6 +176,11 @@ document.addEventListener('DOMContentLoaded', function () {
     window.addEventListener('resize', adaptPagination);
 
     document.addEventListener('filterChanged', () => refreshVacanciesTable(0));
+
+    document.getElementById('refreshTableBtn')?.addEventListener('click', () => refreshVacanciesTable(0));
+
+    initSearchDivider();
+    initKeywordInput();
 });
 
 // Make triggerSearch globally accessible for inline onclick handler

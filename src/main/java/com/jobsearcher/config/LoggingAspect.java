@@ -84,7 +84,7 @@ public class LoggingAspect {
 
     private static boolean isIgnoredMethod(String methodName) {
         return switch (methodName) {
-            case "getObjectType", "getObjectClass", "toString", "hashCode", "equals" -> true;
+            case "getObjectType", "getObjectClass", "toString", "hashCode", "equals", "isSingleton" -> true;
             default -> false;
         };
     }

@@ -36,28 +36,6 @@
         <!-- Main content -->
         <div style="flex:1; min-width:0;">
 
-            <!-- Keyword filter -->
-            <form method="get" action="/vacancies" class="mb-2" id="keywordForm">
-                <input type="hidden" name="actions"   th:each="ac  : ${actionsUrlParam}"   th:value="${ac}">
-                <div class="input-group">
-                    <input type="text" class="form-control" name="keyword"
-                           th:value="${keyword}"
-                           placeholder="Filter by title (e.g. Java, Spring)...">
-                    <button class="btn btn-primary" type="submit">Filter</button>
-                    <a class="btn btn-outline-secondary"
-                       th:href="@{/vacancies(keyword='', actions=${actionsUrlParam})}">Clear</a>
-                </div>
-            </form>
-
-            <!-- Top right button (Notes toggle) -->
-            <div class="d-flex justify-content-end mb-3">
-                <button id="notesPanelToggle" class="btn btn-sm btn-outline-secondary" title="Панель заметок">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
-                        <path d="M0 3a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3zm5-1v12h9a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H5zm-1 0H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2V2z"/>
-                    </svg>
-                </button>
-            </div>
-
             <!-- Warning: saved column filters hide all results -->
             <div th:if="${jobs.totalElements == 0 and (!selectedSkills.empty or !selectedLocations.empty or !selectedCompanies.empty or !selectedTitleFilters.empty or !selectedSources.empty)}"
                  class="alert alert-warning d-flex justify-content-between align-items-center py-2 mb-2" role="alert">
@@ -83,26 +61,51 @@
             </div>
 
             <!-- Filter buttons — click to open draggable popup with pills -->
-            <div class="mb-2 d-flex gap-2">
-                <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
-                        data-filter="titles" data-popup="titlesFilterPopup">Titles: +0 | -0</button>
-                <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
-                        data-filter="skills" data-popup="skillsFilterPopup">Skills: +0 | -0</button>
-                <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
-                        data-filter="companies" data-popup="companiesFilterPopup">Companies: +0 | -0</button>
-                <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
-                        data-filter="locations" data-popup="locationsFilterPopup">Locations: +0 | -0</button>
+            <div class="mb-2 d-flex gap-2 align-items-center" id="filterBarRow">
+                <form method="get" action="/vacancies" id="keywordForm" class="d-flex">
+                    <input type="hidden" name="actions" th:each="ac : ${actionsUrlParam}" th:value="${ac}">
+                    <div class="input-group input-group-sm" id="keywordInputGroup">
+                        <input type="text" class="form-control" name="keyword"
+                               th:value="${keyword}"
+                               placeholder="Filter by title...">
+                        <button class="btn btn-primary btn-sm" type="submit">Filter</button>
+                    </div>
+                </form>
+                <div id="searchDivider" class="search-divider-handle" title="Drag to resize search field"></div>
+                <div id="filterBtnsGroup" class="d-flex gap-2">
+                    <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
+                            data-filter="titles" data-popup="titlesFilterPopup">Titles: +0 | -0</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
+                            data-filter="skills" data-popup="skillsFilterPopup">Skills: +0 | -0</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
+                            data-filter="companies" data-popup="companiesFilterPopup">Companies: +0 | -0</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
+                            data-filter="locations" data-popup="locationsFilterPopup">Locations: +0 | -0</button>
+                </div>
             </div>
 
-            <!-- Stats (above table, right-aligned) -->
-            <div class="text-end mb-2">
-                <span id="vacanciesStats" class="text-muted small">
-                    Showing <strong th:text="${jobs.numberOfElements}"></strong>
-                    of <strong th:text="${jobs.totalElements}"></strong> vacancies
-                    <span th:if="${not #strings.isEmpty(keyword)}">
-                        for "<strong th:text="${keyword}"></strong>"
+            <!-- Stats row: refresh on left, stats + notes on right -->
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <button id="refreshTableBtn" class="btn btn-sm btn-outline-secondary" title="Обновить таблицу">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
+                        <path fill-rule="evenodd" d="M8 3a5 5 0 1 0 4.546 2.914.5.5 0 0 1 .908-.417A6 6 0 1 1 8 2v1z"/>
+                        <path d="M8 4.466V.534a.25.25 0 0 1 .41-.192l2.36 1.966c.12.1.12.284 0 .384L8.41 4.658A.25.25 0 0 1 8 4.466z"/>
+                    </svg>
+                </button>
+                <div class="d-flex align-items-center gap-2">
+                    <span id="vacanciesStats" class="text-muted small">
+                        Showing <strong th:text="${jobs.numberOfElements}"></strong>
+                        of <strong th:text="${jobs.totalElements}"></strong> vacancies
+                        <span th:if="${not #strings.isEmpty(keyword)}">
+                            for "<strong th:text="${keyword}"></strong>"
+                        </span>
                     </span>
-                </span>
+                    <button id="notesPanelToggle" class="btn btn-sm btn-outline-secondary" title="Панель заметок">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
+                            <path d="M0 3a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3zm5-1v12h9a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H5zm-1 0H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2V2z"/>
+                        </svg>
+                    </button>
+                </div>
             </div>
 
             <!-- Table -->
