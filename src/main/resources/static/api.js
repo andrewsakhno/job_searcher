@@ -61,7 +61,7 @@ export async function refreshUnprocessed() {
 export function showNewIndicator(count) {
     const el = document.getElementById('newJobsIndicator');
     document.getElementById('newJobsCount').textContent = '+' + count + ' added';
-    el.classList.remove('d-flex');
+    el.classList.remove('d-none');
     el.classList.add('d-flex');
 }
 
