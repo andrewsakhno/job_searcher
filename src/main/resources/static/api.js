@@ -280,7 +280,7 @@ export async function refreshVacanciesTable(page = 0) {
 
     const statsEl = document.getElementById('vacanciesStats');
     if (statsEl) {
-        statsEl.innerHTML = `Showing <strong>${data.jobs.numberOfElements}</strong> of <strong>${data.jobs.totalElements}</strong> vacancies`
+        statsEl.innerHTML = `Showing <strong>${data.jobs.content.length}</strong> of <strong>${data.jobs.totalElements}</strong> vacancies`
             + (keyword ? ` for "<strong>${escapeHtml(keyword)}</strong>"` : '');
     }
 
