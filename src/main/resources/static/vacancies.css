@@ -111,6 +111,9 @@ th .col-filter-btn.active { color: #ffc107; }
     padding: 1px 6px;
     font-size: 0.72rem;
 }
+.skill-badge.language-skill:not(.preferred-badge) {
+    border-color: #fde68a !important;
+}
 .clickable-skill:hover {
     background-color: #e9ecef !important;
     box-shadow: 0 0 4px rgba(0, 0, 0, 0.1);
@@ -196,8 +199,8 @@ th .col-filter-btn.active { color: #ffc107; }
     background: #198754;
 }
 .title-pill {
-    background: transparent;
-    color: inherit;
+    background: #e9ecef;
+    color: #495057;
 }
 .title-pill.preferred {
     background: #d1e7dd;

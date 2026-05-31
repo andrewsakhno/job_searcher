@@ -97,6 +97,19 @@ public class VacanciesController {
             .collect(Collectors.toSet());
     }
 
+    private Set<String> computePreferredTitleMatchJobIds(List<JobPosting> jobs, List<String> preferredTitles) {
+        if (preferredTitles.isEmpty()) return Set.of();
+        return jobs.stream()
+            .filter(job -> {
+                if (job.getTitle() == null) return false;
+                String titleLower = job.getTitle().toLowerCase();
+                for (String t : preferredTitles) if (titleLower.contains(t.toLowerCase())) return true;
+                return false;
+            })
+            .map(JobPosting::getJobId)
+            .collect(Collectors.toSet());
+    }
+
     private record ResolvedSpec(
         Specification<JobPosting> spec,
         Sort sort,
@@ -261,6 +274,8 @@ public class VacanciesController {
             jobPage.getContent(),
             rs.preferredCompanyNames(), rs.preferredLocationNames(),
             rs.preferredTitleNames(), rs.preferredSkillNames()));
+        model.addAttribute("preferredTitleMatchJobIds", computePreferredTitleMatchJobIds(
+            jobPage.getContent(), rs.preferredTitleNames()));
 
         Map<String, Boolean> columnVisibility = new java.util.HashMap<>();
         for (var col : columnsConfig.getColumns()) {
@@ -346,6 +361,9 @@ public class VacanciesController {
                 rs.preferredCompanyNames(), rs.preferredLocationNames(),
                 rs.preferredTitleNames(), rs.preferredSkillNames())
             : Set.of();
+        Set<String> preferredTitleJobIds = (rs != null)
+            ? computePreferredTitleMatchJobIds(jobPage.getContent(), rs.preferredTitleNames())
+            : Set.of();
 
         Map<String, Boolean> columnVisibility = new java.util.HashMap<>();
         for (var col : columnsConfig.getColumns()) {
@@ -356,6 +374,7 @@ public class VacanciesController {
             PageData.of(jobPage),
             new FacetOptions(allLocations, allCompanies, new ArrayList<>(skillSet), allSources),
             preferredHighlightJobIds,
+            preferredTitleJobIds,
             rs != null ? rs.preferredCompanyNames()   : List.of(),
             rs != null ? rs.preferredLocationNames()  : List.of(),
             rs != null ? rs.preferredSkillNames()     : List.of(),
@@ -375,6 +394,7 @@ public class VacanciesController {
         PageData<JobPosting> jobs,
         FacetOptions facets,
         Set<String> preferredHighlightJobIds,
+        Set<String> preferredTitleJobIds,
         List<String> preferredCompanyNames,
         List<String> preferredLocationNames,
         List<String> preferredSkillNames,

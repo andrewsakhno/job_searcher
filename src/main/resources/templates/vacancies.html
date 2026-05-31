@@ -205,7 +205,7 @@
                             <a th:href="${job.url}" th:text="${job.title}"
                                target="_blank" rel="noopener noreferrer"
                                class="skill-filter-pill title-pill text-decoration-none"
-                               th:classappend="${preferredHighlightJobIds.contains(job.jobId)} ? ' preferred' : ''"></a>
+                               th:classappend="${preferredTitleMatchJobIds.contains(job.jobId)} ? ' preferred' : ''"></a>
                             <div class="mt-1">
                                 <button type="button" class="title-filter-btn"
                                         th:attr="data-title=${job.title}" title="Add to filter">&#9660;</button>
@@ -236,7 +236,7 @@
                             <span th:if="${job.skills != null and !#strings.isEmpty(job.skills)}">
                                 <span th:each="skill : ${#strings.arraySplit(job.skills, ',')}"
                                       class="badge bg-light text-dark border skill-badge clickable-skill"
-                                      th:classappend="${preferredSkillNames.contains(#strings.toLowerCase(#strings.trim(skill)))} ? 'preferred-badge' : ''"
+                                      th:classappend="${(preferredSkillNames.contains(#strings.toLowerCase(#strings.trim(skill))) ? 'preferred-badge' : '') + (#strings.toLowerCase(#strings.trim(skill)).matches('.+:([abc][12]|native)') ? ' language-skill' : '')}"
                                       style="cursor: pointer;"
                                       th:attr="data-skill=${#strings.trim(skill)}"
                                       th:text="${#strings.toUpperCase(#strings.trim(skill))}"></span>

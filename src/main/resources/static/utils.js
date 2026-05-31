@@ -27,13 +27,17 @@ export function formatDiscoveredTime(discoveredAt) {
     return mins === 0 ? 'today ' + hours + 'h ago' : 'today ' + hours + 'h ' + mins + 'm ago';
 }
 
+function isLanguageSkill(skill) {
+    return /:[abc][12]$/i.test(skill) || /:native$/i.test(skill);
+}
+
 export function getAgeDaysClass(discoveredAt) {
     if (!discoveredAt) return '';
     const ageDays = Math.floor((Date.now() - new Date(discoveredAt).getTime()) / (1000 * 60 * 60 * 24));
     return ageDays <= 0 ? 'age-today' : (ageDays === 1 ? 'age-1' : (ageDays === 2 ? 'age-2' : (ageDays === 3 ? 'age-3' : 'age-4plus')));
 }
 
-export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null) {
+export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null) {
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
@@ -48,9 +52,10 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
     const excLocations  = preferredNames?.excludedLocations ?? new Set();
     const prefSkills    = preferredNames?.skills    ?? new Set();
     const skillsHtml = job.skills
-        ? job.skills.split(',').map(s => s.trim()).filter(Boolean).map(s =>
-            `<span class="badge bg-light text-dark border skill-badge clickable-skill${prefSkills.has(s.toLowerCase()) ? ' preferred-badge' : ''}" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(s.toUpperCase())}</span>`
-          ).join('')
+        ? job.skills.split(',').map(s => s.trim()).filter(Boolean).map(s => {
+            const cls = (prefSkills.has(s.toLowerCase()) ? ' preferred-badge' : '') + (isLanguageSkill(s) ? ' language-skill' : '');
+            return `<span class="badge bg-light text-dark border skill-badge clickable-skill${cls}" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(s.toUpperCase())}</span>`;
+          }).join('')
         : '<span class="text-muted small">—</span>';
 
     const recruiterCell = (columnVisibility?.Recruiter ?? true) ? `
@@ -65,7 +70,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
     tr.innerHTML = `
         <td class="text-muted small${ageClass ? ' ' + ageClass : ''}">${job.id != null ? job.id : ''}</td>
         <td>
-            <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="skill-filter-pill title-pill text-decoration-none${preferredHighlightSet?.has(job.jobId) ? ' preferred' : ''}">${escapeHtml(job.title || '')}</a>
+            <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="skill-filter-pill title-pill text-decoration-none${preferredTitleJobIds?.has(job.jobId) ? ' preferred' : ''}">${escapeHtml(job.title || '')}</a>
             <div class="mt-1">
                 <button type="button" class="title-filter-btn" data-title="${escapeAttr(job.title || '')}" title="Add to filter">&#9660;</button>
             </div>

@@ -268,13 +268,14 @@ export async function refreshVacanciesTable(page = 0) {
         tbody.appendChild(tr);
     } else {
         const preferredHighlightSet = new Set(data.preferredHighlightJobIds || []);
+        const preferredTitleJobIds  = new Set(data.preferredTitleJobIds     || []);
         const preferredNames = {
             companies:        new Set(data.preferredCompanyNames   || []),
             locations:        new Set(data.preferredLocationNames  || []),
             skills:           new Set(data.preferredSkillNames     || []),
             excludedLocations: new Set(data.excludedLocationNames  || [])
         };
-        data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility)));
+        data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds)));
     }
 
     const statsEl = document.getElementById('vacanciesStats');
