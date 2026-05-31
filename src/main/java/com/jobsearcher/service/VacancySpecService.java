@@ -39,7 +39,20 @@ public class VacancySpecService {
         }
 
         if (selectedLocations != null && !selectedLocations.isEmpty()) {
-            specs.add((root, query, cb) -> cb.not(root.get("location").in(selectedLocations)));
+            specs.add((root, query, cb) -> {
+                // Single-token location excluded directly
+                Predicate simpleExcluded = root.get("location").in(selectedLocations);
+                // Compound "A, B" location: excluded only when BOTH tokens are excluded
+                Expression<Integer> commaPos = cb.function("strpos", Integer.class,
+                        root.<String>get("location"), cb.literal(", "));
+                Predicate hasComma = cb.greaterThan(commaPos, 0);
+                Expression<String> part1 = cb.function("split_part", String.class,
+                        root.<String>get("location"), cb.literal(", "), cb.literal(1));
+                Expression<String> part2 = cb.function("split_part", String.class,
+                        root.<String>get("location"), cb.literal(", "), cb.literal(2));
+                Predicate compoundExcluded = cb.and(hasComma, part1.in(selectedLocations), part2.in(selectedLocations));
+                return cb.not(cb.or(simpleExcluded, compoundExcluded));
+            });
         }
 
         if (selectedCompanies != null && !selectedCompanies.isEmpty()) {
@@ -186,7 +199,10 @@ public class VacancySpecService {
                 preferredCompanies.forEach(c -> boostPreds.add(cb.equal(root.get("company"), c)));
             }
             if (preferredLocations != null) {
-                preferredLocations.forEach(l -> boostPreds.add(cb.equal(root.get("location"), l)));
+                preferredLocations.forEach(l -> boostPreds.add(cb.or(
+                        cb.equal(root.get("location"), l),
+                        cb.like(root.<String>get("location"), l + ", %"),
+                        cb.like(root.<String>get("location"), "%, " + l))));
             }
 
             Predicate notApplied   = cb.or(cb.isNull(root.get("applied")),   cb.isFalse(root.get("applied")));

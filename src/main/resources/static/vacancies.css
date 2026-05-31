@@ -195,10 +195,22 @@ th .col-filter-btn.active { color: #ffc107; }
 .skill-filter-pill.preferred {
     background: #198754;
 }
+.title-pill {
+    background: transparent;
+    color: inherit;
+}
+.title-pill.preferred {
+    background: #d1e7dd;
+    color: #000;
+}
 .preferred-badge {
     background-color: #d1e7dd !important;
     border-color: #a3cfbb !important;
     color: #0a3622 !important;
+}
+.excluded-location-badge {
+    background-color: rgba(220, 53, 69, 0.15) !important;
+    border-color: rgba(220, 53, 69, 0.4) !important;
 }
 .skill-filter-pill .remove-pill {
     cursor: pointer;

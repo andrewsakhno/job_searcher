@@ -45,10 +45,11 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         + (preferredHighlightSet?.has(job.jobId) ? ' discovered-preferred-highlight' : '');
     const prefCompanies = preferredNames?.companies ?? new Set();
     const prefLocations = preferredNames?.locations ?? new Set();
+    const excLocations  = preferredNames?.excludedLocations ?? new Set();
     const prefSkills    = preferredNames?.skills    ?? new Set();
     const skillsHtml = job.skills
         ? job.skills.split(',').map(s => s.trim()).filter(Boolean).map(s =>
-            `<span class="badge bg-light text-dark border skill-badge clickable-skill${prefSkills.has(s) ? ' preferred-badge' : ''}" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(s)}</span>`
+            `<span class="badge bg-light text-dark border skill-badge clickable-skill${prefSkills.has(s.toLowerCase()) ? ' preferred-badge' : ''}" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(s.toUpperCase())}</span>`
           ).join('')
         : '<span class="text-muted small">—</span>';
 
@@ -62,9 +63,9 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         </td>` : '';
 
     tr.innerHTML = `
-        <td class="text-muted small">${job.id != null ? job.id : ''}</td>
-        <td class="${ageClass}">
-            <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="fw-semibold text-decoration-none">${escapeHtml(job.title || '')}</a>
+        <td class="text-muted small${ageClass ? ' ' + ageClass : ''}">${job.id != null ? job.id : ''}</td>
+        <td>
+            <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="skill-filter-pill title-pill text-decoration-none${preferredHighlightSet?.has(job.jobId) ? ' preferred' : ''}">${escapeHtml(job.title || '')}</a>
             <div class="mt-1">
                 <button type="button" class="title-filter-btn" data-title="${escapeAttr(job.title || '')}" title="Add to filter">&#9660;</button>
             </div>
@@ -72,9 +73,11 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         <td class="clickable-company" data-company="${escapeAttr(job.company || '')}">
             <span class="company-badge${prefCompanies.has(job.company || '') ? ' preferred-badge' : ''}">${escapeHtml(job.company || '')}</span>
         </td>
-        <td class="clickable-location" data-location="${escapeAttr(job.location || '')}">
-            <span class="location-badge${prefLocations.has(job.location || '') ? ' preferred-badge' : ''}">${escapeHtml(job.location || '')}</span>
-        </td>
+        <td>${(job.location || '').split(', ').filter(Boolean).map(token => {
+            const cls = prefLocations.has(token) ? ' preferred-badge'
+                      : (excLocations.has(token) ? ' excluded-location-badge' : '');
+            return `<span class="location-badge clickable-location${cls}" data-location="${escapeAttr(token)}">${escapeHtml(token)}</span>`;
+        }).join('')}</td>
         <td>
             ${job.salary ? `<span class="badge bg-success salary-badge">${escapeHtml(job.salary)}</span>` : '<span class="text-muted small">—</span>'}
         </td>

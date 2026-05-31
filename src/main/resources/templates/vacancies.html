@@ -197,12 +197,15 @@
                     <tr th:each="job : ${jobs}" th:id="|row-${job.jobId}|"
                         th:classappend="${job.applied} ? 'row-applied' : (${job.dismissed} ? 'row-dismissed' : '')"
                         th:attr="data-url=${job.url}">
-                        <td class="text-muted small" th:text="${job.id}"></td>
-                        <td th:with="ageDays=${job.discoveredAt == null ? null : T(java.time.temporal.ChronoUnit).DAYS.between(job.discoveredAt.toLocalDate(), T(java.time.LocalDate).now())}"
-                            th:class="${ageDays == null ? '' : (ageDays &lt;= 0 ? 'age-today' : (ageDays == 1 ? 'age-1' : (ageDays == 2 ? 'age-2' : (ageDays == 3 ? 'age-3' : 'age-4plus'))))}">
+                        <td class="text-muted small"
+                            th:with="ageDays=${job.discoveredAt == null ? null : T(java.time.temporal.ChronoUnit).DAYS.between(job.discoveredAt.toLocalDate(), T(java.time.LocalDate).now())}"
+                            th:classappend="${ageDays == null ? '' : (ageDays &lt;= 0 ? ' age-today' : (ageDays == 1 ? ' age-1' : (ageDays == 2 ? ' age-2' : (ageDays == 3 ? ' age-3' : ' age-4plus'))))}"
+                            th:text="${job.id}"></td>
+                        <td>
                             <a th:href="${job.url}" th:text="${job.title}"
                                target="_blank" rel="noopener noreferrer"
-                               class="fw-semibold text-decoration-none"></a>
+                               class="skill-filter-pill title-pill text-decoration-none"
+                               th:classappend="${preferredHighlightJobIds.contains(job.jobId)} ? ' preferred' : ''"></a>
                             <div class="mt-1">
                                 <button type="button" class="title-filter-btn"
                                         th:attr="data-title=${job.title}" title="Add to filter">&#9660;</button>
@@ -213,10 +216,14 @@
                                   th:classappend="${preferredCompanyNames.contains(job.company)} ? 'preferred-badge' : ''"
                                   th:text="${job.company}"></span>
                         </td>
-                        <td class="clickable-location" th:attr="data-location=${job.location}">
-                            <span class="location-badge"
-                                  th:classappend="${preferredLocationNames.contains(job.location)} ? 'preferred-badge' : ''"
-                                  th:text="${job.location}"></span>
+                        <td>
+                            <th:block th:if="${job.location != null}">
+                                <span th:each="locToken : ${job.location.split(', ')}"
+                                      class="location-badge clickable-location"
+                                      th:attr="data-location=${locToken}"
+                                      th:classappend="${preferredLocationNames.contains(locToken)} ? ' preferred-badge' : (${excludedLocationNames.contains(locToken)} ? ' excluded-location-badge' : '')"
+                                      th:text="${locToken}"></span>
+                            </th:block>
                         </td>
                         <td>
                             <span th:if="${job.salary != null and !#strings.isEmpty(job.salary)}"
@@ -229,10 +236,10 @@
                             <span th:if="${job.skills != null and !#strings.isEmpty(job.skills)}">
                                 <span th:each="skill : ${#strings.arraySplit(job.skills, ',')}"
                                       class="badge bg-light text-dark border skill-badge clickable-skill"
-                                      th:classappend="${preferredSkillNames.contains(#strings.trim(skill))} ? 'preferred-badge' : ''"
+                                      th:classappend="${preferredSkillNames.contains(#strings.toLowerCase(#strings.trim(skill)))} ? 'preferred-badge' : ''"
                                       style="cursor: pointer;"
                                       th:attr="data-skill=${#strings.trim(skill)}"
-                                      th:text="${#strings.trim(skill)}"></span>
+                                      th:text="${#strings.toUpperCase(#strings.trim(skill))}"></span>
                             </span>
                             <span th:unless="${job.skills != null and !#strings.isEmpty(job.skills)}"
                                   class="text-muted small">—</span>

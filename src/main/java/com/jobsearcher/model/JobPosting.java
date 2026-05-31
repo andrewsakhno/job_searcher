@@ -11,7 +11,7 @@ import java.time.LocalDateTime;
 @Table(name = "job_postings")
 public class JobPosting {
 
-    @Column(name = "id")
+    @Column(name = "id", insertable = false, updatable = false)
     private Long id;
 
     @Id

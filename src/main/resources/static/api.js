@@ -269,9 +269,10 @@ export async function refreshVacanciesTable(page = 0) {
     } else {
         const preferredHighlightSet = new Set(data.preferredHighlightJobIds || []);
         const preferredNames = {
-            companies: new Set(data.preferredCompanyNames  || []),
-            locations: new Set(data.preferredLocationNames || []),
-            skills:    new Set(data.preferredSkillNames    || [])
+            companies:        new Set(data.preferredCompanyNames   || []),
+            locations:        new Set(data.preferredLocationNames  || []),
+            skills:           new Set(data.preferredSkillNames     || []),
+            excludedLocations: new Set(data.excludedLocationNames  || [])
         };
         data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility)));
     }

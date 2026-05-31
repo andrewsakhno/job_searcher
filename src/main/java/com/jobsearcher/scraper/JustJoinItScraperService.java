@@ -113,7 +113,9 @@ public class JustJoinItScraperService implements JobScraper {
         String company       = node.path("companyName").asText(null);
         String workplaceType = node.path("workplaceType").asText("");
         String city          = node.path("city").asText(null);
-        String location      = "remote".equalsIgnoreCase(workplaceType) ? "Remote" : city;
+        String location      = "remote".equalsIgnoreCase(workplaceType)
+                ? (city != null && !city.isBlank() ? "Remote, " + city : "Remote")
+                : city;
         String salary        = parseSalary(node.path("employmentTypes"));
         JsonNode requiredSkills = node.path("requiredSkills");
         JsonNode listLanguages  = node.path("languages");

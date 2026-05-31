@@ -66,7 +66,10 @@ public class VacanciesController {
             List<String> preferredCompanies, List<String> preferredLocations,
             List<String> preferredTitles, List<String> preferredSkills) {
         if (!preferredCompanies.isEmpty() && preferredCompanies.contains(job.getCompany())) return true;
-        if (!preferredLocations.isEmpty() && preferredLocations.contains(job.getLocation())) return true;
+        if (!preferredLocations.isEmpty() && job.getLocation() != null) {
+            List<String> tokens = Arrays.asList(job.getLocation().split(", "));
+            for (String pl : preferredLocations) if (tokens.contains(pl)) return true;
+        }
         if (!preferredTitles.isEmpty() && job.getTitle() != null) {
             String titleLower = job.getTitle().toLowerCase();
             for (String t : preferredTitles) if (titleLower.contains(t.toLowerCase())) return true;
@@ -100,7 +103,8 @@ public class VacanciesController {
         List<String> preferredSkillNames,
         List<String> preferredTitleNames,
         List<String> preferredCompanyNames,
-        List<String> preferredLocationNames
+        List<String> preferredLocationNames,
+        List<String> excludedLocationNames
     ) {}
 
     private ResolvedSpec buildSpecWithPreferred(
@@ -112,7 +116,8 @@ public class VacanciesController {
             List<String> selectedSources,
             List<String> selectedActions) {
 
-        Map<String, Boolean> skillsPreferredMap    = filterStateManager.findPreferredMap("skills");
+        Map<String, Boolean> skillsPreferredMap    = filterStateManager.findPreferredMap("skills").entrySet().stream()
+                .collect(Collectors.toMap(e -> e.getKey().toLowerCase(), Map.Entry::getValue, (a, b) -> a || b));
         Map<String, Boolean> titlesPreferredMap    = filterStateManager.findPreferredMap("titles");
         Map<String, Boolean> companiesPreferredMap = filterStateManager.findPreferredMap("companies");
         Map<String, Boolean> locationsPreferredMap = filterStateManager.findPreferredMap("locations");
@@ -127,10 +132,11 @@ public class VacanciesController {
         List<String> regularLocations = new ArrayList<>();
 
         for (String skill : selectedSkills) {
-            if (skillsPreferredMap.getOrDefault(skill, false)) {
-                preferredSkillNames.add(skill);
+            String lower = skill.toLowerCase();
+            if (skillsPreferredMap.getOrDefault(lower, false)) {
+                preferredSkillNames.add(lower);
             } else {
-                regularSkills.add("-" + skill);
+                regularSkills.add("-" + lower);
             }
         }
         for (String title : selectedTitleFilters) {
@@ -164,7 +170,7 @@ public class VacanciesController {
                            .and(specService.buildPreferredBoost(preferredSkillNames, preferredTitleNames,
                                                                 preferredCompanyNames, preferredLocationNames));
         return new ResolvedSpec(spec, sort, preferredSkillNames, preferredTitleNames,
-                                preferredCompanyNames, preferredLocationNames);
+                                preferredCompanyNames, preferredLocationNames, regularLocations);
     }
 
     @GetMapping("/")
@@ -214,6 +220,8 @@ public class VacanciesController {
 
         List<String> allLocations = baseMatches.stream()
                 .map(JobPosting::getLocation).filter(s -> s != null && !s.isBlank())
+                .flatMap(loc -> Arrays.stream(loc.split(", ")))
+                .map(String::trim).filter(s -> !s.isBlank())
                 .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
         List<String> allCompanies = baseMatches.stream()
                 .map(JobPosting::getCompany).filter(s -> s != null && !s.isBlank())
@@ -247,6 +255,7 @@ public class VacanciesController {
         model.addAttribute("preferredTitleNames",    rs.preferredTitleNames());
         model.addAttribute("preferredCompanyNames",  rs.preferredCompanyNames());
         model.addAttribute("preferredLocationNames", rs.preferredLocationNames());
+        model.addAttribute("excludedLocationNames",  rs.excludedLocationNames());
         model.addAttribute("actionsUrlParam", actionsUrlParam);
         model.addAttribute("preferredHighlightJobIds", computePreferredHighlightJobIds(
             jobPage.getContent(),
@@ -315,6 +324,8 @@ public class VacanciesController {
 
         List<String> allLocations = baseMatches.stream()
                 .map(JobPosting::getLocation).filter(s -> s != null && !s.isBlank())
+                .flatMap(loc -> Arrays.stream(loc.split(", ")))
+                .map(String::trim).filter(s -> !s.isBlank())
                 .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
         List<String> allCompanies = baseMatches.stream()
                 .map(JobPosting::getCompany).filter(s -> s != null && !s.isBlank())
@@ -345,9 +356,10 @@ public class VacanciesController {
             PageData.of(jobPage),
             new FacetOptions(allLocations, allCompanies, new ArrayList<>(skillSet), allSources),
             preferredHighlightJobIds,
-            rs != null ? rs.preferredCompanyNames()  : List.of(),
-            rs != null ? rs.preferredLocationNames() : List.of(),
-            rs != null ? rs.preferredSkillNames()    : List.of(),
+            rs != null ? rs.preferredCompanyNames()   : List.of(),
+            rs != null ? rs.preferredLocationNames()  : List.of(),
+            rs != null ? rs.preferredSkillNames()     : List.of(),
+            rs != null ? rs.excludedLocationNames()   : List.of(),
             columnVisibility
         ));
     }
@@ -366,6 +378,7 @@ public class VacanciesController {
         List<String> preferredCompanyNames,
         List<String> preferredLocationNames,
         List<String> preferredSkillNames,
+        List<String> excludedLocationNames,
         Map<String, Boolean> columnVisibility
     ) {}
 }
