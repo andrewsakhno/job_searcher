@@ -1,11 +1,14 @@
 package com.jobsearcher.model;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 
 @Entity
 @Table(name = "job_postings")
@@ -76,6 +79,13 @@ public class JobPosting {
 
     public LocalDateTime getDiscoveredAt() { return discoveredAt; }
     public void setDiscoveredAt(LocalDateTime discoveredAt) { this.discoveredAt = discoveredAt; }
+
+    @Transient
+    @JsonProperty("discoveredEpochMs")
+    public Long getDiscoveredEpochMs() {
+        return discoveredAt == null ? null
+            : discoveredAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+    }
 
     public boolean isNotified() { return notified; }
     public void setNotified(boolean notified) { this.notified = notified; }
