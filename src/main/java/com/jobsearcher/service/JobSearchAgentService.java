@@ -16,7 +16,9 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -176,9 +178,12 @@ public class JobSearchAgentService {
             if (jobs.isEmpty()) continue;
             candidatesTotal += jobs.size();
 
+            List<String> stagingIds = jobs.stream().map(JobPosting::getJobId).toList();
+            Set<String> existingIds = new HashSet<>(repository.findExistingIds(stagingIds));
+
             int savedFromThis = 0;
             for (JobPosting job : jobs) {
-                if (repository.existsById(job.getJobId())) {
+                if (existingIds.contains(job.getJobId())) {
                     if (job.getSkills() != null && !job.getSkills().isBlank()) {
                         repository.updateSkillsIfMissing(job.getJobId(), job.getSkills());
                     }

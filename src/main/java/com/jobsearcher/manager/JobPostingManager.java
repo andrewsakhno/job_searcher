@@ -40,4 +40,20 @@ public class JobPostingManager {
     public List<JobPosting> findAll(Specification<JobPosting> spec) {
         return repository.findAll(spec);
     }
+
+    public List<String> findDistinctCompanies(String keyword) {
+        return repository.findDistinctCompanies(keyword);
+    }
+
+    public List<String> findDistinctSources(String keyword) {
+        return repository.findDistinctSources(keyword);
+    }
+
+    public List<String> findDistinctLocations(String keyword) {
+        return repository.findDistinctLocations(keyword);
+    }
+
+    public List<String> findSkillStrings(String keyword) {
+        return repository.findSkillStrings(keyword);
+    }
 }

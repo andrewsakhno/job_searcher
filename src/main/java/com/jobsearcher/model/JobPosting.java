@@ -10,6 +10,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
+import org.hibernate.annotations.BatchSize;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -32,6 +33,7 @@ public class JobPosting {
     @CollectionTable(name = "vacancy_locations",
                      joinColumns = @JoinColumn(name = "job_id"))
     @Column(name = "location")
+    @BatchSize(size = 50)
     private List<String> locations = new ArrayList<>();
 
     @Column(length = 1000)

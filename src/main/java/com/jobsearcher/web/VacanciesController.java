@@ -225,27 +225,18 @@ public class VacanciesController {
         Pageable pageable = PageRequest.of(page, 20, rs.sort());
         var jobPage = jobPostingManager.findAll(rs.spec(), pageable);
 
-        var baseSpec    = specService.build(keyword);
-        List<JobPosting> baseMatches = jobPostingManager.findAll(baseSpec);
+        log.debug("[vacancies] repo: page={}/{}", jobPage.getNumberOfElements(), jobPage.getTotalElements());
 
-        log.debug("[vacancies] repo: page={}/{} base={}", jobPage.getNumberOfElements(), jobPage.getTotalElements(), baseMatches.size());
-
-        List<String> allLocations = baseMatches.stream()
-                .flatMap(job -> job.getLocations().stream())
-                .filter(s -> s != null && !s.isBlank())
-                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
-        List<String> allCompanies = baseMatches.stream()
-                .map(JobPosting::getCompany).filter(s -> s != null && !s.isBlank())
-                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
-        List<String> allSources = baseMatches.stream()
-                .map(JobPosting::getSource).filter(s -> s != null && !s.isBlank())
-                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        List<String> allLocations = jobPostingManager.findDistinctLocations(keyword).stream()
+                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        List<String> allCompanies = jobPostingManager.findDistinctCompanies(keyword).stream()
+                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        List<String> allSources = jobPostingManager.findDistinctSources(keyword).stream()
+                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
 
         Set<String> skillSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        for (JobPosting j : baseMatches) {
-            String s = j.getSkills();
-            if (s == null || s.isBlank()) continue;
-            Arrays.stream(s.split(",")).map(String::trim).filter(t -> !t.isBlank()).forEach(skillSet::add);
+        for (String row : jobPostingManager.findSkillStrings(keyword)) {
+            Arrays.stream(row.split(",")).map(String::trim).filter(t -> !t.isBlank()).forEach(skillSet::add);
         }
 
         model.addAttribute("jobs", jobPage);
@@ -331,26 +322,16 @@ public class VacanciesController {
             jobPage = jobPostingManager.findAll(rs.spec(), pageable);
         }
 
-        List<JobPosting> baseMatches = noFilters
-                ? jobPage.getContent()
-                : jobPostingManager.findAll(specService.build(keyword));
-
-        List<String> allLocations = baseMatches.stream()
-                .flatMap(job -> job.getLocations().stream())
-                .filter(s -> s != null && !s.isBlank())
-                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
-        List<String> allCompanies = baseMatches.stream()
-                .map(JobPosting::getCompany).filter(s -> s != null && !s.isBlank())
-                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
-        List<String> allSources = baseMatches.stream()
-                .map(JobPosting::getSource).filter(s -> s != null && !s.isBlank())
-                .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        List<String> allLocations = jobPostingManager.findDistinctLocations(keyword).stream()
+                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        List<String> allCompanies = jobPostingManager.findDistinctCompanies(keyword).stream()
+                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        List<String> allSources = jobPostingManager.findDistinctSources(keyword).stream()
+                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
 
         Set<String> skillSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        for (JobPosting j : baseMatches) {
-            String s = j.getSkills();
-            if (s == null || s.isBlank()) continue;
-            Arrays.stream(s.split(",")).map(String::trim).filter(t -> !t.isBlank()).forEach(skillSet::add);
+        for (String row : jobPostingManager.findSkillStrings(keyword)) {
+            Arrays.stream(row.split(",")).map(String::trim).filter(t -> !t.isBlank()).forEach(skillSet::add);
         }
 
         Set<String> preferredHighlightJobIds = (rs != null)
