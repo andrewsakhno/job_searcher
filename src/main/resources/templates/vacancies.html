@@ -110,14 +110,6 @@
 
             <!-- Table -->
             <div id="vacanciesTable" class="table-responsive">
-                <!-- Loading panel -->
-                <div id="loadingPanel" class="loading-panel" style="display:none;">
-                    <div class="loading-spinner">
-                        <div class="spinner-border text-primary me-2"></div>
-                        <span>Loading vacancies...</span>
-                    </div>
-                </div>
-
                 <table class="table table-hover align-middle bg-white rounded shadow-sm">
                     <thead class="table-dark">
                     <tr>
@@ -412,6 +404,14 @@
     </div>
     <div class="filter-popup-footer">
         <button type="button" id="clearLocationsFilterBtn" class="btn btn-sm btn-link text-danger p-0">Clear all</button>
+    </div>
+</div>
+
+<!-- Loading panel (fixed position) -->
+<div id="loadingPanel" class="loading-panel" style="display:none;">
+    <div class="loading-spinner">
+        <div class="spinner-border text-primary me-2"></div>
+        <span>Loading vacancies...</span>
     </div>
 </div>
 

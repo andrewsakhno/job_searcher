@@ -23,7 +23,7 @@ tr.row-dismissed .badge { opacity: 0.4; }
 tr.row-dismissed a.badge.bg-warning { color: #000 !important; }
 
 /* Sticky header */
-.table-responsive { max-height: calc(100vh - 290px); overflow-y: auto; position: relative; }
+.table-responsive { max-height: calc(100vh - 290px); overflow-y: auto; }
 thead th { position: sticky; top: 0; z-index: 2; }
 
 /* Sticky last 2 columns */
@@ -348,22 +348,24 @@ td.sticky-r-discovered.discovered-preferred-highlight { background-color: #d4edd
 
 /* Loading panel */
 .loading-panel {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(255, 255, 255, 0.9);
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    background: #fff;
+    padding: 24px 32px;
+    border-radius: 8px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 100;
-    border-radius: 4px;
+    z-index: 10000;
+    min-width: 280px;
 }
 .loading-spinner {
     display: flex;
     align-items: center;
     gap: 12px;
-    font-size: 1rem;
+    font-size: 0.95rem;
     color: #495057;
 }
