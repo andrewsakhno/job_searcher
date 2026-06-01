@@ -40,7 +40,10 @@
                 <td class="text-muted small"
                     th:with="ageDays=${job.discoveredAt == null ? null : T(java.time.temporal.ChronoUnit).DAYS.between(job.discoveredAt.toLocalDate(), T(java.time.LocalDate).now())}"
                     th:classappend="${ageDays == null ? '' : (ageDays &lt;= 0 ? ' age-today' : (ageDays == 1 ? ' age-1' : (ageDays == 2 ? ' age-2' : (ageDays == 3 ? ' age-3' : ' age-4plus'))))}"
-                    th:text="${job.jobId}"></td>
+                    >
+                    <div th:text="${job.id}"></div>
+                    <div th:text="${job.jobId}"></div>
+                </td>
                 <td>
                     <a th:href="${job.url}" th:text="${job.title}"
                        target="_blank" rel="noopener noreferrer"

@@ -175,7 +175,10 @@ document.addEventListener('DOMContentLoaded', function () {
     adaptPagination();
     window.addEventListener('resize', adaptPagination);
 
-    document.addEventListener('filterChanged', () => refreshVacanciesTable(0));
+    document.addEventListener('filterChanged', () => {
+        if (document.getElementById('tempFiltersToggle')?.checked) return;
+        refreshVacanciesTable(0);
+    });
 
     document.getElementById('refreshTableBtn')?.addEventListener('click', () => refreshVacanciesTable(0));
 

@@ -37,7 +37,7 @@ export function getAgeDaysClass(discoveredEpochMs) {
     return ageDays <= 0 ? 'age-today' : (ageDays === 1 ? 'age-1' : (ageDays === 2 ? 'age-2' : (ageDays === 3 ? 'age-3' : 'age-4plus')));
 }
 
-export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null) {
+export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null) {
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
@@ -50,10 +50,12 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
     const prefCompanies = preferredNames?.companies ?? new Set();
     const prefLocations = preferredNames?.locations ?? new Set();
     const excLocations  = preferredNames?.excludedLocations ?? new Set();
-    const prefSkills    = preferredNames?.skills    ?? new Set();
+    const prefSkills    = preferredNames?.skills         ?? new Set();
+    const excSkills     = preferredNames?.excludedSkills ?? new Set();
     const skillsHtml = job.skills
         ? job.skills.split(',').map(s => s.trim()).filter(Boolean).map(s => {
-            const cls = (prefSkills.has(s.toLowerCase()) ? ' preferred-badge' : '') + (isLanguageSkill(s) ? ' language-skill' : '');
+            const sl = s.toLowerCase();
+            const cls = (prefSkills.has(sl) ? ' preferred-badge' : (excSkills.has(sl) ? ' excluded-skill-badge' : '')) + (isLanguageSkill(s) ? ' language-skill' : '');
             return `<span class="badge bg-light text-dark border skill-badge clickable-skill${cls}" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(s.toUpperCase())}</span>`;
           }).join('')
         : '<span class="text-muted small">—</span>';
@@ -70,7 +72,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
     tr.innerHTML = `
         <td class="text-muted small${ageClass ? ' ' + ageClass : ''}">${job.id != null ? job.id : ''}</td>
         <td>
-            <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="skill-filter-pill title-pill text-decoration-none${preferredTitleJobIds?.has(job.jobId) ? ' preferred' : ''}">${escapeHtml(job.title || '')}</a>
+            <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="skill-filter-pill title-pill text-decoration-none${preferredTitleJobIds?.has(job.jobId) ? ' preferred' : (excludedTitleJobIds?.has(job.jobId) ? ' exclude' : '')}">${escapeHtml(job.title || '')}</a>
             <div class="mt-1">
                 <button type="button" class="title-filter-btn" data-title="${escapeAttr(job.title || '')}" title="Add to filter">&#9660;</button>
             </div>

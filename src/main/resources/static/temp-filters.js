@@ -1,19 +1,41 @@
 // Temporary filters toggle (Vue.js)
 
-import { fetchVacanciesPage } from './api.js';
+import { fetchVacanciesPage, refreshVacanciesTable, getFilterState } from './api.js';
 import { renderJobRow } from './utils.js';
 
 const { createApp, ref, onMounted } = Vue;
 
-let originalTableHtml = '';
 let currentTempPage = 0;
+let cachedPreferredData = null;
 
-const saveOriginalTable = () => {
-    const tbody = document.querySelector('tbody');
-    if (tbody) originalTableHtml = tbody.innerHTML;
-};
+async function loadPreferredData() {
+    const [titles, skills, companies, locations] = await Promise.all([
+        getFilterState('titles'),
+        getFilterState('skills'),
+        getFilterState('companies'),
+        getFilterState('locations')
+    ]);
+    return {
+        names: {
+            companies:        new Set(companies.filter(i => i.preferred).map(i => i.value)),
+            locations:        new Set(locations.filter(i => i.preferred).map(i => i.value)),
+            skills:           new Set(skills.filter(i => i.preferred).map(i => i.value.toLowerCase())),
+            excludedLocations: new Set(locations.filter(i => !i.preferred).map(i => i.value)),
+            excludedSkills:    new Set(skills.filter(i => !i.preferred).map(i => i.value.toLowerCase())),
+        },
+        prefTitles: titles.filter(i => i.preferred).map(i => i.value.toLowerCase()),
+        excTitles:  titles.filter(i => !i.preferred).map(i => i.value.toLowerCase())
+    };
+}
 
-saveOriginalTable();
+function computeTitleIds(jobs, titlePatterns) {
+    if (!titlePatterns || titlePatterns.length === 0) return new Set();
+    return new Set(
+        jobs
+            .filter(job => job.title && titlePatterns.some(t => job.title.toLowerCase().includes(t)))
+            .map(job => job.jobId)
+    );
+}
 
 createApp({
     setup() {
@@ -29,9 +51,17 @@ createApp({
                 const tbody = document.querySelector('tbody');
                 tbody.innerHTML = '';
 
-                data.jobs.content.forEach(job => {
-                    tbody.appendChild(renderJobRow(job, null, null, data.columnVisibility));
-                });
+                if (cachedPreferredData) {
+                    const preferredTitleJobIds = computeTitleIds(data.jobs.content, cachedPreferredData.prefTitles);
+                    const excludedTitleJobIds  = computeTitleIds(data.jobs.content, cachedPreferredData.excTitles);
+                    data.jobs.content.forEach(job => {
+                        tbody.appendChild(renderJobRow(job, null, cachedPreferredData.names, data.columnVisibility, preferredTitleJobIds, excludedTitleJobIds));
+                    });
+                } else {
+                    data.jobs.content.forEach(job => {
+                        tbody.appendChild(renderJobRow(job, null, null, data.columnVisibility));
+                    });
+                }
 
                 currentTempPage = pageNum;
                 currentPage.value = pageNum;
@@ -56,14 +86,15 @@ createApp({
             if (enabled) {
                 currentPage.value = 0;
                 currentTempPage = 0;
+                cachedPreferredData = await loadPreferredData();
                 await loadTempFiltersPage(0);
                 document.getElementById('tempFiltersStatus').style.display = 'inline-block';
                 setupPaginationHandlers();
             } else {
-                const tbody = document.querySelector('tbody');
-                tbody.innerHTML = originalTableHtml;
+                cachedPreferredData = null;
                 document.getElementById('tempFiltersStatus').style.display = 'none';
                 removePaginationHandlers();
+                await refreshVacanciesTable(0);
             }
         };
 
@@ -108,6 +139,14 @@ createApp({
             nav.parentNode.replaceChild(newNav, nav);
         };
 
+        onMounted(() => {
+            document.addEventListener('filterChanged', async () => {
+                if (!tempFiltersEnabled.value) return;
+                cachedPreferredData = await loadPreferredData();
+                await loadTempFiltersPage(currentTempPage);
+                setupPaginationHandlers();
+            });
+        });
 
         return {
             tempFiltersEnabled,
