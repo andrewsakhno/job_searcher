@@ -247,42 +247,58 @@ function rebuildPaginationNav(currentPage, totalPages) {
     adaptPagination();
 }
 
+function showLoadingPanel() {
+    const panel = document.getElementById('loadingPanel');
+    if (panel) panel.style.display = 'flex';
+}
+
+function hideLoadingPanel() {
+    const panel = document.getElementById('loadingPanel');
+    if (panel) panel.style.display = 'none';
+}
+
 export async function refreshVacanciesTable(page = 0) {
-    const params = new URLSearchParams(window.location.search);
-    const keyword = params.get('keyword') ?? '';
-    const url = new URL('/api/vacancies/page', window.location.origin);
-    url.searchParams.set('page', String(page));
-    if (keyword) url.searchParams.set('keyword', keyword);
-    params.getAll('actions').forEach(v => url.searchParams.append('actions', v));
+    showLoadingPanel();
 
-    const resp = await fetch(url.toString());
-    if (!resp.ok) return;
-    const data = await resp.json();
+    try {
+        const params = new URLSearchParams(window.location.search);
+        const keyword = params.get('keyword') ?? '';
+        const url = new URL('/api/vacancies/page', window.location.origin);
+        url.searchParams.set('page', String(page));
+        if (keyword) url.searchParams.set('keyword', keyword);
+        params.getAll('actions').forEach(v => url.searchParams.append('actions', v));
 
-    const tbody = document.querySelector('tbody');
-    tbody.innerHTML = '';
-    if (data.jobs.content.length === 0) {
-        const tr = document.createElement('tr');
-        const colspan = (data.columnVisibility?.Recruiter ?? true) ? 11 : 10;
-        tr.innerHTML = `<td colspan="${colspan}" class="text-center text-muted py-4">No vacancies match the current filters</td>`;
-        tbody.appendChild(tr);
-    } else {
-        const preferredHighlightSet = new Set(data.preferredHighlightJobIds || []);
-        const preferredTitleJobIds  = new Set(data.preferredTitleJobIds     || []);
-        const preferredNames = {
-            companies:        new Set(data.preferredCompanyNames   || []),
-            locations:        new Set(data.preferredLocationNames  || []),
-            skills:           new Set(data.preferredSkillNames     || []),
-            excludedLocations: new Set(data.excludedLocationNames  || [])
-        };
-        data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds)));
+        const resp = await fetch(url.toString());
+        if (!resp.ok) return;
+        const data = await resp.json();
+
+        const tbody = document.querySelector('tbody');
+        tbody.innerHTML = '';
+        if (data.jobs.content.length === 0) {
+            const tr = document.createElement('tr');
+            const colspan = (data.columnVisibility?.Recruiter ?? true) ? 11 : 10;
+            tr.innerHTML = `<td colspan="${colspan}" class="text-center text-muted py-4">No vacancies match the current filters</td>`;
+            tbody.appendChild(tr);
+        } else {
+            const preferredHighlightSet = new Set(data.preferredHighlightJobIds || []);
+            const preferredTitleJobIds  = new Set(data.preferredTitleJobIds     || []);
+            const preferredNames = {
+                companies:        new Set(data.preferredCompanyNames   || []),
+                locations:        new Set(data.preferredLocationNames  || []),
+                skills:           new Set(data.preferredSkillNames     || []),
+                excludedLocations: new Set(data.excludedLocationNames  || [])
+            };
+            data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds)));
+        }
+
+        const statsEl = document.getElementById('vacanciesStats');
+        if (statsEl) {
+            statsEl.innerHTML = `Showing <strong>${data.jobs.content.length}</strong> of <strong>${data.jobs.totalElements}</strong> vacancies`
+                + (keyword ? ` for "<strong>${escapeHtml(keyword)}</strong>"` : '');
+        }
+
+        rebuildPaginationNav(page, data.jobs.totalPages);
+    } finally {
+        hideLoadingPanel();
     }
-
-    const statsEl = document.getElementById('vacanciesStats');
-    if (statsEl) {
-        statsEl.innerHTML = `Showing <strong>${data.jobs.content.length}</strong> of <strong>${data.jobs.totalElements}</strong> vacancies`
-            + (keyword ? ` for "<strong>${escapeHtml(keyword)}</strong>"` : '');
-    }
-
-    rebuildPaginationNav(page, data.jobs.totalPages);
 }

@@ -110,6 +110,14 @@
 
             <!-- Table -->
             <div id="vacanciesTable" class="table-responsive">
+                <!-- Loading panel -->
+                <div id="loadingPanel" class="loading-panel" style="display:none;">
+                    <div class="loading-spinner">
+                        <div class="spinner-border text-primary me-2"></div>
+                        <span>Loading vacancies...</span>
+                    </div>
+                </div>
+
                 <table class="table table-hover align-middle bg-white rounded shadow-sm">
                     <thead class="table-dark">
                     <tr>
@@ -262,11 +270,11 @@
                                      ageMinutes=${ageDays != null and ageDays <= 0 ? T(java.time.temporal.ChronoUnit).MINUTES.between(job.discoveredAt, T(java.time.LocalDateTime).now()) : null},
                                      ageHours=${ageMinutes != null ? ageMinutes / 60 : null},
                                      ageMinRem=${ageMinutes != null ? ageMinutes % 60 : null}">
-                            <strong th:if="${ageMinutes != null and ageMinutes <= 30}">today just now</strong>
-                            <strong th:if="${ageMinutes != null and ageMinutes > 30 and ageMinutes < 60}" th:text="'today ' + ${ageMinutes} + 'm ago'"></strong>
-                            <strong th:if="${ageMinutes != null and ageMinutes >= 60 and ageMinRem == 0}" th:text="'today ' + ${ageHours} + 'h ago'"></strong>
-                            <strong th:if="${ageMinutes != null and ageMinutes >= 60 and ageMinRem != 0}" th:text="'today ' + ${ageHours} + 'h ' + ${ageMinRem} + 'm ago'"></strong>
-                            <strong th:if="${ageDays != null and ageDays > 0}" th:text="${ageDays == 1 ? '1 day ago' : ageDays + ' days ago'}"></strong>
+                            <span th:if="${ageMinutes != null and ageMinutes <= 30}">today just now</span>
+                            <span th:if="${ageMinutes != null and ageMinutes > 30 and ageMinutes < 60}" th:text="'today ' + ${ageMinutes} + 'm ago'"></span>
+                            <span th:if="${ageMinutes != null and ageMinutes >= 60 and ageMinRem == 0}" th:text="'today ' + ${ageHours} + 'h ago'"></span>
+                            <span th:if="${ageMinutes != null and ageMinutes >= 60 and ageMinRem != 0}" th:text="'today ' + ${ageHours} + 'h ' + ${ageMinRem} + 'm ago'"></span>
+                            <span th:if="${ageDays != null and ageDays > 0}" th:text="${ageDays == 1 ? '1 day ago' : ageDays + ' days ago'}"></span>
                         </td>
                         <td class="text-nowrap text-center sticky-r sticky-r-actions">
                             <button class="btn btn-sm btn-outline-success me-1 apply-btn"

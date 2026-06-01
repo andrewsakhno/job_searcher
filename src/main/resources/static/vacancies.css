@@ -2,7 +2,8 @@ body { background: #f8f9fa; }
 .table th { white-space: nowrap; }
 .table td { padding: 0.35rem 0.5rem !important; }
 .table th { padding: 0.5rem !important; }
-.salary-badge { font-size: 0.8rem; }
+.salary-badge { font-size: 0.7rem; }
+.sticky-r-discovered { font-size: 0.75rem; }
 tr.removing { transition: opacity 0.3s; opacity: 0; }
 .skill-badge { font-size: 0.7rem; margin: 1px; }
 .skills-cell { min-width: 180px; white-space: normal; }
@@ -22,7 +23,7 @@ tr.row-dismissed .badge { opacity: 0.4; }
 tr.row-dismissed a.badge.bg-warning { color: #000 !important; }
 
 /* Sticky header */
-.table-responsive { max-height: calc(100vh - 290px); overflow-y: auto; }
+.table-responsive { max-height: calc(100vh - 290px); overflow-y: auto; position: relative; }
 thead th { position: sticky; top: 0; z-index: 2; }
 
 /* Sticky last 2 columns */
@@ -343,4 +344,26 @@ td.sticky-r-discovered.discovered-preferred-highlight { background-color: #d4edd
     padding: 4px 10px;
     border-top: 1px solid #dee2e6;
     text-align: right;
+}
+
+/* Loading panel */
+.loading-panel {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(255, 255, 255, 0.9);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+    border-radius: 4px;
+}
+.loading-spinner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 1rem;
+    color: #495057;
 }
