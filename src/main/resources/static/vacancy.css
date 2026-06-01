@@ -1,6 +1,11 @@
 body { background: #f8f9fa; }
 .skill-badge { font-size: 0.7rem; margin: 1px; }
 .skills-cell { min-width: 180px; white-space: normal; }
+td.age-today  { background-color: #4ade80; }
+td.age-1      { background-color: #bbf7d0; }
+td.age-2      { background-color: #fef9c3; }
+td.age-3      { background-color: #fde047; }
+td.age-4plus  { background-color: #fbcfe8; }
 tr.row-applied { background-color: #d1e7dd !important; }
 tr.row-dismissed td { color: #adb5bd !important; }
 tr.row-dismissed a { color: #adb5bd !important; pointer-events: none; }

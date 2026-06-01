@@ -66,9 +66,8 @@ public class VacanciesController {
             List<String> preferredCompanies, List<String> preferredLocations,
             List<String> preferredTitles, List<String> preferredSkills) {
         if (!preferredCompanies.isEmpty() && preferredCompanies.contains(job.getCompany())) return true;
-        if (!preferredLocations.isEmpty() && job.getLocation() != null) {
-            List<String> tokens = Arrays.asList(job.getLocation().split(", "));
-            for (String pl : preferredLocations) if (tokens.contains(pl)) return true;
+        if (!preferredLocations.isEmpty() && job.getLocations() != null) {
+            for (String pl : preferredLocations) if (job.getLocations().contains(pl)) return true;
         }
         if (!preferredTitles.isEmpty() && job.getTitle() != null) {
             String titleLower = job.getTitle().toLowerCase();
@@ -232,9 +231,8 @@ public class VacanciesController {
         log.debug("[vacancies] repo: page={}/{} base={}", jobPage.getNumberOfElements(), jobPage.getTotalElements(), baseMatches.size());
 
         List<String> allLocations = baseMatches.stream()
-                .map(JobPosting::getLocation).filter(s -> s != null && !s.isBlank())
-                .flatMap(loc -> Arrays.stream(loc.split(", ")))
-                .map(String::trim).filter(s -> !s.isBlank())
+                .flatMap(job -> job.getLocations().stream())
+                .filter(s -> s != null && !s.isBlank())
                 .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
         List<String> allCompanies = baseMatches.stream()
                 .map(JobPosting::getCompany).filter(s -> s != null && !s.isBlank())
@@ -338,9 +336,8 @@ public class VacanciesController {
                 : jobPostingManager.findAll(specService.build(keyword));
 
         List<String> allLocations = baseMatches.stream()
-                .map(JobPosting::getLocation).filter(s -> s != null && !s.isBlank())
-                .flatMap(loc -> Arrays.stream(loc.split(", ")))
-                .map(String::trim).filter(s -> !s.isBlank())
+                .flatMap(job -> job.getLocations().stream())
+                .filter(s -> s != null && !s.isBlank())
                 .distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
         List<String> allCompanies = baseMatches.stream()
                 .map(JobPosting::getCompany).filter(s -> s != null && !s.isBlank())

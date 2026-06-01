@@ -113,19 +113,19 @@ public class NoFluffJobsScraperService implements JobScraper {
         String companyName = node.path("company").path("name").asText(null);
 
         // Location: fullyRemote or list of cities
-        String location;
+        List<String> locations;
         if (node.path("location").path("fullyRemote").asBoolean(false)) {
-            location = "Remote";
+            locations = List.of("Remote");
         } else {
             JsonNode colocated = node.path("location").path("colocated");
-            StringJoiner cities = new StringJoiner(", ");
+            List<String> cities = new ArrayList<>();
             if (colocated.isArray()) {
                 for (JsonNode loc : colocated) {
                     String city = loc.path("city").asText(null);
-                    if (city != null) cities.add(city);
+                    if (city != null && !city.isBlank()) cities.add(city);
                 }
             }
-            location = cities.length() > 0 ? cities.toString() : null;
+            locations = cities.isEmpty() ? List.of() : cities;
         }
 
         // Salary
@@ -147,7 +147,7 @@ public class NoFluffJobsScraperService implements JobScraper {
         job.setJobId("nofluffjobs-" + id);
         job.setTitle(title);
         job.setCompany(companyName);
-        job.setLocation(location);
+        job.setLocations(locations);
         job.setUrl(url);
         job.setSource("NoFluffJobs");
         job.setSalary(salary);

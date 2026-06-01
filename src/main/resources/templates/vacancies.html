@@ -217,8 +217,8 @@
                                   th:text="${job.company}"></span>
                         </td>
                         <td>
-                            <th:block th:if="${job.location != null}">
-                                <span th:each="locToken : ${job.location.split(', ')}"
+                            <th:block th:if="${job.locations != null and !job.locations.isEmpty()}">
+                                <span th:each="locToken : ${job.locations}"
                                       class="location-badge clickable-location"
                                       th:attr="data-location=${locToken}"
                                       th:classappend="${preferredLocationNames.contains(locToken)} ? ' preferred-badge' : (${excludedLocationNames.contains(locToken)} ? ' excluded-location-badge' : '')"

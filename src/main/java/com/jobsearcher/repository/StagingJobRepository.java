@@ -1,6 +1,7 @@
 package com.jobsearcher.repository;
 
 import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.scraper.LocationParser;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -59,7 +60,10 @@ public class StagingJobRepository {
             ps.setString(1, job.getJobId());
             ps.setString(2, job.getTitle());
             ps.setString(3, job.getCompany());
-            ps.setString(4, job.getLocation());
+            // Write locations as comma-separated string
+            List<String> locs = job.getLocations();
+            String locStr = (locs == null || locs.isEmpty()) ? null : String.join(",", locs);
+            ps.setString(4, locStr);
             ps.setString(5, job.getUrl());
             ps.setString(6, job.getSource());
             ps.setString(7, job.getSalary());
@@ -79,7 +83,9 @@ public class StagingJobRepository {
                     j.setJobId(rs.getString("job_id"));
                     j.setTitle(rs.getString("title"));
                     j.setCompany(rs.getString("company"));
-                    j.setLocation(rs.getString("location"));
+                    // Read location string and parse back to list
+                    String locStr = rs.getString("location");
+                    j.setLocations(LocationParser.parse(locStr));
                     j.setUrl(rs.getString("url"));
                     j.setSource(rs.getString("source"));
                     j.setSalary(rs.getString("salary"));

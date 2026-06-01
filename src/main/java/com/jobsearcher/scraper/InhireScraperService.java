@@ -138,7 +138,8 @@ public class InhireScraperService implements JobScraper {
         }
 
         String company  = node.path("company_name").asText(null);
-        String location = blankToNull(node.path("cities").asText(null));
+        String citiesRaw = node.path("cities").asText(null);
+        List<String> locations = LocationParser.parse(citiesRaw);
         String skills   = blankToNull(node.path("skills").asText(null));
         String salary   = parseSalary(node.path("salary"));
 
@@ -150,7 +151,7 @@ public class InhireScraperService implements JobScraper {
         job.setJobId("inhire-" + rpId);
         job.setTitle(title);
         job.setCompany(company);
-        job.setLocation(location);
+        job.setLocations(locations);
         job.setUrl(url);
         job.setSource("InHire");
         job.setSalary(salary);

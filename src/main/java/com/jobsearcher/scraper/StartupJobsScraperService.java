@@ -194,7 +194,7 @@ public class StartupJobsScraperService implements JobScraper {
         String url  = path != null ? BASE_URL + path : BASE_URL;
 
         // location
-        String location = buildLocation(hit);
+        List<String> locations = buildLocations(hit);
 
         // salary
         String salary = buildSalary(hit);
@@ -213,7 +213,7 @@ public class StartupJobsScraperService implements JobScraper {
         job.setJobId("startupjobs-" + objectId);
         job.setTitle(title);
         job.setCompany(company);
-        job.setLocation(location);
+        job.setLocations(locations);
         job.setUrl(url);
         job.setSource("Startup.jobs");
         job.setSalary(salary);
@@ -223,21 +223,23 @@ public class StartupJobsScraperService implements JobScraper {
         return job;
     }
 
-    private String buildLocation(JsonNode hit) {
+    private List<String> buildLocations(JsonNode hit) {
         String workplaceType = hit.path("workplace_type_id").asText("");
-        if ("remote".equalsIgnoreCase(workplaceType)) return "Remote";
+        if ("remote".equalsIgnoreCase(workplaceType)) return List.of("Remote");
 
         String location = hit.path("location").asText("").trim();
-        if (!location.isBlank()) return "hybrid".equalsIgnoreCase(workplaceType)
-                ? location + " (hybrid)" : location;
+        if (!location.isBlank()) {
+            String loc = "hybrid".equalsIgnoreCase(workplaceType) ? location + " (hybrid)" : location;
+            return List.of(loc);
+        }
 
         // fallback: assemble from city + country
         String city    = hit.path("city").asText("").trim();
         String country = hit.path("country").asText("").trim();
-        if (!city.isBlank() && !country.isBlank()) return city + ", " + country;
-        if (!city.isBlank()) return city;
-        if (!country.isBlank()) return country;
-        return null;
+        if (!city.isBlank() && !country.isBlank()) return List.of(city, country);
+        if (!city.isBlank()) return List.of(city);
+        if (!country.isBlank()) return List.of(country);
+        return List.of();
     }
 
     private String buildSalary(JsonNode hit) {

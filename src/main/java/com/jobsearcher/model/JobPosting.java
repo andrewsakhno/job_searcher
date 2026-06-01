@@ -1,14 +1,20 @@
 package com.jobsearcher.model;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
 
 @Entity
 @Table(name = "job_postings")
@@ -21,7 +27,12 @@ public class JobPosting {
     private String jobId;
     private String title;
     private String company;
-    private String location;
+
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "vacancy_locations",
+                     joinColumns = @JoinColumn(name = "job_id"))
+    @Column(name = "location")
+    private List<String> locations = new ArrayList<>();
 
     @Column(length = 1000)
     private String url;
@@ -65,8 +76,12 @@ public class JobPosting {
     public String getCompany() { return company; }
     public void setCompany(String company) { this.company = company; }
 
-    public String getLocation() { return location; }
-    public void setLocation(String location) { this.location = location; }
+    public List<String> getLocations() { return locations; }
+    public void setLocations(List<String> locations) { this.locations = locations; }
+
+    public String getLocationString() {
+        return locations == null || locations.isEmpty() ? null : String.join(", ", locations);
+    }
 
     public String getUrl() { return url; }
     public void setUrl(String url) { this.url = url; }

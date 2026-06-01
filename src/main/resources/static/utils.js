@@ -78,7 +78,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         <td class="clickable-company" data-company="${escapeAttr(job.company || '')}">
             <span class="company-badge${prefCompanies.has(job.company || '') ? ' preferred-badge' : ''}">${escapeHtml(job.company || '')}</span>
         </td>
-        <td>${(job.location || '').split(', ').filter(Boolean).map(token => {
+        <td>${(job.locations || []).map(token => {
             const cls = prefLocations.has(token) ? ' preferred-badge'
                       : (excLocations.has(token) ? ' excluded-location-badge' : '');
             return `<span class="location-badge clickable-location${cls}" data-location="${escapeAttr(token)}">${escapeHtml(token)}</span>`;

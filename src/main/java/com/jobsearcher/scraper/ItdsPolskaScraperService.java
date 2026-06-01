@@ -192,14 +192,14 @@ public class ItdsPolskaScraperService implements JobScraper {
 
         String salary = buildSalary(card);
         String skills = buildSkills(card);
-        String location = buildLocation(card);
+        List<String> locations = buildLocations(card);
 
         JobPosting job = new JobPosting();
         job.setJobId("itds-" + dataId);
         job.setTitle(title);
         // ITDS is the recruitment agency; end-client only appears on the detail page.
         job.setCompany("ITDS");
-        job.setLocation(location);
+        job.setLocations(locations);
         job.setUrl(url);
         job.setSource("ITDS Polska");
         job.setSalary(salary);
@@ -240,14 +240,14 @@ public class ItdsPolskaScraperService implements JobScraper {
         return joined.isEmpty() ? null : joined;
     }
 
-    private String buildLocation(Element card) {
+    private List<String> buildLocations(Element card) {
         Elements infoSpans = card.select("span.text-text-primary");
         String city = infoSpans.size() > 0 ? infoSpans.get(0).text().trim() : "";
         String workType = infoSpans.size() > 1 ? infoSpans.get(1).text().trim() : "";
-        if (city.isEmpty() && workType.isEmpty()) return null;
-        if (city.isEmpty()) return workType;
-        if (workType.isEmpty()) return city;
-        return city + " (" + workType + ")";
+        if (city.isEmpty() && workType.isEmpty()) return List.of();
+        if (city.isEmpty()) return List.of(workType);
+        if (workType.isEmpty()) return List.of(city);
+        return List.of(city + " (" + workType + ")");
     }
 
     private static String extractNonce(String html) {

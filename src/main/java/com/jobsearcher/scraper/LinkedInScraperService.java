@@ -125,7 +125,8 @@ public class LinkedInScraperService implements JobScraper {
         String company = companyEl != null ? companyEl.text().trim() : null;
 
         Element locationEl = li.selectFirst("span.job-search-card__location");
-        String location = locationEl != null ? locationEl.text().trim() : null;
+        String locationRaw = locationEl != null ? locationEl.text().trim() : null;
+        List<String> locations = LocationParser.parse(locationRaw);
 
         // Clean up URL — remove tracking params, keep canonical form
         String cleanUrl = link.absUrl("href").replaceAll("\\?.*", "");
@@ -134,7 +135,7 @@ public class LinkedInScraperService implements JobScraper {
         job.setJobId("linkedin-" + jobId);
         job.setTitle(titleEl.text().trim());
         job.setCompany(company);
-        job.setLocation(location);
+        job.setLocations(locations);
         job.setUrl(cleanUrl);
         job.setSource("LinkedIn");
         job.setSalary(null);

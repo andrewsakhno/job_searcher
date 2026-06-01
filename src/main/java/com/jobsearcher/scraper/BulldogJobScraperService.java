@@ -162,7 +162,8 @@ public class BulldogJobScraperService implements JobScraper {
 
         // Location, salary, skills via partial CSS class matching (Next.js CSS modules follow
         // the pattern ComponentName_localClass__hash — matching the local class word is stable)
-        String location = firstText(card, "[class*=location]", "[class*=Location]", "[class*=city]", "[class*=City]");
+        String locationRaw = firstText(card, "[class*=location]", "[class*=Location]", "[class*=city]", "[class*=City]");
+        List<String> locations = LocationParser.parse(locationRaw);
         String salary   = extractSalary(card);
         String skills   = extractSkills(card);
 
@@ -170,7 +171,7 @@ public class BulldogJobScraperService implements JobScraper {
         job.setJobId("bulldogjob-" + id);
         job.setTitle(title);
         job.setCompany(company);
-        job.setLocation(location);
+        job.setLocations(locations);
         job.setUrl(url);
         job.setSource("BulldogJob");
         job.setSalary(salary);

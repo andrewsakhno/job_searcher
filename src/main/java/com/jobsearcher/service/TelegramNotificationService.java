@@ -40,7 +40,7 @@ public class TelegramNotificationService {
                 "<a href=\"%s\">View on %s</a>",
                 escape(job.getTitle()),
                 escape(job.getCompany()),
-                escape(job.getLocation()),
+                escape(job.getLocationString()),
                 job.getSalary() != null ? escape(job.getSalary()) : "not specified",
                 job.getUrl(),
                 escape(job.getSource())

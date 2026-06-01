@@ -108,7 +108,6 @@ com.jobsearcher
 | job_id | VARCHAR (PK) | Format: `<source>-<slug>` |
 | title | VARCHAR | |
 | company | VARCHAR | |
-| location | VARCHAR | |
 | url | VARCHAR(1000) | |
 | source | VARCHAR | JustJoinIt, LinkedIn, etc. |
 | salary | VARCHAR | Formatted, e.g. `8000–12000 PLN (b2b)` |
@@ -120,6 +119,14 @@ com.jobsearcher
 | applied | BOOLEAN | User marked as applied |
 | dismissed | BOOLEAN | User marked as deleted |
 | duplicate_of | VARCHAR | jobId of the primary vacancy (cross-source duplicate detection) |
+
+### `vacancy_locations` (one-to-many with `job_postings`)
+| Column | Type | Notes |
+|---|---|---|
+| job_id | VARCHAR (FK) | Foreign key → job_postings.job_id |
+| location | VARCHAR(500) | A single location token (e.g. "Warsaw", "Remote") |
+
+Each job can have multiple location tokens stored as separate rows. @ElementCollection(fetch = EAGER) in JobPosting entity. Managed automatically by Hibernate. Eager fetch is safe because locations collection is typically small (1–5 tokens per job).
 
 ### `js_properties`
 | Column | Type | Notes |
@@ -211,15 +218,17 @@ GET /vacancies?keyword=java&page=0
             ├── keyword present → save to js_properties(active_vacancies_filter)
             ├── keyword absent  → load from js_properties, or ""
             ├── JPA Specification (keyword LIKE title)
-            ├── JPA Specification (location filter): compound-aware exclusion — a vacancy is excluded only if ALL its location tokens are in the excluded set. For simple locations uses `NOT IN`; for compound `"A, B"` format uses PostgreSQL `split_part` + `strpos` to check each token individually.
+            ├── JPA Specification (location filter): a vacancy is excluded only if ALL its location tokens are in the excluded set. Uses Criteria API subqueries on the `vacancy_locations` collection: shows job if it has no locations OR at least one location is NOT in the excluded set.
             ├── JPA Specification (company  NOT IN selectedCompanies)
             ├── JPA Specification (source   IN selectedSources)
             ├── JPA Specification (title LIKE %titleFilter% per included title — OR; NOT LIKE per excluded title — AND)
             ├── JPA Specification (skills column LIKE %,skill,% per selected skill — OR; preferred items excluded from WHERE)
-            ├── JPA Specification (preferred boost): if any filter has preferred=true items, a single
-            │     CASE WHEN (NOT applied AND NOT dismissed AND (company=X OR location=Y OR title LIKE Z OR skill LIKE W)) THEN 0 ELSE 1 END
-            │     ORDER BY is injected via Criteria API — vacancies matching any preferred value float
-            │     to the top (applied/dismissed rows are never boosted); secondary sort by discoveredAt DESC
+            ├── JPA Specification (preferred boost): sorting via CASE statement:
+            │     - Block 0: fresh active (discovered ≤ 2 days, not applied/dismissed)
+            │     - Block 1: old active + matches preferred filter (company/location/title/skill)
+            │     - Block 2: old active, doesn't match any preferred filter
+            │     - Block 3: applied/dismissed items
+            │     Within each block, secondary sort by discoveredAt DESC (newest first)
             ├── JPA Specification (actions): if "apply" not in selectedActions → exclude applied=true;
             │     if "delete" not in selectedActions → exclude dismissed=true.
             │     Param parsing (VacancySpecService.resolveActions):
@@ -349,7 +358,7 @@ Loaded by `VacanciesColumnsConfig` component and passed to Thymeleaf model (`col
   - `VacancySpecService`: `companies` and `locations` use blacklist logic (NOT IN query). `titles` and `skills` params support `-` prefix for exclude; plain values are include (LIKE-based matching)
 - Keyword filter: title LIKE search, value persisted in `js_properties`
 - New vacancies indicator (💡 +N added): appears after search if new jobs found; disappears when active filter excludes all of them. State stored in `sessionStorage.lastSearch` (`{count, since: epoch_ms}`); checked via `GET /api/jobs/new-count` on each page load.
-- Row states: normal / applied (`#cfe2ff` light-blue bg, class `row-applied`) / dismissed (grey, links disabled). Applied and dismissed rows always land in sort-block 1 (non-preferred) because the preferred-boost CASE WHEN requires `NOT applied AND NOT dismissed`; within block 1 secondary sort is `discoveredAt DESC`.
+- Row states: normal / applied (`#cfe2ff` light-blue bg, class `row-applied`) / dismissed (grey, links disabled). Applied and dismissed rows always land in sort-block 3 (last) because the boost CASE WHEN requires active status; within each block secondary sort is `discoveredAt DESC`.
 - **Temporary filters toggle** (above filter rows, Vue.js managed): when enabled, fetches all vacancies from `/api/vacancies/page` (JSON API) without filters and re-renders table rows with Vue; non-matching rows displayed with 35% opacity and grey background (visual indication they don't meet selection criteria). Toggle off restores the original filtered view instantly without page reload. No data modifications; uses virtual DOM for efficient DOM updates
 - ID-column age coloring: the ID cell is tinted by `discoveredAt` age in calendar days vs today — 0=bright green, 1=dim green, 2=light yellow, 3=yellow, 4+=light pink. Computed server-side in Thymeleaf via `ChronoUnit.DAYS.between(discoveredAt.toLocalDate(), LocalDate.now())`. Suppressed for `row-applied` rows (their green bg uses `!important`).
 - Title cell pill coloring: the title link is rendered as a pill (`skill-filter-pill title-pill`). Light green (`#d1e7dd`) if the job's title LIKE-matches any preferred title filter value (`preferredTitleMatchJobIds`); gray (`#e9ecef`) otherwise. Condition has no age constraint (unlike the Discovered-column highlight). AJAX-rendered rows use `preferredTitleJobIds` from the `/api/vacancies/page` JSON response.

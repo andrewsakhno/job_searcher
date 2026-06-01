@@ -122,9 +122,10 @@ public class RocketJobsScraperService implements JobScraper {
 
         // location: remote or city name
         String workplaceType = node.path("workplaceType").asText("");
-        String location = "remote".equalsIgnoreCase(workplaceType)
-                ? "Remote"
-                : node.path("city").asText(null);
+        String city = node.path("city").asText(null);
+        List<String> locations = "remote".equalsIgnoreCase(workplaceType)
+                ? List.of("Remote")
+                : (city != null && !city.isBlank() ? List.of(city) : List.of());
 
         // salary: pick PLN entry first, fall back to first entry
         String salary = parseSalary(node.path("employmentTypes"));
@@ -138,7 +139,7 @@ public class RocketJobsScraperService implements JobScraper {
         job.setJobId("rocketjobs-" + guid);
         job.setTitle(title);
         job.setCompany(company);
-        job.setLocation(location);
+        job.setLocations(locations);
         job.setUrl(url);
         job.setSource("RocketJobs");
         job.setSalary(salary);

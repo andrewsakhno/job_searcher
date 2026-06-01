@@ -2,7 +2,9 @@ package com.jobsearcher.service;
 
 import com.jobsearcher.model.JobPosting;
 import jakarta.persistence.criteria.Expression;
+import jakarta.persistence.criteria.ListJoin;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Subquery;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.jpa.domain.Specification;
@@ -40,18 +42,18 @@ public class VacancySpecService {
 
         if (selectedLocations != null && !selectedLocations.isEmpty()) {
             specs.add((root, query, cb) -> {
-                // Single-token location excluded directly
-                Predicate simpleExcluded = root.get("location").in(selectedLocations);
-                // Compound "A, B" location: excluded only when BOTH tokens are excluded
-                Expression<Integer> commaPos = cb.function("strpos", Integer.class,
-                        root.<String>get("location"), cb.literal(", "));
-                Predicate hasComma = cb.greaterThan(commaPos, 0);
-                Expression<String> part1 = cb.function("split_part", String.class,
-                        root.<String>get("location"), cb.literal(", "), cb.literal(1));
-                Expression<String> part2 = cb.function("split_part", String.class,
-                        root.<String>get("location"), cb.literal(", "), cb.literal(2));
-                Predicate compoundExcluded = cb.and(hasComma, part1.in(selectedLocations), part2.in(selectedLocations));
-                return cb.not(cb.or(simpleExcluded, compoundExcluded));
+                // Show job if: it has no locations, OR at least one location is NOT in the excluded set
+                Subquery<String> anyLocSubquery = query.subquery(String.class);
+                var subRoot = anyLocSubquery.correlate(root);
+                ListJoin<JobPosting, String> locJoin = subRoot.joinList("locations");
+                anyLocSubquery.select(locJoin);
+
+                Subquery<String> nonExcludedSubquery = query.subquery(String.class);
+                var subRoot2 = nonExcludedSubquery.correlate(root);
+                ListJoin<JobPosting, String> locJoin2 = subRoot2.joinList("locations");
+                nonExcludedSubquery.select(locJoin2).where(cb.not(locJoin2.in(selectedLocations)));
+
+                return cb.or(cb.not(cb.exists(anyLocSubquery)), cb.exists(nonExcludedSubquery));
             });
         }
 
@@ -199,19 +201,25 @@ public class VacancySpecService {
                 preferredCompanies.forEach(c -> boostPreds.add(cb.equal(root.get("company"), c)));
             }
             if (preferredLocations != null) {
-                preferredLocations.forEach(l -> boostPreds.add(cb.or(
-                        cb.equal(root.get("location"), l),
-                        cb.like(root.<String>get("location"), l + ", %"),
-                        cb.like(root.<String>get("location"), "%, " + l))));
+                preferredLocations.forEach(l -> {
+                    Subquery<String> locSubquery = query.subquery(String.class);
+                    var subRoot = locSubquery.correlate(root);
+                    ListJoin<JobPosting, String> locJoin = subRoot.joinList("locations");
+                    locSubquery.select(locJoin).where(cb.equal(locJoin, l));
+                    boostPreds.add(cb.exists(locSubquery));
+                });
             }
 
             Predicate notApplied   = cb.or(cb.isNull(root.get("applied")),   cb.isFalse(root.get("applied")));
             Predicate notDismissed = cb.or(cb.isNull(root.get("dismissed")), cb.isFalse(root.get("dismissed")));
             Predicate anyPreferred = cb.or(boostPreds.toArray(new Predicate[0]));
             Predicate fresh = cb.greaterThanOrEqualTo(root.get("discoveredAt"), LocalDateTime.now().minusDays(2));
+            Predicate active = cb.and(notApplied, notDismissed);
             Expression<Integer> boost = cb.<Integer>selectCase()
-                    .when(cb.and(notApplied, notDismissed, anyPreferred, fresh), 0)
-                    .otherwise(1);
+                    .when(cb.and(active, fresh), 0)                        // Block 0: all fresh active items
+                    .when(cb.and(active, anyPreferred), 1)                 // Block 1: old active preferred items
+                    .when(active, 2)                                       // Block 2: old active non-preferred items
+                    .otherwise(3);                                          // Block 3: applied/dismissed items
             query.orderBy(cb.asc(boost), cb.desc(root.get("discoveredAt")));
             return null;
         };

@@ -113,9 +113,9 @@ public class JustJoinItScraperService implements JobScraper {
         String company       = node.path("companyName").asText(null);
         String workplaceType = node.path("workplaceType").asText("");
         String city          = node.path("city").asText(null);
-        String location      = "remote".equalsIgnoreCase(workplaceType)
-                ? (city != null && !city.isBlank() ? "Remote, " + city : "Remote")
-                : city;
+        List<String> locations = "remote".equalsIgnoreCase(workplaceType)
+                ? (city != null && !city.isBlank() ? List.of("Remote", city) : List.of("Remote"))
+                : (city != null && !city.isBlank() ? List.of(city) : List.of());
         String salary        = parseSalary(node.path("employmentTypes"));
         JsonNode requiredSkills = node.path("requiredSkills");
         JsonNode listLanguages  = node.path("languages");
@@ -130,7 +130,7 @@ public class JustJoinItScraperService implements JobScraper {
         job.setJobId("justjoinit-" + slug);
         job.setTitle(title);
         job.setCompany(company);
-        job.setLocation(location);
+        job.setLocations(locations);
         job.setUrl(BASE_URL + "/job-offer/" + slug);
         job.setSource("JustJoinIt");
         job.setSalary(salary);
