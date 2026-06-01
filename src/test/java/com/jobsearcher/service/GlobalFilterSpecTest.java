@@ -48,7 +48,7 @@ class GlobalFilterSpecTest {
         j.setJobId(id);
         j.setTitle(title);
         j.setCompany(company);
-        j.setLocation(location);
+        j.setLocations(List.of(location));
         j.setSkills(skills);
         j.setDiscoveredAt(LocalDateTime.now());
         return j;

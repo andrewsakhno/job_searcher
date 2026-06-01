@@ -36,7 +36,7 @@ class CompanyFilterSpecTest {
         j.setJobId(id);
         j.setTitle("Java Developer");
         j.setCompany(company);
-        j.setLocation("Remote");
+        j.setLocations(List.of("Remote"));
         j.setSkills("java");
         j.setDiscoveredAt(LocalDateTime.now());
         return j;

@@ -34,7 +34,7 @@ class TitleFilterSpecTest {
         j.setJobId(id);
         j.setTitle(title);
         j.setCompany("TestCorp");
-        j.setLocation("Remote");
+        j.setLocations(List.of("Remote"));
         j.setSkills("java");
         j.setDiscoveredAt(LocalDateTime.now());
         return j;

@@ -37,7 +37,7 @@ class SkillsFilterSpecTest {
         j.setJobId(id);
         j.setTitle("Developer");
         j.setCompany("TestCorp");
-        j.setLocation("Remote");
+        j.setLocations(List.of("Remote"));
         j.setSkills(skills);
         j.setDiscoveredAt(LocalDateTime.now());
         return j;

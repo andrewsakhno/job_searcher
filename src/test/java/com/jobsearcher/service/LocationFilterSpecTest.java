@@ -36,7 +36,7 @@ class LocationFilterSpecTest {
         j.setJobId(id);
         j.setTitle("Java Developer");
         j.setCompany("TestCorp");
-        j.setLocation(location);
+        j.setLocations(List.of(location));
         j.setSkills("java");
         j.setDiscoveredAt(LocalDateTime.now());
         return j;
