@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+
 @RestController
 @RequestMapping("/api/jobs")
 public class JobApiController {
@@ -86,7 +87,7 @@ public class JobApiController {
     @PatchMapping("/recruiter")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void updateRecruiter(@RequestParam String jobId, @RequestBody Map<String, String> body) {
-        JobPosting job = jobPostingManager.findById(jobId)
+        JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setRecruiter(body.get("recruiter"));
         jobPostingManager.save(job);
@@ -95,7 +96,7 @@ public class JobApiController {
     @PatchMapping("/apply")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void applyJob(@RequestParam String jobId) {
-        JobPosting job = jobPostingManager.findById(jobId)
+        JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setApplied(true);
         jobPostingManager.save(job);
@@ -104,9 +105,36 @@ public class JobApiController {
     @PostMapping("/dismiss")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void dismissJob(@RequestParam String jobId) {
-        JobPosting job = jobPostingManager.findById(jobId)
+        JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setDismissed(true);
         jobPostingManager.save(job);
+    }
+
+    @PostMapping("/refresh")
+    public JobPosting refreshJob(@RequestParam String jobId, @RequestParam String url) {
+        JobPosting existing = jobPostingManager.findByJobId(jobId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+
+        JobScraper scraper = scrapers.stream()
+                .filter(s -> s.getName().equals(existing.getSource()))
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "No scraper for source: " + existing.getSource()));
+
+        JobPosting fresh = scraper.fetchSingleJob(jobId, url)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_IMPLEMENTED,
+                        "Single-job refresh not supported for source: " + existing.getSource()));
+
+        existing.setTitle(fresh.getTitle());
+        if (fresh.getCompany() != null) existing.setCompany(fresh.getCompany());
+        if (fresh.getSalary() != null)  existing.setSalary(fresh.getSalary());
+        existing.setUrl(fresh.getUrl());
+        existing.setSkills(fresh.getSkills());
+        if (fresh.getLocations() != null && !fresh.getLocations().isEmpty())
+            existing.setLocations(fresh.getLocations());
+        if (fresh.getDescription() != null) existing.setDescription(fresh.getDescription());
+
+        return jobPostingManager.save(existing);
     }
 }

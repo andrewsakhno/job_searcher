@@ -115,6 +115,11 @@ th .col-filter-btn.active { color: #ffc107; }
 .skill-badge.language-skill:not(.preferred-badge) {
     border-color: #fde68a !important;
 }
+.skill-badge.nice-to-have-skill:not(.preferred-badge):not(.excluded-skill-badge) {
+    background-color: #fff3cd !important;
+    border-color: #ffc107 !important;
+    color: #664d03 !important;
+}
 .clickable-skill:hover {
     background-color: #e9ecef !important;
     box-shadow: 0 0 4px rgba(0, 0, 0, 0.1);

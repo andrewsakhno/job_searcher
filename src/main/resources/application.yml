@@ -56,7 +56,7 @@ job-searcher:
         - "https://bulldogjob.pl/companies/jobs/s/skills,Java,Spring/page,"
 
   schedule:
-    enabled: true
+    enabled: false
     # Delay between search cycles in milliseconds (default: 1 hour)
     fixed-delay: 3600000
     # Automatic check interval in milliseconds (default: 30 minutes)

@@ -3,9 +3,14 @@ package com.jobsearcher.scraper;
 import com.jobsearcher.model.JobPosting;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface JobScraper {
     List<JobPosting> fetchJobs();
+
+    default Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        return Optional.empty();
+    }
 
     default String getName() {
         return getClass().getSimpleName().replace("ScraperService", "");

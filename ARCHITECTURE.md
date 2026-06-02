@@ -10,15 +10,15 @@ JavaScript and CSS files are served from `src/main/resources/static/` by Spring 
 
 | File | Description |
 |---|---|
-| `api.js` | Fetch wrappers for all REST endpoints; `refreshVacanciesTable` (AJAX table update + pagination rebuild) |
+| `api.js` | Fetch wrappers for all REST endpoints; `refreshVacanciesTable` (AJAX table update + pagination rebuild); `refreshSingleJob(jobId, url)` — calls `POST /api/jobs/refresh`; caches last table render's preferred context in `lastRowContext` (exported via `getLastRowContext()`) for in-place row updates |
 | `utils.js` | Shared helpers: `escapeHtml`, `escapeAttr`, `formatDiscoveredTime`, `getAgeDaysClass`, `renderJobRow`, `adaptPagination` |
 | `filters.js` | Per-column filter UI: DB-backed pills for companies/locations/titles/skills/sources/actions; dispatches `filterChanged` custom event on change |
-| `main.js` | Page init: recruiter inputs, apply/delete buttons, pagination adapt, `window.triggerSearch`; listens to `filterChanged` → calls `refreshVacanciesTable` |
+| `main.js` | Page init: recruiter inputs, apply/delete/refresh buttons, pagination adapt, `window.triggerSearch`; listens to `filterChanged` → calls `refreshVacanciesTable`; `initRefreshButtons()` — on successful refresh replaces the single `<tr>` in-place via `renderJobRow` (no page reload; row stays visible even if refreshed data would be filtered out) |
 | `notes.js` | Notes panel: CRUD, pagination, translate prompt buttons |
 | `temp-filters.js` | Temporary filters toggle (Vue.js): fetches all pages from `/api/vacancies/page`, highlights unmatched rows |
 | `vacancies.css` | Styles for `/vacancies` page |
 | `vacancy.css` | Styles for `/vacancy` page |
-| `vacancy.js` | Scripts for `/vacancy` page |
+| `vacancy.js` | Scripts for `/vacancy` page; includes Refresh button handler (spinner → `POST /api/jobs/refresh` → `location.reload()`) |
 
 Thymeleaf templates (HTML) remain in `src/main/resources/templates/`.
 
@@ -45,7 +45,7 @@ com.jobsearcher
 │   ├── JobSearcherProperties   — @ConfigurationProperties(prefix="job-searcher")
 │   ├── VacanciesColumnsConfig  — Loads vacancies-columns.yml; exposes column visibility map
 │   ├── RestTemplateConfig      — RestTemplate bean
-│   └── LoggingAspect           — AOP: logs HTTP method+URI for controller handlers (INFO); logs repo operation name+result+timing (DEBUG, enable via logging.level.com.jobsearcher.config.LoggingAspect=DEBUG)
+│   └── LoggingAspect           — AOP: controller handlers — WARN on exception only; success logged at DEBUG. Repo calls — WARN on exception only; normal calls are silent.
 ├── model/
 │   ├── JobPosting              — entity → job_postings table
 │   ├── JsProperty              — entity → js_properties table (key-value store)
@@ -74,7 +74,7 @@ com.jobsearcher
 │   ├── StagingJobRepository    — JdbcTemplate access to per-scraper staging tables `staging_jobs_<key>` (ensureTable / insertAll / readAll / truncate / count)
 │   └── NoFluffJobsLocationMapRepository — JpaRepository<NoFluffJobsLocationMap, String>
 ├── scraper/
-│   ├── JobScraper              — interface: fetchJobs() + default getName()
+│   ├── JobScraper              — interface: fetchJobs() + default getName(); default fetchSingleJob(jobId, url) → Optional.empty() (override for single-job refresh support)
 │   ├── JustJoinItScraperService
 │   ├── LinkedInScraperService
 │   ├── RocketJobsScraperService
@@ -109,25 +109,33 @@ com.jobsearcher
 ### `job_postings`
 | Column | Type | Notes |
 |---|---|---|
-| job_id | VARCHAR (PK) | Format: `<source>-<slug>` |
+| id | BIGINT PK (auto, sequence) | Surrogate numeric primary key; JPA `@Id @GeneratedValue(IDENTITY)` |
+| job_id | VARCHAR (UNIQUE) | Business key, format: `<source>-<slug>` (e.g. `nofluffjobs-java-dev-company-warsaw`) |
 | title | VARCHAR | |
 | company | VARCHAR | |
 | url | VARCHAR(1000) | |
 | source | VARCHAR | JustJoinIt, LinkedIn, etc. |
 | salary | VARCHAR | Formatted, e.g. `8000–12000 PLN (b2b)` |
-| skills | VARCHAR(2000) | Comma-separated; may include proficiency levels as `skill:level` (e.g. `java:advanced, spring:intermediate`) |
 | description | TEXT | |
 | discovered_at | TIMESTAMP | |
 | notified | BOOLEAN | Telegram sent |
 | recruiter | VARCHAR | Manual user input |
 | applied | BOOLEAN | User marked as applied |
 | dismissed | BOOLEAN | User marked as deleted |
-| duplicate_of | VARCHAR | jobId of the primary vacancy (cross-source duplicate detection) |
+| duplicate_of | VARCHAR | job_id of the primary vacancy (cross-source duplicate detection) |
+
+### `vacancy_skills` (one-to-many with `job_postings`)
+| Column | Type | Notes |
+|---|---|---|
+| job_id | BIGINT (FK) | Foreign key → job_postings.id |
+| skill | VARCHAR(500) | A single skill token (e.g. `java`, `spring`, `docker:nth`) |
+
+Each job can have multiple skills stored as separate rows. `@ElementCollection(fetch = EAGER)` in `JobPosting` entity (field `skillList`); `@CollectionTable(name="vacancy_skills", joinColumns=@JoinColumn(name="job_id"))` — `job_id` here is BIGINT referencing `job_postings.id` (the surrogate PK). Skills may include a `:nth` suffix (NoFluffJobs nice-to-have tiles) — stripped for display, stored as-is for filtering. `JobPosting.getSkills()` returns a comma-joined string for backward-compatible JSON/Thymeleaf usage; `setSkills(String csv)` parses CSV into the list.
 
 ### `vacancy_locations` (one-to-many with `job_postings`)
 | Column | Type | Notes |
 |---|---|---|
-| job_id | VARCHAR (FK) | Foreign key → job_postings.job_id |
+| job_id | BIGINT (FK) | Foreign key → job_postings.id |
 | location | VARCHAR(500) | A single location token (e.g. "Warsaw", "Remote") |
 
 Each job can have multiple location tokens stored as separate rows. @ElementCollection(fetch = EAGER) in JobPosting entity. Managed automatically by Hibernate. Eager fetch is safe because locations collection is typically small (1–5 tokens per job).
@@ -260,7 +268,7 @@ GET /vacancies?keyword=java&page=0
 | `JustJoinItScraperService` | justjoin.it | Internal candidate API (`/api/candidate-api/offers`), cursor pagination, up to 1000 items, category=java. Skills and languages extracted with proficiency levels in format `skill:level` or `language:level` (e.g. `java:advanced, spring:intermediate, polish:b1, english:c1`); each item+level combo is treated as distinct for filtering. Location: if `workplaceType=remote` and city is present, stored as `"Remote, <city>"` (e.g. `"Remote, Warszawa"`); if no city, stored as `"Remote"`; otherwise just the city name. | `scrapers.justjoinit.enabled` |
 | `LinkedInScraperService` | linkedin.com | Guest jobs API (no auth), URLs from config. Extracts `<time datetime="YYYY-MM-DD">` from each card; if `maxAgeDays > 0`, cards older than the threshold are skipped before the expensive per-job description fetch. | `scrapers.linkedin.enabled`, `scrapers.linkedin.urls[]`, `scrapers.linkedin.max-age-days` (0 = disabled) |
 | `RocketJobsScraperService` | rocketjobs.pl | Public Next.js proxy | `scrapers.rocketjobs.enabled` |
-| `NoFluffJobsScraperService` | nofluffjobs.com | `POST /api/search/posting` with query params (`limit`, `salaryCurrency`, `salaryPeriod`, `region`) in the URL and a JSON body `{"page":N,"criteriaSearch":{...}}`. Config URL may include criteria params (`requirement`, `category`, `seniority`, `employment`, `keyword`) which are extracted from the URL, stripped from the query string, and placed into `criteriaSearch` in the body. Paginates by incrementing `page` in the body; stops when `postings` is empty or `page*limit >= totalCount`. Skills from `tiles.values[]` where `type=requirement` (e.g. Java, Spring); fallback to `technology` if tiles absent. **Location**: NFJ publishes each job once per location with a unique posting id and URL (e.g. `java-developer-company-masovian-3`). The location slug is extracted from the posting `id` by stripping the trailing numeric disambiguator and matching the longest known slug from `nofluffjobs_location_map`; the mapped real location is stored as the single `vacancy_locations` entry for that posting. Unknown slugs log a WARN. Company name from `name` field; URL slug from `url` field. | `scrapers.nofluffjobs.enabled`, `scrapers.nofluffjobs.urls[]` |
+| `NoFluffJobsScraperService` | nofluffjobs.com | `POST /api/search/posting` with query params (`limit`, `salaryCurrency`, `salaryPeriod`, `region`) in the URL and a JSON body `{"page":N,"criteriaSearch":{...}}`. Config URL may include criteria params (`requirement`, `category`, `seniority`, `employment`, `keyword`) which are extracted from the URL, stripped from the query string, and placed into `criteriaSearch` in the body. Paginates by incrementing `page` in the body; stops when `postings` is empty or `page*limit >= totalCount`. Skills from `tiles.values[]`: `type=requirement` tiles → stored as-is; `type=nice_to_have` / `type=nice-to-have` tiles → stored with `:nth` suffix (e.g. `docker:nth`); other tile types ignored. Fallback to `technology` field if tiles absent. **Location**: NFJ publishes each job once per location with a unique posting id and URL (e.g. `java-developer-company-masovian-3`). The location slug is extracted from the posting `id` by stripping the trailing numeric disambiguator and matching the longest known slug from `nofluffjobs_location_map`. Matching is diacritics-insensitive and case-insensitive (`Normalizer.NFD` + strip combining marks + lowercase) so that web-page-sourced ids (e.g. `krakow`) match map entries with diacritics (e.g. `Kraków`). Unknown slugs log a WARN. Company name from `name` field; URL slug from `url` field. **Single-job refresh** (`fetchSingleJob`): fetches the vacancy web page via Jsoup, parses the Angular Universal SSR transfer state from `<script id="serverApp-state">` (JSON, may be URL-encoded), locates the entry whose key starts with `/posting/`, unwraps the `body` field if present, and feeds the result to `parsePosting()`. | `scrapers.nofluffjobs.enabled`, `scrapers.nofluffjobs.urls[]` |
 | `StartupJobsScraperService` | startup.jobs | URL-based, query derived from URL path | `scrapers.startupjobs.enabled`, `scrapers.startupjobs.urls[]` |
 | `ItdsPolskaScraperService` | itds.pl | First page server-rendered (Jsoup); subsequent pages via `POST /wp-admin/admin-ajax.php?action=load_more_jobs&nonce=<from WP_DATA>&paged=N` returning JSON `{data.html}` with the same card markup. Company is always `"ITDS"` (agency name — end client not exposed in listings). | `scrapers.itds-polska.enabled` |
 | `InhireScraperService` | inhire.io (inhire.pl) | Undocumented JSON API: `POST /getAllOffersNonAuth` with body `{page, salary, salary_currency, dont_show_offers_without_salary}`. Returns `{result:"ok", response:[...]}` with 50 offers per page. Stops when `response` is empty. Individual offer URL: `https://inhire.io/praca/{offerAdditionalFields.rp_url}`. | `scrapers.inhire.enabled` |
@@ -274,11 +282,12 @@ GET /vacancies?keyword=java&page=0
 | `POST` | `/api/jobs/search` | Trigger search cycle manually |
 | `GET` | `/api/jobs/unprocessed` | Per-scraper count of rows currently sitting in `staging_jobs_<key>` (non-empty entries only) — used by the UI indicator |
 | `GET` | `/api/jobs/last-run` | Timestamp of the most recent `search_runs` entry formatted as `DD/MM-HH:MM`; returns `{}` if no runs recorded yet — used by the UI indicator |
-| `GET` | `/api/vacancies/page?page=<int>&keyword=&locations=&companies=&titles=&skills=&sources=&actions=&noFilters=` | Get paginated vacancies as JSON with facets; accepts same filter params as GET /vacancies. `noFilters=true` bypasses all column filters and filter_states DB reads (only keyword applied) — used by `temp-filters.js` to fetch all vacancies for the temporary-filters overlay. Returns `{jobs: {content, number, size, totalElements, totalPages}, facets: {locations, companies, skills, sources}, preferredHighlightJobIds: [...], preferredTitleJobIds: [...], excludedLocationNames: [...]}`. `preferredHighlightJobIds` is an array of job IDs that match an include filter AND `ageDays ≤ 3`; empty array when `noFilters=true`. `preferredTitleJobIds` is an array of job IDs whose title LIKE-matches any preferred title filter (no age constraint) — used to color the title pill light green; empty array when `noFilters=true`. `excludedLocationNames` lists the non-preferred excluded location tokens (used by JS to render partially-excluded compound locations in light red). |
+| `GET` | `/api/vacancies/page?page=<int>&keyword=&locations=&companies=&titles=&skills=&sources=&actions=&noFilters=` | Get paginated vacancies as JSON; accepts same filter params as GET /vacancies. `noFilters=true` bypasses all column filters and filter_states DB reads (only keyword applied) — used by `temp-filters.js` to fetch all vacancies for the temporary-filters overlay. Returns `{jobs: {content, number, size, totalElements, totalPages}, facets: {locations:[], companies:[], skills:[], sources:[]}, preferredHighlightJobIds: [...], preferredTitleJobIds: [...], excludedLocationNames: [...]}`. `facets` is always empty (facet queries are skipped — the JS client does not use them; dropdown option lists are populated server-side on full page load only). `preferredHighlightJobIds` is an array of job IDs that match an include filter AND `ageDays ≤ 3`; empty array when `noFilters=true`. `preferredTitleJobIds` is an array of job IDs whose title LIKE-matches any preferred title filter (no age constraint) — used to color the title pill light green; empty array when `noFilters=true`. `excludedLocationNames` lists the non-preferred excluded location tokens (used by JS to render partially-excluded compound locations in light red). |
 | `GET` | `/api/jobs/new-count?since=<ms>&keyword=&locations=&companies=&skills=&sources=&actions=` | Count new jobs (discoveredAt ≥ since) matching current filter (`actions` follows the same parsing rules as the /vacancies page) |
 | `PATCH` | `/api/jobs/recruiter?jobId=` | Update recruiter field |
 | `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied |
 | `POST` | `/api/jobs/dismiss?jobId=` | Mark job as dismissed |
+| `POST` | `/api/jobs/refresh?jobId=&url=` | Re-fetch a single vacancy by URL via `JobScraper.fetchSingleJob(jobId, url)` and UPDATE the existing record in-place. Updated fields: title, url, skills; company/salary/locations/description updated only if fresh value is non-null/non-empty (prevents clearing data when scraper returns partial results). Preserves: id, jobId, applied, dismissed, recruiter, discoveredAt, notified, duplicateOf. Returns the full updated `JobPosting` JSON; 404 if not found in DB; 501 if scraper doesn't support single-job fetch. Currently implemented for `NoFluffJobsScraperService` via page scraping (see NFJ scraper notes). |
 | `GET` | `/api/properties/kv/{key}` | Get a raw `js_properties` entry as `{value}`; key must start with `filter_popup_` |
 | `PUT` | `/api/properties/kv/{key}` | Upsert a raw `js_properties` entry (body `{value}`); key must start with `filter_popup_` |
 | `GET` | `/api/properties/filter-state/{name}` | Get stored filter values for a column as `[{value, preferred}]` (name ∈ `companies`/`locations`/`sources`/`titles`/`skills`/`actions`) |
@@ -373,6 +382,7 @@ Loaded by `VacanciesColumnsConfig` component and passed to Thymeleaf model (`col
 - Row states: normal / applied (`#cfe2ff` light-blue bg, class `row-applied`) / dismissed (grey, links disabled). Applied and dismissed rows always land in sort-block 3 (last) because the boost CASE WHEN requires active status; within each block secondary sort is `discoveredAt DESC`.
 - **Loading panel**: appears over the table when data is being fetched during table refresh; displays a spinner and "Loading vacancies..." text with a semi-transparent white overlay. Shows when `refreshVacanciesTable()` starts; hidden when fetch completes (success or error).
 - **Temporary filters toggle** (above filter rows, Vue.js managed): when enabled, fetches all vacancies from `/api/vacancies/page` (JSON API) without filters and re-renders table rows with Vue; non-matching rows displayed with 35% opacity and grey background (visual indication they don't meet selection criteria). Toggle off restores the original filtered view instantly without page reload. No data modifications; uses virtual DOM for efficient DOM updates
+- Skill badge coloring: required skills — default (light grey); language skills (`:b2`, `:c1`, `:native` etc.) — yellow border; NoFluffJobs nice-to-have skills (`:nth` suffix) — yellow/amber background (`#fff3cd`), border `#ffc107`; preferred (include filter match) — green; excluded filter match — red. The `:nth` suffix is stripped from the display text; clicking a `:nth` badge opens the filter modal showing the base name but stores the full `skill:nth` value in `filter_skills`.
 - ID-column age coloring: the ID cell is tinted by `discoveredAt` age in calendar days vs today — 0=bright green, 1=dim green, 2=light yellow, 3=yellow, 4+=light pink. Computed server-side in Thymeleaf via `ChronoUnit.DAYS.between(discoveredAt.toLocalDate(), LocalDate.now())`. Suppressed for `row-applied` rows (their green bg uses `!important`).
 - Title cell pill coloring: the title link is rendered as a pill (`skill-filter-pill title-pill`). Light green (`#d1e7dd`) if the job's title LIKE-matches any preferred title filter value (`preferredTitleMatchJobIds`); gray (`#e9ecef`) otherwise. Condition has no age constraint (unlike the Discovered-column highlight). AJAX-rendered rows use `preferredTitleJobIds` from the `/api/vacancies/page` JSON response.
 - Multi-token location badges: the Location cell renders each token of `job.location` (split by `", "`) as a separate clickable pill. Clicking a pill opens the include/exclude modal for that specific token. Badge coloring: green (`preferred-badge`) if the token is in the preferred include list; light red (`excluded-location-badge`) if the token is in the excluded list but the vacancy is still shown (other tokens are not excluded); default otherwise. The location filter column excludes a vacancy only when ALL its tokens are in the excluded set.
@@ -381,6 +391,7 @@ Loaded by `VacanciesColumnsConfig` component and passed to Thymeleaf model (`col
 - Inline recruiter field: saves on blur via PATCH
 - Apply button: opens vacancy URL in new tab + marks applied; disabled when `applied` or `dismissed`
 - Delete button: marks dismissed (soft delete); disabled when `applied` or `dismissed`
+- **Refresh button** (↺ icon, Bootstrap Icons): calls `POST /api/jobs/refresh` for the row's `jobId` + `url`; on success replaces the `<tr>` in-place using `renderJobRow` with the cached preferred context — no page reload, row stays visible even if refreshed skills/locations now match excluded filters. Shows spinner while in-flight; restores icon on error.
 - Responsive pagination with ellipsis
 - Notes panel toggle (sidebar icon button): slides in a 300 px left panel, shrinks the table area
   - "добавить заметку" button: inserts a new resizable textarea at the top (shifts others down)

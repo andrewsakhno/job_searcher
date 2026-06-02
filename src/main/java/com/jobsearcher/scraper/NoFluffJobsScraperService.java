@@ -17,6 +17,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +30,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -246,8 +251,9 @@ public class NoFluffJobsScraperService implements JobScraper {
      */
     private List<String> resolveLocation(String nfjId, Map<String, String> locationMap) {
         String stripped = nfjId.replaceAll("-\\d+$", "");
+        String strippedNorm = normalize(stripped);
         String matchedSlug = locationMap.keySet().stream()
-                .filter(slug -> stripped.endsWith("-" + slug))
+                .filter(slug -> strippedNorm.endsWith("-" + normalize(slug)))
                 .max(Comparator.comparingInt(String::length))
                 .orElse(null);
 
@@ -257,6 +263,11 @@ public class NoFluffJobsScraperService implements JobScraper {
 
         log.warn("NoFluffJobs: unknown location slug in posting id '{}' — add it to nofluffjobs_location_map", nfjId);
         return List.of();
+    }
+
+    private static String normalize(String s) {
+        String decomposed = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD);
+        return decomposed.replaceAll("\\p{InCombiningDiacriticalMarks}+", "").toLowerCase();
     }
 
     private String parseSalary(JsonNode salaryNode) {
@@ -269,15 +280,80 @@ public class NoFluffJobsScraperService implements JobScraper {
         return from + "–" + to + " " + currency + (type.isBlank() ? "" : " (" + type + ")");
     }
 
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        Map<String, String> locationMap = locationMapRepo.findAll().stream()
+                .collect(Collectors.toMap(m -> m.getUrlLocation(), m -> m.getRealLocation()));
+
+        log.info("NoFluffJobs fetchSingleJob: fetching page {}", url);
+        try {
+            Document doc = Jsoup.connect(url)
+                    .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "pl-PL,pl;q=0.9,en-US;q=0.8")
+                    .timeout(30_000)
+                    .get();
+
+            // Angular Universal SSR stores HTTP transfer state in <script id="serverApp-state">
+            Element appStateEl = doc.selectFirst("script#serverApp-state");
+            if (appStateEl != null) {
+                String raw = appStateEl.html();
+                if (raw.contains("%7B") || raw.contains("%22")) {
+                    raw = java.net.URLDecoder.decode(raw, StandardCharsets.UTF_8);
+                }
+                JsonNode state = objectMapper.readTree(raw);
+
+                // NFJ Angular app caches API responses as "/posting/{slug}?..." in serverApp-state
+                for (java.util.Map.Entry<String, JsonNode> entry : (Iterable<java.util.Map.Entry<String, JsonNode>>) () -> state.fields()) {
+                    if (!entry.getKey().startsWith("/posting/")) continue;
+
+                    JsonNode val = entry.getValue();
+                    // Angular HttpClient may wrap response: {"body":{...},"headers":{...},"status":200}
+                    JsonNode candidate = val.has("body") ? val.path("body") : val;
+                    log.info("NoFluffJobs fetchSingleJob: found /posting/ key '{}', parsing...", entry.getKey());
+
+                    JobPosting job = parsePosting(candidate, locationMap);
+                    if (job != null) return Optional.of(job);
+
+                    log.warn("NoFluffJobs fetchSingleJob: parsePosting returned null. candidate (500): {}",
+                            candidate.toString().substring(0, Math.min(500, candidate.toString().length())));
+                    return Optional.empty();
+                }
+
+                List<String> keys = new ArrayList<>();
+                state.fieldNames().forEachRemaining(keys::add);
+                log.warn("NoFluffJobs fetchSingleJob: no /posting/ key found in serverApp-state. Keys: {}", keys);
+                return Optional.empty();
+            }
+
+            // Fallback log — identify the actual container for future support
+            String scriptIds = doc.select("script[id]").stream()
+                    .map(Element::id).collect(Collectors.joining(", "));
+            log.warn("NoFluffJobs fetchSingleJob: no known SSR container on page {}. script[id] tags: [{}]", url, scriptIds);
+            return Optional.empty();
+
+        } catch (Exception e) {
+            log.error("NoFluffJobs fetchSingleJob failed for [{}]: {}", url, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
     private String parseSkills(JsonNode node) {
         List<String> items = new ArrayList<>();
 
         JsonNode tiles = node.path("tiles").path("values");
         if (tiles.isArray()) {
             for (JsonNode tile : tiles) {
-                if ("requirement".equals(tile.path("type").asText())) {
-                    String val = tile.path("value").asText("").trim().toLowerCase();
-                    if (!val.isBlank() && !items.contains(val)) items.add(val);
+                String type = tile.path("type").asText("");
+                String val = tile.path("value").asText("").trim().toLowerCase();
+                if (val.isBlank()) continue;
+                if ("requirement".equals(type)) {
+                    if (!items.contains(val)) items.add(val);
+                } else if ("nice_to_have".equals(type) || "nice-to-have".equals(type)) {
+                    String nthVal = val + ":nth";
+                    if (!items.contains(nthVal)) items.add(nthVal);
+                } else {
+                    log.warn("NoFluffJobs: unknown tile type='{}' value='{}'", type, val);
                 }
             }
         }

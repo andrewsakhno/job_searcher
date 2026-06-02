@@ -13,14 +13,24 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.Optional;
 
-public interface JobPostingRepository extends JpaRepository<JobPosting, String>, JpaSpecificationExecutor<JobPosting> {
+public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, JpaSpecificationExecutor<JobPosting> {
+
+    Optional<JobPosting> findByJobId(String jobId);
 
     Page<JobPosting> findByTitleContainingIgnoreCase(String title, Pageable pageable);
 
     @Modifying
     @Transactional
-    @Query("UPDATE JobPosting j SET j.skills = :skills WHERE j.jobId = :jobId AND (j.skills IS NULL OR j.skills = '')")
-    void updateSkillsIfMissing(@Param("jobId") String jobId, @Param("skills") String skills);
+    @Query(value = """
+            INSERT INTO vacancy_skills (job_id, skill)
+            SELECT jp.id, TRIM(s)
+            FROM job_postings jp,
+                 unnest(string_to_array(:csv, ',')) AS s
+            WHERE jp.job_id = :jobId
+              AND NOT EXISTS (SELECT 1 FROM vacancy_skills WHERE job_id = jp.id)
+              AND TRIM(s) <> ''
+            """, nativeQuery = true)
+    void updateSkillsIfMissing(@Param("jobId") String jobId, @Param("csv") String csv);
 
     @Query(value = """
             SELECT job_id FROM job_postings
@@ -54,16 +64,17 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, String>,
 
     @Query(value = """
             SELECT DISTINCT vl.location FROM vacancy_locations vl
-            JOIN job_postings jp ON jp.job_id = vl.job_id
+            JOIN job_postings jp ON jp.id = vl.job_id
             WHERE (:keyword = '' OR jp.title ILIKE '%' || :keyword || '%')
               AND vl.location IS NOT NULL AND vl.location <> ''
             """, nativeQuery = true)
     List<String> findDistinctLocations(@Param("keyword") String keyword);
 
     @Query("""
-            SELECT j.skills FROM JobPosting j
+            SELECT DISTINCT s FROM JobPosting j
+            JOIN j.skillList s
             WHERE (:keyword = '' OR LOWER(j.title) LIKE CONCAT('%', LOWER(:keyword), '%'))
-              AND j.skills IS NOT NULL AND j.skills <> ''
+              AND s IS NOT NULL AND s <> ''
             """)
-    List<String> findSkillStrings(@Param("keyword") String keyword);
+    List<String> findDistinctSkills(@Param("keyword") String keyword);
 }

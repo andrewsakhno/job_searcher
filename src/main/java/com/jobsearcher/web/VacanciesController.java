@@ -25,11 +25,9 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 @Controller
@@ -234,10 +232,8 @@ public class VacanciesController {
         List<String> allSources = jobPostingManager.findDistinctSources(keyword).stream()
                 .sorted(String.CASE_INSENSITIVE_ORDER).toList();
 
-        Set<String> skillSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        for (String row : jobPostingManager.findSkillStrings(keyword)) {
-            Arrays.stream(row.split(",")).map(String::trim).filter(t -> !t.isBlank()).forEach(skillSet::add);
-        }
+        List<String> allSkillsSorted = jobPostingManager.findDistinctSkills(keyword).stream()
+                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
 
         model.addAttribute("jobs", jobPage);
         model.addAttribute("keyword", keyword);
@@ -245,7 +241,7 @@ public class VacanciesController {
         model.addAttribute("totalPages", jobPage.getTotalPages());
         model.addAttribute("allLocations", allLocations);
         model.addAttribute("allCompanies", allCompanies);
-        model.addAttribute("allSkills", new ArrayList<>(skillSet));
+        model.addAttribute("allSkills", allSkillsSorted);
         model.addAttribute("allSources", allSources);
         model.addAttribute("selectedLocations", selectedLocations);
         model.addAttribute("selectedCompanies", selectedCompanies);
@@ -277,7 +273,7 @@ public class VacanciesController {
 
     @GetMapping("/vacancy")
     public String singleVacancy(@RequestParam String id, Model model) {
-        var job = jobPostingManager.findById(id)
+        var job = jobPostingManager.findByJobId(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         model.addAttribute("job", job);
         return "vacancy";
@@ -322,18 +318,6 @@ public class VacanciesController {
             jobPage = jobPostingManager.findAll(rs.spec(), pageable);
         }
 
-        List<String> allLocations = jobPostingManager.findDistinctLocations(keyword).stream()
-                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
-        List<String> allCompanies = jobPostingManager.findDistinctCompanies(keyword).stream()
-                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
-        List<String> allSources = jobPostingManager.findDistinctSources(keyword).stream()
-                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
-
-        Set<String> skillSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        for (String row : jobPostingManager.findSkillStrings(keyword)) {
-            Arrays.stream(row.split(",")).map(String::trim).filter(t -> !t.isBlank()).forEach(skillSet::add);
-        }
-
         Set<String> preferredHighlightJobIds = (rs != null)
             ? computePreferredHighlightJobIds(jobPage.getContent(),
                 rs.preferredCompanyNames(), rs.preferredLocationNames(),
@@ -350,7 +334,7 @@ public class VacanciesController {
 
         return ResponseEntity.ok(new VacanciesPageResponse(
             PageData.of(jobPage),
-            new FacetOptions(allLocations, allCompanies, new ArrayList<>(skillSet), allSources),
+            new FacetOptions(List.of(), List.of(), List.of(), List.of()),
             preferredHighlightJobIds,
             preferredTitleJobIds,
             rs != null ? rs.preferredCompanyNames()   : List.of(),

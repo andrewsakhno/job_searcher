@@ -43,12 +43,10 @@ public class LoggingAspect {
             }
         } catch (Exception ignored) {}
 
-        log.info("→ {} {}", httpMethod, uri);
         long start = System.currentTimeMillis();
         try {
             Object result = pjp.proceed();
-            String path = uri.contains("?") ? uri.substring(0, uri.indexOf('?')) : uri;
-            log.info("← {} {} [OK] {}ms", httpMethod, path, System.currentTimeMillis() - start);
+            log.debug("← {} {} [OK] {}ms", httpMethod, uri, System.currentTimeMillis() - start);
             return result;
         } catch (Throwable t) {
             String path = uri.contains("?") ? uri.substring(0, uri.indexOf('?')) : uri;
@@ -70,14 +68,11 @@ public class LoggingAspect {
                 .findFirst()
                 .orElse(pjp.getTarget().getClass().getSimpleName());
 
-        log.debug("[Repo] {}.{}", repoName, methodName);
         long start = System.currentTimeMillis();
         try {
-            Object result = pjp.proceed();
-            log.debug("[Repo] {}.{} → {} ({}ms)", repoName, methodName, describeResult(result), System.currentTimeMillis() - start);
-            return result;
+            return pjp.proceed();
         } catch (Throwable t) {
-            log.warn("[Repo] {}.{} FAILED: {}", repoName, methodName, t.getMessage());
+            log.warn("[Repo] {}.{} FAILED ({}ms): {}", repoName, methodName, System.currentTimeMillis() - start, t.getMessage());
             throw t;
         }
     }

@@ -1,7 +1,7 @@
 // Main initialization and event handlers
 
-import { triggerSearch, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, updateRecruiterName, refreshVacanciesTable } from './api.js';
-import { adaptPagination } from './utils.js';
+import { triggerSearch, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext } from './api.js';
+import { adaptPagination, renderJobRow } from './utils.js';
 import { initNotes } from './notes.js';
 import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initColumnFilters, initFilterPopups } from './filters.js';
 
@@ -157,6 +157,44 @@ function initKeywordInput() {
     });
 }
 
+function initRefreshButtons() {
+    document.addEventListener('click', async (e) => {
+        const btn = e.target.closest('.refresh-btn');
+        if (!btn) return;
+
+        const jobId = btn.dataset.id;
+        const url = btn.dataset.url;
+        const originalHTML = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+
+        try {
+            const resp = await refreshSingleJob(jobId, url);
+            if (!resp.ok) {
+                const body = await resp.json().catch(() => ({}));
+                throw new Error(body.message || 'Status ' + resp.status);
+            }
+            const job = await resp.json();
+            const existingRow = document.getElementById('row-' + jobId);
+            if (existingRow) {
+                const ctx = getLastRowContext();
+                const newRow = renderJobRow(
+                    job,
+                    ctx?.preferredHighlightSet ?? new Set(),
+                    ctx?.preferredNames        ?? null,
+                    ctx?.columnVisibility      ?? null,
+                    ctx?.preferredTitleJobIds  ?? new Set()
+                );
+                existingRow.replaceWith(newRow);
+            }
+        } catch (err) {
+            btn.disabled = false;
+            btn.innerHTML = originalHTML;
+            alert('Refresh failed: ' + err.message);
+        }
+    });
+}
+
 document.addEventListener('DOMContentLoaded', function () {
     initSkillsFilter();
     initTitlesFilter();
@@ -168,6 +206,7 @@ document.addEventListener('DOMContentLoaded', function () {
     initRecruiterInputs();
     initApplyButtons();
     initDeleteButtons();
+    initRefreshButtons();
 
     refreshNewIndicator();
     refreshUnprocessed();

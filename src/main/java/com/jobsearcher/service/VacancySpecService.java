@@ -121,30 +121,25 @@ public class VacancySpecService {
 
             if (!includedSkills.isEmpty()) {
                 specs.add((root, query, cb) -> {
-                    var skillsLower = cb.lower(cb.coalesce(root.<String>get("skills"), ""));
-                    var wrapped = cb.concat(cb.literal(","), cb.concat(skillsLower, cb.literal(",")));
-                    var noSpaceAfter = cb.function("replace", String.class,
-                            wrapped, cb.literal(", "), cb.literal(","));
-                    var normalized = cb.function("replace", String.class,
-                            noSpaceAfter, cb.literal(" ,"), cb.literal(","));
                     List<Predicate> orPreds = new ArrayList<>();
                     for (String skill : includedSkills) {
-                        orPreds.add(cb.like(normalized, "%," + skill.toLowerCase().trim() + ",%"));
+                        Subquery<String> sq = query.subquery(String.class);
+                        var subRoot = sq.correlate(root);
+                        ListJoin<JobPosting, String> skillJoin = subRoot.joinList("skillList");
+                        sq.select(skillJoin).where(cb.equal(cb.lower(skillJoin), skill.toLowerCase()));
+                        orPreds.add(cb.exists(sq));
                     }
                     return cb.or(orPreds.toArray(new Predicate[0]));
                 });
             }
 
             for (String skill : excludedSkills) {
-                final String excludeSkill = skill;
                 specs.add((root, query, cb) -> {
-                    var skillsLower = cb.lower(cb.coalesce(root.<String>get("skills"), ""));
-                    var wrapped = cb.concat(cb.literal(","), cb.concat(skillsLower, cb.literal(",")));
-                    var noSpaceAfter = cb.function("replace", String.class,
-                            wrapped, cb.literal(", "), cb.literal(","));
-                    var normalized = cb.function("replace", String.class,
-                            noSpaceAfter, cb.literal(" ,"), cb.literal(","));
-                    return cb.not(cb.like(normalized, "%," + excludeSkill.toLowerCase().trim() + ",%"));
+                    Subquery<String> sq = query.subquery(String.class);
+                    var subRoot = sq.correlate(root);
+                    ListJoin<JobPosting, String> skillJoin = subRoot.joinList("skillList");
+                    sq.select(skillJoin).where(cb.equal(cb.lower(skillJoin), skill.toLowerCase()));
+                    return cb.not(cb.exists(sq));
                 });
             }
         }
@@ -185,11 +180,11 @@ public class VacancySpecService {
 
             if (preferredSkills != null) {
                 preferredSkills.forEach(s -> {
-                    var skillsLower = cb.lower(cb.coalesce(root.<String>get("skills"), ""));
-                    var wrapped = cb.concat(cb.literal(","), cb.concat(skillsLower, cb.literal(",")));
-                    var noSpaceAfter = cb.function("replace", String.class, wrapped, cb.literal(", "), cb.literal(","));
-                    var normalized = cb.function("replace", String.class, noSpaceAfter, cb.literal(" ,"), cb.literal(","));
-                    boostPreds.add(cb.like(normalized, "%," + s.toLowerCase() + ",%"));
+                    Subquery<String> sq = query.subquery(String.class);
+                    var subRoot = sq.correlate(root);
+                    ListJoin<JobPosting, String> skillJoin = subRoot.joinList("skillList");
+                    sq.select(skillJoin).where(cb.equal(cb.lower(skillJoin), s.toLowerCase()));
+                    boostPreds.add(cb.exists(sq));
                 });
             }
             if (preferredTitles != null) {

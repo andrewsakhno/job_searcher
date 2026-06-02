@@ -2,6 +2,9 @@
 
 import { escapeHtml, renderJobRow, adaptPagination } from './utils.js';
 
+let lastRowContext = null;
+export function getLastRowContext() { return lastRowContext; }
+
 export async function triggerSearch() {
     const btn = document.getElementById('searchBtn');
     const spinner = document.getElementById('searchSpinner');
@@ -108,6 +111,14 @@ export async function applyForJob(jobId) {
 
 export async function dismissJob(jobId) {
     const resp = await fetch('/api/jobs/dismiss?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
+    return resp;
+}
+
+export async function refreshSingleJob(jobId, url) {
+    const resp = await fetch(
+        '/api/jobs/refresh?jobId=' + encodeURIComponent(jobId) + '&url=' + encodeURIComponent(url),
+        {method: 'POST'}
+    );
     return resp;
 }
 
@@ -289,6 +300,7 @@ export async function refreshVacanciesTable(page = 0) {
                 excludedLocations: new Set(data.excludedLocationNames  || [])
             };
             data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds)));
+            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility };
         }
 
         const statsEl = document.getElementById('vacanciesStats');

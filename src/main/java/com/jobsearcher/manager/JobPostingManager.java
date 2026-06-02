@@ -25,8 +25,8 @@ public class JobPostingManager {
         return repository.count(spec);
     }
 
-    public Optional<JobPosting> findById(String id) {
-        return repository.findById(id);
+    public Optional<JobPosting> findByJobId(String jobId) {
+        return repository.findByJobId(jobId);
     }
 
     public JobPosting save(JobPosting job) {
@@ -53,7 +53,8 @@ public class JobPostingManager {
         return repository.findDistinctLocations(keyword);
     }
 
-    public List<String> findSkillStrings(String keyword) {
-        return repository.findSkillStrings(keyword);
+    public List<String> findDistinctSkills(String keyword) {
+        return repository.findDistinctSkills(keyword);
     }
+
 }

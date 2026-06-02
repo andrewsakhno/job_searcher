@@ -282,7 +282,8 @@
       "PowerShell(wsl -- bash -c \"pg_lsclusters 2>/dev/null || echo 'pg_lsclusters not found'; systemctl is-active postgresql 2>/dev/null || echo 'systemctl check done'; ls /var/lib/postgresql/ 2>/dev/null || echo 'no /var/lib/postgresql'\")",
       "PowerShell(wsl -- docker volume ls 2>&1)",
       "mcp__postgres__describe_table",
-      "WebFetch(domain:nofluffjobs.com)"
+      "WebFetch(domain:nofluffjobs.com)",
+      "mcp__postgres__list_schemas"
     ]
   },
   "enabledMcpjsonServers": [

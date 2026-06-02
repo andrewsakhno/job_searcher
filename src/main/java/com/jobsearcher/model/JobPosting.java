@@ -6,6 +6,8 @@ import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Table;
@@ -15,17 +17,20 @@ import org.hibernate.annotations.BatchSize;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 @Entity
 @Table(name = "job_postings")
 public class JobPosting {
 
-    @Column(name = "id", insertable = false, updatable = false)
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Id
+    @Column(name = "job_id")
     private String jobId;
+
     private String title;
     private String company;
 
@@ -42,15 +47,19 @@ public class JobPosting {
     private String source;
     private String salary;
 
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "vacancy_skills",
+                     joinColumns = @JoinColumn(name = "job_id"))
+    @Column(name = "skill")
+    @BatchSize(size = 50)
+    private List<String> skillList = new ArrayList<>();
+
     @Column(name = "discovered_at")
     private LocalDateTime discoveredAt;
 
     private boolean notified;
 
     private String recruiter;
-
-    @Column(length = 2000)
-    private String skills;
 
     @Column(columnDefinition = "TEXT")
     private String description;
@@ -110,8 +119,19 @@ public class JobPosting {
     public String getRecruiter() { return recruiter; }
     public void setRecruiter(String recruiter) { this.recruiter = recruiter; }
 
-    public String getSkills() { return skills; }
-    public void setSkills(String skills) { this.skills = skills; }
+    public String getSkills() {
+        return skillList == null || skillList.isEmpty() ? null : String.join(", ", skillList);
+    }
+
+    public void setSkills(String csv) {
+        if (skillList == null) skillList = new ArrayList<>();
+        else skillList.clear();
+        if (csv != null && !csv.isBlank()) {
+            Arrays.stream(csv.split(","))
+                .map(String::trim).filter(s -> !s.isBlank())
+                .forEach(skillList::add);
+        }
+    }
 
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }

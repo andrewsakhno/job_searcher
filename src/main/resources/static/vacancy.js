@@ -75,3 +75,30 @@ document.addEventListener('click', async (e) => {
         alert('Failed to dismiss: ' + e.message);
     }
 });
+
+document.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.refresh-btn');
+    if (!btn) return;
+
+    const jobId = btn.dataset.id;
+    const url = btn.dataset.url;
+    const originalHTML = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+
+    try {
+        const resp = await fetch(
+            '/api/jobs/refresh?jobId=' + encodeURIComponent(jobId) + '&url=' + encodeURIComponent(url),
+            {method: 'POST'}
+        );
+        if (!resp.ok) {
+            const body = await resp.json().catch(() => ({}));
+            throw new Error(body.message || 'Status ' + resp.status);
+        }
+        location.reload();
+    } catch (err) {
+        btn.disabled = false;
+        btn.innerHTML = originalHTML;
+        alert('Refresh failed: ' + err.message);
+    }
+});
