@@ -208,7 +208,7 @@ public class BulldogJobScraperService implements JobScraper {
         Elements candidates = card.select(
                 "[class*=skill],[class*=Skill],[class*=tag],[class*=Tag],[class*=tech],[class*=Tech]");
         String joined = candidates.stream()
-                .map(Element::text)
+                .map(Element::ownText)
                 .map(String::trim)
                 .filter(t -> !t.isEmpty() && t.length() < 40)
                 .distinct()

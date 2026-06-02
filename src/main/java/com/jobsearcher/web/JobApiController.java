@@ -130,7 +130,7 @@ public class JobApiController {
         if (fresh.getCompany() != null) existing.setCompany(fresh.getCompany());
         if (fresh.getSalary() != null)  existing.setSalary(fresh.getSalary());
         existing.setUrl(fresh.getUrl());
-        existing.setSkills(fresh.getSkills());
+        if (fresh.getSkills() != null)  existing.setSkills(fresh.getSkills());
         if (fresh.getLocations() != null && !fresh.getLocations().isEmpty())
             existing.setLocations(fresh.getLocations());
         if (fresh.getDescription() != null) existing.setDescription(fresh.getDescription());

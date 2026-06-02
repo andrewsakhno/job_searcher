@@ -74,7 +74,7 @@ com.jobsearcher
 │   ├── StagingJobRepository    — JdbcTemplate access to per-scraper staging tables `staging_jobs_<key>` (ensureTable / insertAll / readAll / truncate / count)
 │   └── NoFluffJobsLocationMapRepository — JpaRepository<NoFluffJobsLocationMap, String>
 ├── scraper/
-│   ├── JobScraper              — interface: fetchJobs() + default getName(); default fetchSingleJob(jobId, url) → Optional.empty() (override for single-job refresh support)
+│   ├── JobScraper              — interface: fetchJobs() + default getName(); default isRefreshAvailable() → false (override to true to show Refresh button); default fetchSingleJob(jobId, url) → Optional.empty() (override for single-job refresh support)
 │   ├── JustJoinItScraperService
 │   ├── LinkedInScraperService
 │   ├── RocketJobsScraperService
@@ -287,7 +287,7 @@ GET /vacancies?keyword=java&page=0
 | `PATCH` | `/api/jobs/recruiter?jobId=` | Update recruiter field |
 | `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied |
 | `POST` | `/api/jobs/dismiss?jobId=` | Mark job as dismissed |
-| `POST` | `/api/jobs/refresh?jobId=&url=` | Re-fetch a single vacancy by URL via `JobScraper.fetchSingleJob(jobId, url)` and UPDATE the existing record in-place. Updated fields: title, url, skills; company/salary/locations/description updated only if fresh value is non-null/non-empty (prevents clearing data when scraper returns partial results). Preserves: id, jobId, applied, dismissed, recruiter, discoveredAt, notified, duplicateOf. Returns the full updated `JobPosting` JSON; 404 if not found in DB; 501 if scraper doesn't support single-job fetch. Currently implemented for `NoFluffJobsScraperService` via page scraping (see NFJ scraper notes). |
+| `POST` | `/api/jobs/refresh?jobId=&url=` | Re-fetch a single vacancy by URL via `JobScraper.fetchSingleJob(jobId, url)` and UPDATE the existing record in-place. Updated fields: title, url (always); company/salary/skills/locations/description updated only if fresh value is non-null/non-empty (prevents clearing data when scraper returns partial results). Preserves: id, jobId, applied, dismissed, recruiter, discoveredAt, notified, duplicateOf. Returns the full updated `JobPosting` JSON; 404 if not found in DB; 501 if scraper doesn't support single-job fetch. Currently implemented for `NoFluffJobsScraperService` via page scraping (see NFJ scraper notes). |
 | `GET` | `/api/properties/kv/{key}` | Get a raw `js_properties` entry as `{value}`; key must start with `filter_popup_` |
 | `PUT` | `/api/properties/kv/{key}` | Upsert a raw `js_properties` entry (body `{value}`); key must start with `filter_popup_` |
 | `GET` | `/api/properties/filter-state/{name}` | Get stored filter values for a column as `[{value, preferred}]` (name ∈ `companies`/`locations`/`sources`/`titles`/`skills`/`actions`) |

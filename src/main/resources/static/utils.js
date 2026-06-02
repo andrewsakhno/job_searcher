@@ -37,7 +37,7 @@ export function getAgeDaysClass(discoveredEpochMs) {
     return ageDays <= 0 ? 'age-today' : (ageDays === 1 ? 'age-1' : (ageDays === 2 ? 'age-2' : (ageDays === 3 ? 'age-3' : 'age-4plus')));
 }
 
-export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null) {
+export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null) {
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
@@ -101,7 +101,8 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         </td>
         <td class="text-nowrap text-center sticky-r sticky-r-actions">
             <button class="btn btn-sm btn-outline-success me-1 apply-btn" data-id="${escapeAttr(job.jobId)}" ${job.applied || job.dismissed ? 'disabled' : ''}>Apply</button>
-            <button class="btn btn-sm btn-outline-danger delete-btn" data-id="${escapeAttr(job.jobId)}" ${job.applied || job.dismissed ? 'disabled' : ''}>Delete</button>
+            <button class="btn btn-sm btn-outline-danger me-1 delete-btn" data-id="${escapeAttr(job.jobId)}" ${job.applied || job.dismissed ? 'disabled' : ''}>Delete</button>
+            ${refreshableSources?.has(job.source) ? `<button class="btn btn-sm btn-outline-secondary refresh-btn" data-id="${escapeAttr(job.jobId)}" data-url="${escapeAttr(job.url || '')}" title="Refresh vacancy data"><i class="bi bi-arrow-clockwise"></i></button>` : ''}
         </td>
     `;
     return tr;

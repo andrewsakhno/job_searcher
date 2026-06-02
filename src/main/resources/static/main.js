@@ -183,7 +183,9 @@ function initRefreshButtons() {
                     ctx?.preferredHighlightSet ?? new Set(),
                     ctx?.preferredNames        ?? null,
                     ctx?.columnVisibility      ?? null,
-                    ctx?.preferredTitleJobIds  ?? new Set()
+                    ctx?.preferredTitleJobIds  ?? new Set(),
+                    null,
+                    ctx?.refreshableSources    ?? new Set()
                 );
                 existingRow.replaceWith(newRow);
             }

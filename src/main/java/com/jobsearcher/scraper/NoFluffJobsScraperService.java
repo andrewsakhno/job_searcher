@@ -60,6 +60,9 @@ public class NoFluffJobsScraperService implements JobScraper {
     }
 
     @Override
+    public boolean isRefreshAvailable() { return true; }
+
+    @Override
     public List<JobPosting> fetchJobs() {
         JobSearcherProperties.ScraperConfig config = properties.getScrapers().getNofluffjobs();
         if (!config.isEnabled()) return List.of();
@@ -301,6 +304,7 @@ public class NoFluffJobsScraperService implements JobScraper {
                 if (raw.contains("%7B") || raw.contains("%22")) {
                     raw = java.net.URLDecoder.decode(raw, StandardCharsets.UTF_8);
                 }
+                log.debug("NoFluffJobs fetchSingleJob: serverApp-state (3000): {}", raw.substring(0, Math.min(3000, raw.length())));
                 JsonNode state = objectMapper.readTree(raw);
 
                 // NFJ Angular app caches API responses as "/posting/{slug}?..." in serverApp-state
@@ -341,7 +345,9 @@ public class NoFluffJobsScraperService implements JobScraper {
     private String parseSkills(JsonNode node) {
         List<String> items = new ArrayList<>();
 
+        // Batch API format: tiles.values[{type, value}]
         JsonNode tiles = node.path("tiles").path("values");
+        log.debug("NoFluffJobs parseSkills: tiles.values={}", tiles);
         if (tiles.isArray()) {
             for (JsonNode tile : tiles) {
                 String type = tile.path("type").asText("");
@@ -358,8 +364,30 @@ public class NoFluffJobsScraperService implements JobScraper {
             }
         }
 
+        // SSR page format: requirements.musts / requirements.nices
+        if (items.isEmpty()) {
+            JsonNode musts = node.path("requirements").path("musts");
+            JsonNode nices = node.path("requirements").path("nices");
+            if (musts.isArray()) {
+                for (JsonNode skill : musts) {
+                    String val = skill.path("value").asText("").trim().toLowerCase();
+                    if (!val.isBlank() && !items.contains(val)) items.add(val);
+                }
+            }
+            if (nices.isArray()) {
+                for (JsonNode skill : nices) {
+                    String val = skill.path("value").asText("").trim().toLowerCase();
+                    if (!val.isBlank()) {
+                        String nthVal = val + ":nth";
+                        if (!items.contains(nthVal)) items.add(nthVal);
+                    }
+                }
+            }
+        }
+
         if (items.isEmpty()) {
             String tech = node.path("technology").asText(null);
+            if (tech == null || tech.isBlank()) tech = node.path("basics").path("technology").asText(null);
             if (tech != null && !tech.isBlank()) items.add(tech.toLowerCase());
         }
 

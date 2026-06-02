@@ -8,6 +8,10 @@ import java.util.Optional;
 public interface JobScraper {
     List<JobPosting> fetchJobs();
 
+    default boolean isRefreshAvailable() {
+        return false;
+    }
+
     default Optional<JobPosting> fetchSingleJob(String jobId, String url) {
         return Optional.empty();
     }

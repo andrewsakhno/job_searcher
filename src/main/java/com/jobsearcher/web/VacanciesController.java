@@ -6,6 +6,7 @@ import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.scraper.JobScraper;
 import com.jobsearcher.service.VacancySpecService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -42,17 +43,23 @@ public class VacanciesController {
     private final VacancySpecService specService;
     private final FilterStateManager filterStateManager;
     private final VacanciesColumnsConfig columnsConfig;
+    private final Set<String> refreshableSources;
 
     public VacanciesController(JobPostingManager jobPostingManager,
                                JsPropertyManager jsPropertyManager,
                                VacancySpecService specService,
                                FilterStateManager filterStateManager,
-                               VacanciesColumnsConfig columnsConfig) {
+                               VacanciesColumnsConfig columnsConfig,
+                               List<JobScraper> scrapers) {
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
         this.specService = specService;
         this.filterStateManager = filterStateManager;
         this.columnsConfig = columnsConfig;
+        this.refreshableSources = scrapers.stream()
+                .filter(JobScraper::isRefreshAvailable)
+                .map(JobScraper::getName)
+                .collect(Collectors.toSet());
     }
 
     private List<String> resolveFilter(List<String> urlParam, String dbKey) {
@@ -267,6 +274,7 @@ public class VacanciesController {
             columnVisibility.put(col.getTitle(), col.isVisible());
         }
         model.addAttribute("columnVisibility", columnVisibility);
+        model.addAttribute("refreshableSources", refreshableSources);
 
         return "vacancies";
     }
@@ -276,6 +284,7 @@ public class VacanciesController {
         var job = jobPostingManager.findByJobId(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         model.addAttribute("job", job);
+        model.addAttribute("refreshableSources", refreshableSources);
         return "vacancy";
     }
 
@@ -341,7 +350,8 @@ public class VacanciesController {
             rs != null ? rs.preferredLocationNames()  : List.of(),
             rs != null ? rs.preferredSkillNames()     : List.of(),
             rs != null ? rs.excludedLocationNames()   : List.of(),
-            columnVisibility
+            columnVisibility,
+            refreshableSources
         ));
     }
 
@@ -361,6 +371,7 @@ public class VacanciesController {
         List<String> preferredLocationNames,
         List<String> preferredSkillNames,
         List<String> excludedLocationNames,
-        Map<String, Boolean> columnVisibility
+        Map<String, Boolean> columnVisibility,
+        Set<String> refreshableSources
     ) {}
 }

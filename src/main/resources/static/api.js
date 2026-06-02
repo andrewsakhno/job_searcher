@@ -299,8 +299,9 @@ export async function refreshVacanciesTable(page = 0) {
                 skills:           new Set(data.preferredSkillNames     || []),
                 excludedLocations: new Set(data.excludedLocationNames  || [])
             };
-            data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds)));
-            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility };
+            const refreshableSources = new Set(data.refreshableSources || []);
+            data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds, null, refreshableSources)));
+            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility, refreshableSources };
         }
 
         const statsEl = document.getElementById('vacanciesStats');

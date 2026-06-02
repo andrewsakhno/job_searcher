@@ -86,7 +86,8 @@
                     <button class="btn btn-sm btn-outline-danger me-1 delete-btn"
                             th:attr="data-id=${job.jobId}"
                             th:disabled="${job.dismissed}">Delete</button>
-                    <button class="btn btn-sm btn-outline-secondary refresh-btn"
+                    <button th:if="${refreshableSources.contains(job.source)}"
+                            class="btn btn-sm btn-outline-secondary refresh-btn"
                             th:attr="data-id=${job.jobId}, data-url=${job.url}"
                             title="Refresh vacancy data">
                         <i class="bi bi-arrow-clockwise"></i>
