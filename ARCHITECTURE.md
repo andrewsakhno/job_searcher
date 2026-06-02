@@ -58,7 +58,8 @@ com.jobsearcher
 │   ├── FilterSources           — entity → filter_sources (singleton row, id=1)
 │   ├── FilterActions           — entity → filter_actions (singleton row, id=1)
 │   ├── Note                    — entity → notes table (user notes panel)
-│   └── SearchRun               — entity → search_runs table (per-scraper history)
+│   ├── SearchRun               — entity → search_runs table (per-scraper history)
+│   └── NoFluffJobsLocationMap  — entity → nofluffjobs_location_map table (NFJ url-slug → real location name)
 ├── repository/
 │   ├── JobPostingRepository    — JpaRepository + JpaSpecificationExecutor + findPrimaryId (cross-source duplicate)
 │   ├── JsPropertyRepository    — JpaRepository<JsProperty, String>
@@ -70,7 +71,8 @@ com.jobsearcher
 │   ├── FilterActionsRepository  — JpaRepository<FilterActions, Long>
 │   ├── NoteRepository          — JpaRepository<Note, Long> + findAllByOrderByCreatedAtDesc
 │   ├── SearchRunRepository     — JpaRepository<SearchRun, Long> + findTopByOrderByRunAtDesc
-│   └── StagingJobRepository    — JdbcTemplate access to per-scraper staging tables `staging_jobs_<key>` (ensureTable / insertAll / readAll / truncate / count)
+│   ├── StagingJobRepository    — JdbcTemplate access to per-scraper staging tables `staging_jobs_<key>` (ensureTable / insertAll / readAll / truncate / count)
+│   └── NoFluffJobsLocationMapRepository — JpaRepository<NoFluffJobsLocationMap, String>
 ├── scraper/
 │   ├── JobScraper              — interface: fetchJobs() + default getName()
 │   ├── JustJoinItScraperService
@@ -80,7 +82,9 @@ com.jobsearcher
 │   ├── StartupJobsScraperService
 │   ├── ItdsPolskaScraperService
 │   ├── InhireScraperService
-│   └── BulldogJobScraperService
+│   ├── BulldogJobScraperService
+│   ├── NoFluffJobsLocationMapInitializer — ApplicationRunner; seeds nofluffjobs_location_map with default entries on startup if table is empty
+│   └── LocationParser          — utility: splits comma-separated location strings
 ├── manager/
 │   ├── JobPostingManager       — @Transactional wrapper for JobPostingRepository (count/findById/save/findAll)
 │   ├── SearchRunManager        — @Transactional wrapper for SearchRunRepository (save/findTopByOrderByRunAtDesc)
@@ -160,6 +164,14 @@ Persists the current state of the per-column dropdown filters on the /vacancies 
 | scraper_name | VARCHAR | e.g. "JustJoinIt", "LinkedIn" |
 | run_at | TIMESTAMP | time the search cycle started |
 | jobs_fetched | INT | raw jobs returned by this scraper |
+
+### `nofluffjobs_location_map`
+| Column | Type | Notes |
+|---|---|---|
+| url_location | VARCHAR(200) PK | NFJ location slug as it appears in posting ids (e.g. `holy-cross`, `masovian`, `Warszawa`, `Remote`) |
+| real_location | VARCHAR(200) | Human-readable location name (e.g. `Świętokrzyskie`, `Mazowieckie`, `Warszawa`, `Remote`) |
+
+Populated on startup by `NoFluffJobsLocationMapInitializer` if empty. Maps voivodeship English slugs to Polish voivodeship names; city slugs are identity mappings. `NoFluffJobsScraperService` loads this table at the start of each scrape, extracts the location slug from each posting's `id` field (stripping trailing numeric disambiguator, then matching the longest known slug), and stores the mapped real location. Unknown slugs trigger a `WARN` log with a prompt to add a row.
 
 ### `staging_jobs_<key>` (one per scraper, created at startup via `CREATE TABLE IF NOT EXISTS`)
 `<key>` is `JobScraper.getKey()` — `getName()` lowercased with non-alphanumeric runs collapsed to `_` (e.g. `JustJoinIt` → `justjoinit`, `ITDS Polska` → `itds_polska`).
@@ -246,9 +258,9 @@ GET /vacancies?keyword=java&page=0
 | Scraper | Source | Mechanism | Config |
 |---|---|---|---|
 | `JustJoinItScraperService` | justjoin.it | Internal candidate API (`/api/candidate-api/offers`), cursor pagination, up to 1000 items, category=java. Skills and languages extracted with proficiency levels in format `skill:level` or `language:level` (e.g. `java:advanced, spring:intermediate, polish:b1, english:c1`); each item+level combo is treated as distinct for filtering. Location: if `workplaceType=remote` and city is present, stored as `"Remote, <city>"` (e.g. `"Remote, Warszawa"`); if no city, stored as `"Remote"`; otherwise just the city name. | `scrapers.justjoinit.enabled` |
-| `LinkedInScraperService` | linkedin.com | Guest jobs API (no auth), URLs from config | `scrapers.linkedin.enabled`, `scrapers.linkedin.urls[]` |
+| `LinkedInScraperService` | linkedin.com | Guest jobs API (no auth), URLs from config. Extracts `<time datetime="YYYY-MM-DD">` from each card; if `maxAgeDays > 0`, cards older than the threshold are skipped before the expensive per-job description fetch. | `scrapers.linkedin.enabled`, `scrapers.linkedin.urls[]`, `scrapers.linkedin.max-age-days` (0 = disabled) |
 | `RocketJobsScraperService` | rocketjobs.pl | Public Next.js proxy | `scrapers.rocketjobs.enabled` |
-| `NoFluffJobsScraperService` | nofluffjobs.com | Algolia-backed JSON API, URLs from config | `scrapers.nofluffjobs.enabled`, `scrapers.nofluffjobs.urls[]` |
+| `NoFluffJobsScraperService` | nofluffjobs.com | `POST /api/search/posting` with query params (`limit`, `salaryCurrency`, `salaryPeriod`, `region`) in the URL and a JSON body `{"page":N,"criteriaSearch":{...}}`. Config URL may include criteria params (`requirement`, `category`, `seniority`, `employment`, `keyword`) which are extracted from the URL, stripped from the query string, and placed into `criteriaSearch` in the body. Paginates by incrementing `page` in the body; stops when `postings` is empty or `page*limit >= totalCount`. Skills from `tiles.values[]` where `type=requirement` (e.g. Java, Spring); fallback to `technology` if tiles absent. **Location**: NFJ publishes each job once per location with a unique posting id and URL (e.g. `java-developer-company-masovian-3`). The location slug is extracted from the posting `id` by stripping the trailing numeric disambiguator and matching the longest known slug from `nofluffjobs_location_map`; the mapped real location is stored as the single `vacancy_locations` entry for that posting. Unknown slugs log a WARN. Company name from `name` field; URL slug from `url` field. | `scrapers.nofluffjobs.enabled`, `scrapers.nofluffjobs.urls[]` |
 | `StartupJobsScraperService` | startup.jobs | URL-based, query derived from URL path | `scrapers.startupjobs.enabled`, `scrapers.startupjobs.urls[]` |
 | `ItdsPolskaScraperService` | itds.pl | First page server-rendered (Jsoup); subsequent pages via `POST /wp-admin/admin-ajax.php?action=load_more_jobs&nonce=<from WP_DATA>&paged=N` returning JSON `{data.html}` with the same card markup. Company is always `"ITDS"` (agency name — end client not exposed in listings). | `scrapers.itds-polska.enabled` |
 | `InhireScraperService` | inhire.io (inhire.pl) | Undocumented JSON API: `POST /getAllOffersNonAuth` with body `{page, salary, salary_currency, dont_show_offers_without_salary}`. Returns `{result:"ok", response:[...]}` with 50 offers per page. Stops when `response` is empty. Individual offer URL: `https://inhire.io/praca/{offerAdditionalFields.rp_url}`. | `scrapers.inhire.enabled` |

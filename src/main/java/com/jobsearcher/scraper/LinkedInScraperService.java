@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -55,8 +56,9 @@ public class LinkedInScraperService implements JobScraper {
 
             Elements cards = doc.select("li");
 
+            int maxAgeDays = properties.getScrapers().getLinkedin().getMaxAgeDays();
             List<JobPosting> result = cards.stream()
-                    .map(this::parseCard)
+                    .map(li -> parseCard(li, maxAgeDays))
                     .filter(Objects::nonNull)
                     .collect(Collectors.toList());
 
@@ -101,7 +103,7 @@ public class LinkedInScraperService implements JobScraper {
         }
     }
 
-    private JobPosting parseCard(Element li) {
+    private JobPosting parseCard(Element li, int maxAgeDays) {
         Element link = li.selectFirst("a.base-card__full-link");
         if (link == null) {
             link = li.selectFirst("a[href*='/jobs/view/']");
@@ -114,6 +116,23 @@ public class LinkedInScraperService implements JobScraper {
         if (jobId == null) {
             log.debug("LinkedIn: skipping card — could not extract jobId from url={}", link.absUrl("href"));
             return null;
+        }
+
+        if (maxAgeDays > 0) {
+            Element timeEl = li.selectFirst("time[datetime]");
+            if (timeEl != null) {
+                String dateStr = timeEl.attr("datetime");
+                try {
+                    LocalDate postedDate = LocalDate.parse(dateStr);
+                    LocalDate cutoff = LocalDate.now().minusDays(maxAgeDays);
+                    if (postedDate.isBefore(cutoff)) {
+                        log.debug("LinkedIn: skipping card {} — posted {} is older than {} days", jobId, postedDate, maxAgeDays);
+                        return null;
+                    }
+                } catch (Exception e) {
+                    log.debug("LinkedIn: could not parse date '{}' for {}, including anyway", dateStr, jobId);
+                }
+            }
         }
 
         Element titleEl = li.selectFirst("h3.base-search-card__title");

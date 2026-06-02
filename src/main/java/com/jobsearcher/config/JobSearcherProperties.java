@@ -100,12 +100,16 @@ public class JobSearcherProperties {
     public static class ScraperConfig {
         private boolean enabled = false;
         private List<String> urls = new ArrayList<>();
+        private int maxAgeDays = 0;
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
 
         public List<String> getUrls() { return urls; }
         public void setUrls(List<String> urls) { this.urls = urls; }
+
+        public int getMaxAgeDays() { return maxAgeDays; }
+        public void setMaxAgeDays(int maxAgeDays) { this.maxAgeDays = maxAgeDays; }
     }
 
     public static class Translate {
