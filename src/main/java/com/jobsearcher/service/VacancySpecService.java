@@ -209,10 +209,11 @@ public class VacancySpecService {
             Predicate fresh = cb.greaterThanOrEqualTo(root.get("discoveredAt"), LocalDateTime.now().minusDays(2));
             Predicate active = cb.and(notApplied, notDismissed);
             Expression<Integer> boost = cb.<Integer>selectCase()
-                    .when(cb.and(active, fresh), 0)                        // Block 0: all fresh active items
-                    .when(cb.and(active, anyPreferred), 1)                 // Block 1: old active preferred items
-                    .when(active, 2)                                       // Block 2: old active non-preferred items
-                    .otherwise(3);                                          // Block 3: applied/dismissed items
+                    .when(cb.and(active, fresh, anyPreferred), 0)          // Block 0: fresh active preferred
+                    .when(cb.and(active, fresh), 1)                        // Block 1: fresh active non-preferred
+                    .when(cb.and(active, anyPreferred), 2)                 // Block 2: old active preferred
+                    .when(active, 3)                                        // Block 3: old active non-preferred
+                    .otherwise(4);                                          // Block 4: applied/dismissed
             query.orderBy(cb.asc(boost), cb.desc(root.get("discoveredAt")));
             return null;
         };

@@ -247,10 +247,11 @@ GET /vacancies?keyword=java&page=0
             ├── JPA Specification (title LIKE %titleFilter% per included title — OR; NOT LIKE per excluded title — AND)
             ├── JPA Specification (skills column LIKE %,skill,% per selected skill — OR; preferred items excluded from WHERE)
             ├── JPA Specification (preferred boost): sorting via CASE statement:
-            │     - Block 0: fresh active (discovered ≤ 2 days, not applied/dismissed)
-            │     - Block 1: old active + matches preferred filter (company/location/title/skill)
-            │     - Block 2: old active, doesn't match any preferred filter
-            │     - Block 3: applied/dismissed items
+            │     - Block 0: fresh active (discovered ≤ 2 days) + matches preferred filter
+            │     - Block 1: fresh active (discovered ≤ 2 days), no preferred match
+            │     - Block 2: old active + matches preferred filter (company/location/title/skill)
+            │     - Block 3: old active, doesn't match any preferred filter
+            │     - Block 4: applied/dismissed items
             │     Within each block, secondary sort by discoveredAt DESC (newest first)
             ├── JPA Specification (actions): if "apply" not in selectedActions → exclude applied=true;
             │     if "delete" not in selectedActions → exclude dismissed=true.
@@ -386,7 +387,7 @@ Loaded by `VacanciesColumnsConfig` component and passed to Thymeleaf model (`col
   - `VacancySpecService`: `companies` and `locations` use blacklist logic (NOT IN query). `titles` and `skills` params support `-` prefix for exclude; plain values are include (LIKE-based matching)
 - Keyword filter: title LIKE search, value persisted in `js_properties`
 - New vacancies indicator (💡 +N added): appears after search if new jobs found; disappears when active filter excludes all of them. State stored in `sessionStorage.lastSearch` (`{count, since: epoch_ms}`); checked via `GET /api/jobs/new-count` on each page load.
-- Row states: normal / applied (`#cfe2ff` light-blue bg, class `row-applied`) / dismissed (grey, links disabled). Applied and dismissed rows always land in sort-block 3 (last) because the boost CASE WHEN requires active status; within each block secondary sort is `discoveredAt DESC`.
+- Row states: normal / applied (`#cfe2ff` light-blue bg, class `row-applied`) / dismissed (grey, links disabled). Applied and dismissed rows always land in sort-block 4 (last) because the boost CASE WHEN requires active status; within each block secondary sort is `discoveredAt DESC`.
 - **Loading panel**: appears over the table when data is being fetched during table refresh; displays a spinner and "Loading vacancies..." text with a semi-transparent white overlay. Shows when `refreshVacanciesTable()` starts; hidden when fetch completes (success or error).
 - **Temporary filters toggle** (above filter rows, Vue.js managed): when enabled, fetches all vacancies from `/api/vacancies/page` (JSON API) without filters and re-renders table rows with Vue; non-matching rows displayed with 35% opacity and grey background (visual indication they don't meet selection criteria). Toggle off restores the original filtered view instantly without page reload. No data modifications; uses virtual DOM for efficient DOM updates
 - Skill badge coloring: required skills — default (light grey); language skills (`:b2`, `:c1`, `:native` etc.) — yellow border; NoFluffJobs nice-to-have skills (`:nth` suffix) — yellow/amber background (`#fff3cd`), border `#ffc107`; InHire role skills (`:role` suffix) — blue border (`#6ea8fe`, 2 px); preferred (include filter match) — green; excluded filter match — red. The `:nth` and `:role` suffixes are stripped from the display text; clicking such a badge shows the base name in the filter modal but stores the full `skill:role` value in `filter_skills`.
