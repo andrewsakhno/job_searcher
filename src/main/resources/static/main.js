@@ -58,6 +58,14 @@ function initApplyButtons() {
             row.classList.add('row-applied');
             btn.disabled = true;
             row.querySelector('.delete-btn').disabled = true;
+
+            const now = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            const label = `${pad(now.getDate())}.${pad(now.getMonth() + 1)}.${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+            const dateDiv = document.createElement('div');
+            dateDiv.className = 'text-muted small mt-1';
+            dateDiv.textContent = label;
+            btn.closest('td').appendChild(dateDiv);
         } catch (e) {
             alert('Failed to mark as applied: ' + e.message);
         }

@@ -45,6 +45,23 @@ public class NoFluffJobsScraperService implements JobScraper {
     private static final Set<String> CRITERIA_PARAMS =
             Set.of("requirement", "category", "seniority", "employment", "keyword", "city");
 
+    private static final Map<String, String> JOB_LANGUAGE_MAP = Map.ofEntries(
+            Map.entry("en", "english"),
+            Map.entry("pl", "polish"),
+            Map.entry("de", "german"),
+            Map.entry("fr", "french"),
+            Map.entry("uk", "ukrainian"),
+            Map.entry("ru", "russian"),
+            Map.entry("es", "spanish"),
+            Map.entry("it", "italian"),
+            Map.entry("pt", "portuguese"),
+            Map.entry("nl", "dutch"),
+            Map.entry("cs", "czech"),
+            Map.entry("sk", "slovak"),
+            Map.entry("hu", "hungarian"),
+            Map.entry("ro", "romanian")
+    );
+
     private final JobSearcherProperties properties;
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
@@ -359,7 +376,10 @@ public class NoFluffJobsScraperService implements JobScraper {
                 } else if ("nice_to_have".equals(type) || "nice-to-have".equals(type)) {
                     String nthVal = val + ":nth";
                     if (!items.contains(nthVal)) items.add(nthVal);
-                } else {
+                } else if ("jobLanguage".equals(type)) {
+                    String langName = JOB_LANGUAGE_MAP.getOrDefault(val, val);
+                    if (!items.contains(langName)) items.add(langName);
+                } else if (!"category".equals(type)) {
                     log.warn("NoFluffJobs: unknown tile type='{}' value='{}'", type, val);
                 }
             }

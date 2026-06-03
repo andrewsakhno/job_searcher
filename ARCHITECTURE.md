@@ -83,6 +83,7 @@ com.jobsearcher
 │   ├── ItdsPolskaScraperService
 │   ├── InhireScraperService
 │   ├── BulldogJobScraperService
+│   ├── SolidJobsScraperService
 │   ├── NoFluffJobsLocationMapInitializer — ApplicationRunner; seeds nofluffjobs_location_map with default entries on startup if table is empty
 │   └── LocationParser          — utility: splits comma-separated location strings
 ├── manager/
@@ -120,7 +121,7 @@ com.jobsearcher
 | discovered_at | TIMESTAMP | |
 | notified | BOOLEAN | Telegram sent |
 | recruiter | VARCHAR | Manual user input |
-| applied | BOOLEAN | User marked as applied |
+| applied_at | TIMESTAMP | Datetime when user clicked Apply (null = not applied); replaces the old `applied` BOOLEAN column (orphaned, kept in DB) |
 | dismissed | BOOLEAN | User marked as deleted |
 | duplicate_of | VARCHAR | job_id of the primary vacancy (cross-source duplicate detection) |
 | job_type | VARCHAR | Enum `JobType` stored as string: `VACANCY` (full-time employment) or `TASK` (contract/freelance); populated only by Remotive scraper; null for all other scrapers |
@@ -276,6 +277,7 @@ GET /vacancies?keyword=java&page=0
 | `InhireScraperService` | inhire.io (inhire.pl) | Undocumented JSON API: `POST /getAllOffersNonAuth` with body `{page, salary, salary_currency, dont_show_offers_without_salary}`. Returns `{result:"ok", response:[...]}` with 50 offers per page. Stops when `response` is empty. Individual offer URL: `https://inhire.io/praca/{offerAdditionalFields.rp_url}`. Roles extracted from `roles` field (array of strings or comma-separated text); stored with `:role` suffix in `vacancy_skills` (e.g. `HR:role`). **Single-job refresh** (`fetchSingleJob`): InHire is a client-side Angular SPA (no SSR), so HTML parsing is not viable. Instead iterates `POST /getAllOffersNonAuth` pages until an offer with matching `recruitment_process_id` is found; passes it through `parseOffer()`. Returns `Optional.empty()` if the offer is no longer in active listings. | `scrapers.inhire.enabled` |
 | `BulldogJobScraperService` | bulldogjob.pl | Jsoup HTML parsing. Configured URLs must end with `page,` — page number is appended (e.g. `page,1`). Job cards selected via `a[class*=JobListItem_item]` (Next.js CSS module class). Title from `<h3>`, company from `<img alt>`, salary detected by "PLN" in text, skills/location via partial CSS class matching (`location`, `city`, `skill`, `tag`, `tech`). Stops when no cards are found or IDs repeat. **Single-job refresh** (`fetchSingleJob`): fetches the vacancy detail page. Primary path: parses `<script id="__NEXT_DATA__">` (Next.js SSR data); walks `props.pageProps.{offer|job|posting|vacancy|data}` and one level deeper (e.g. `data.job`) to find the offer object. BulldogJob-specific field mapping: title ← `position`; company ← `company.name`; locations ← `locations[].location.cityPl` (two levels deep); skills ← `technologyTags[]` (string array), fallback to `roles[]` when empty; salary ← first non-null of `employmentSalary`/`b2bSalary`/`otherSalary` objects `{from, to, currency}`. HTML fallback (if no `__NEXT_DATA__` offer found): title from `<h1>`, company from first `<img[class*=logo][alt]>`, location from Tailwind label "Location" or "Lokalizacja" → sibling `<div>`, skills from labeled sections "Technologies"/"Skills"/"Requirements"/"Technologie"/"Wymagania"/"Wymagania techniczne"/"Umiejętności", salary from PLN+digit scan. Logs WARN when key data is missing. | `scrapers.bulldogjob.enabled`, `scrapers.bulldogjob.urls[]` |
 | `RemotiveScraperService` | remotive.com | Public JSON API (`GET /api/remote-jobs`). Each configured URL is fetched once — the API returns all matching jobs in a single response (no pagination). Jobs deduplicated by numeric `id` across URLs. Field mapping: `id` → `jobId` suffix, `company_name` → company, `tags[]` → skills (CSV join), `candidate_required_location` → single location token (falls back to `"Remote"` when blank — all Remotive jobs are remote), `salary` → salary string (null when blank), `description` → HTML description stored as-is, `job_type` → `job_postings.job_type` mapped to `JobType` enum: `full_time` → `VACANCY`, `contract`/`freelance` → `TASK`. | `scrapers.remotive.enabled`, `scrapers.remotive.urls[]` |
+| `SolidJobsScraperService` | solid.jobs | Angular SSR HTML page: fetches each configured URL with Jsoup, parses `<script id="ng-state" type="application/json">` (Angular Universal transfer state), extracts the embedded offers array. Two page layouts supported: `/offers/{division}` (body `b` is a direct array of offers — all division offers in one page load, e.g. 1400+ for `it`); `/praca/{slug}` (body `b` is an object with an `offers` sub-array — category-specific, first 30 offers only). Offers deduplicated by `jobOfferKey` (UUID) across URLs. Field mapping: `jobOfferKey` → jobId suffix; `jobTitle` → title; `companyName` → company; location derived from `remotePossible` + `companyCity`: "W całości" → ["Remote"], "Hybrydowo" → ["Remote", city], otherwise → [city]; salary formatted as `{lowerBound}–{upperBound} {currency}/{period} ({employmentType})`; `requiredSkills[].name` → skills (NiceToHave level → `:nth` suffix); URL = `https://solid.jobs/offer/{id}/{jobOfferUrl}`. | `scrapers.solidjobs.enabled`, `scrapers.solidjobs.urls[]` |
 
 ## REST API
 
@@ -288,7 +290,7 @@ GET /vacancies?keyword=java&page=0
 | `GET` | `/api/vacancies/page?page=<int>&keyword=&locations=&companies=&titles=&skills=&sources=&actions=&noFilters=` | Get paginated vacancies as JSON; accepts same filter params as GET /vacancies. `noFilters=true` bypasses all column filters and filter_states DB reads (only keyword applied) — used by `temp-filters.js` to fetch all vacancies for the temporary-filters overlay. Returns `{jobs: {content, number, size, totalElements, totalPages}, facets: {locations:[], companies:[], skills:[], sources:[]}, preferredHighlightJobIds: [...], preferredTitleJobIds: [...], excludedLocationNames: [...]}`. `facets` is always empty (facet queries are skipped — the JS client does not use them; dropdown option lists are populated server-side on full page load only). `preferredHighlightJobIds` is an array of job IDs that match an include filter AND `ageDays ≤ 3`; empty array when `noFilters=true`. `preferredTitleJobIds` is an array of job IDs whose title LIKE-matches any preferred title filter (no age constraint) — used to color the title pill light green; empty array when `noFilters=true`. `excludedLocationNames` lists the non-preferred excluded location tokens (used by JS to render partially-excluded compound locations in light red). |
 | `GET` | `/api/jobs/new-count?since=<ms>&keyword=&locations=&companies=&skills=&sources=&actions=` | Count new jobs (discoveredAt ≥ since) matching current filter (`actions` follows the same parsing rules as the /vacancies page) |
 | `PATCH` | `/api/jobs/recruiter?jobId=` | Update recruiter field |
-| `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied |
+| `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied — sets `applied_at = NOW()` |
 | `POST` | `/api/jobs/dismiss?jobId=` | Mark job as dismissed |
 | `POST` | `/api/jobs/refresh?jobId=&url=` | Re-fetch a single vacancy by URL via `JobScraper.fetchSingleJob(jobId, url)` and UPDATE the existing record in-place. Updated fields: title, url (always); company/salary/skills/locations/description/postedAtLabel updated only if fresh value is non-null/non-empty (prevents clearing data when scraper returns partial results). Preserves: id, jobId, applied, dismissed, recruiter, discoveredAt, notified, duplicateOf. Returns the full updated `JobPosting` JSON; 404 if not found in DB; 501 if scraper doesn't support single-job fetch. Currently implemented for `NoFluffJobsScraperService` (page scraping) and `LinkedInScraperService` (page scraping). |
 | `GET` | `/api/properties/kv/{key}` | Get a raw `js_properties` entry as `{value}`; key must start with `filter_popup_` |
@@ -296,7 +298,7 @@ GET /vacancies?keyword=java&page=0
 | `GET` | `/api/properties/filter-state/{name}` | Get stored filter values for a column as `[{value, preferred}]` (name ∈ `companies`/`locations`/`sources`/`titles`/`skills`/`actions`) |
 | `POST` | `/api/properties/filter-state/{name}` | Upsert a single filter value (body `{value, preferred}`); empty value clears all rows for that filter |
 | `DELETE` | `/api/properties/filter-state/{name}/{value}` | Delete a single filter value row |
-| `DELETE` | `/api/properties/filter-states` | Delete all filter rows across all filter types. Called by the "Сбросить фильтры" banner button. |
+| `DELETE` | `/api/properties/filter-states` | Delete all filter rows across all filter types. (The "Сбросить фильтры" button that previously called this endpoint has been removed from the UI.) |
 | `GET` | `/api/notes` | Get all notes (newest first) |
 | `POST` | `/api/notes` | Create note (body: `{text, width, height}`) |
 | `PUT` | `/api/notes/{id}` | Update note text and dimensions |
@@ -330,6 +332,7 @@ job-searcher:
     inhire:      { enabled: true }
     bulldogjob:  { enabled: true, urls: [...] }
     remotive:    { enabled: true, urls: [...] }
+    solidjobs:   { enabled: true, urls: [...] }
   translate:
     api-key: ${GEMINI_API_KEY:}
     model: gemini-2.5-flash
@@ -393,7 +396,7 @@ Loaded by `VacanciesColumnsConfig` component and passed to Thymeleaf model (`col
 - Discovered-column preferred highlight: the Discovered cell gets a light-green background (`discovered-preferred-highlight` CSS class) when the vacancy matches any preferred (include) filter value (company exact match, location exact match, title LIKE, or skill exact match in the comma-separated skills field) **and** `ageDays ≤ 3`. Computed server-side in `VacanciesController.computePreferredHighlightJobIds`; the set of matching job IDs is passed to the Thymeleaf model and included in the `/api/vacancies/page` JSON response (`preferredHighlightJobIds`) for AJAX-rendered rows.
 - Discovered-column relative label: Discovered cell shows a relative label only (no date/time). For today (ageDays ≤ 0): `today just now` if ≤ 30 minutes elapsed, `today Xm ago` if < 60 min, `today Xh ago` or `today Xh Ym ago` if ≥ 60 min — computed with `ChronoUnit.MINUTES`. For older entries: `1 day ago` / `N days ago` — computed with `ChronoUnit.DAYS`.
 - Inline recruiter field: saves on blur via PATCH
-- Apply button: opens vacancy URL in new tab + marks applied; disabled when `applied` or `dismissed`
+- Apply button: opens vacancy URL in new tab + sets `applied_at`; disabled when `applied` or `dismissed`; on click immediately renders the apply datetime (`DD.MM.YYYY HH:MM`) below the buttons in the Actions cell without page reload
 - Delete button: marks dismissed (soft delete); disabled when `applied` or `dismissed`
 - **Refresh button** (↺ icon, Bootstrap Icons): calls `POST /api/jobs/refresh` for the row's `jobId` + `url`; on success replaces the `<tr>` in-place using `renderJobRow` with the cached preferred context — no page reload, row stays visible even if refreshed skills/locations now match excluded filters. Shows spinner while in-flight; restores icon on error.
 - Responsive pagination with ellipsis

@@ -41,7 +41,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
-    if (job.applied) tr.classList.add('row-applied');
+    if (job.appliedAt) tr.classList.add('row-applied');
     else if (job.dismissed) tr.classList.add('row-dismissed');
 
     const ageClass = getAgeDaysClass(job.discoveredEpochMs);
@@ -105,9 +105,10 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
             <strong>${formatDiscoveredTime(job.discoveredEpochMs)}</strong>
         </td>
         <td class="text-nowrap text-center sticky-r sticky-r-actions">
-            <button class="btn btn-sm btn-outline-success me-1 apply-btn" data-id="${escapeAttr(job.jobId)}" ${job.applied || job.dismissed ? 'disabled' : ''}>Apply</button>
-            <button class="btn btn-sm btn-outline-danger me-1 delete-btn" data-id="${escapeAttr(job.jobId)}" ${job.applied || job.dismissed ? 'disabled' : ''}>Delete</button>
+            <button class="btn btn-sm btn-outline-success me-1 apply-btn" data-id="${escapeAttr(job.jobId)}" ${job.appliedAt || job.dismissed ? 'disabled' : ''}>Apply</button>
+            <button class="btn btn-sm btn-outline-danger me-1 delete-btn" data-id="${escapeAttr(job.jobId)}" ${job.appliedAt || job.dismissed ? 'disabled' : ''}>Delete</button>
             ${refreshableSources?.has(job.source) ? `<button class="btn btn-sm btn-outline-secondary refresh-btn" data-id="${escapeAttr(job.jobId)}" data-url="${escapeAttr(job.url || '')}" title="Refresh vacancy data"><i class="bi bi-arrow-clockwise"></i></button>` : ''}
+            ${job.appliedAtLabel ? `<div class="text-muted small mt-1">${escapeHtml(job.appliedAtLabel)}</div>` : ''}
         </td>
     `;
     return tr;

@@ -41,10 +41,6 @@
             <div th:if="${jobs.totalElements == 0 and (!selectedSkills.empty or !selectedLocations.empty or !selectedCompanies.empty or !selectedTitleFilters.empty or !selectedSources.empty)}"
                  class="alert alert-warning d-flex justify-content-between align-items-center py-2 mb-2" role="alert">
                 <span>Сохранённые фильтры скрывают все вакансии.</span>
-                <button class="btn btn-sm btn-warning"
-                        onclick="fetch('/api/properties/filter-states',{method:'DELETE'}).then(()=>location.href='/vacancies')">
-                    Сбросить фильтры
-                </button>
             </div>
 
             <!-- Temporary filters toggle (Vue managed) -->
@@ -287,6 +283,9 @@
                                     title="Refresh vacancy data">
                                 <i class="bi bi-arrow-clockwise"></i>
                             </button>
+                            <div th:if="${job.appliedAt != null}"
+                                 class="text-muted small mt-1"
+                                 th:text="${job.appliedAtLabel}"></div>
                         </td>
                     </tr>
                     <tr th:if="${jobs.totalElements == 0}">

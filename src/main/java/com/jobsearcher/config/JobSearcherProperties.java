@@ -100,6 +100,11 @@ public class JobSearcherProperties {
 
         public ScraperConfig getRemotive() { return remotive; }
         public void setRemotive(ScraperConfig remotive) { this.remotive = remotive; }
+
+        private ScraperConfig solidjobs = new ScraperConfig();
+
+        public ScraperConfig getSolidjobs() { return solidjobs; }
+        public void setSolidjobs(ScraperConfig solidjobs) { this.solidjobs = solidjobs; }
     }
 
     public static class ScraperConfig {

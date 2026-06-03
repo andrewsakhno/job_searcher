@@ -69,9 +69,7 @@ public class VacancySpecService {
             boolean showApplied   = selectedActions.contains("apply");
             boolean showDismissed = selectedActions.contains("delete");
             if (!showApplied) {
-                specs.add((root, query, cb) -> cb.or(
-                        cb.isNull(root.get("applied")),
-                        cb.isFalse(root.get("applied"))));
+                specs.add((root, query, cb) -> cb.isNull(root.get("appliedAt")));
             }
             if (!showDismissed) {
                 specs.add((root, query, cb) -> cb.or(
@@ -205,7 +203,7 @@ public class VacancySpecService {
                 });
             }
 
-            Predicate notApplied   = cb.or(cb.isNull(root.get("applied")),   cb.isFalse(root.get("applied")));
+            Predicate notApplied = cb.isNull(root.get("appliedAt"));
             Predicate notDismissed = cb.or(cb.isNull(root.get("dismissed")), cb.isFalse(root.get("dismissed")));
             Predicate anyPreferred = cb.or(boostPreds.toArray(new Predicate[0]));
             Predicate fresh = cb.greaterThanOrEqualTo(root.get("discoveredAt"), LocalDateTime.now().minusDays(2));

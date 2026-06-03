@@ -287,7 +287,8 @@
       "PowerShell(ConvertTo-Json *)",
       "PowerShell($r = Invoke-RestMethod -Uri \"https://remotive.com/api/remote-jobs?category=software-dev&limit=1\"; Write-Host \"job-count: $\\($r.'job-count'\\)\"; Write-Host \"jobs count: $\\($r.jobs.Count\\)\")",
       "PowerShell($r = Invoke-RestMethod -Uri \"https://remotive.com/api/remote-jobs?category=software-dev\"; $r.jobs | Group-Object job_type | Select-Object Name, Count)",
-      "PowerShell($r = Invoke-RestMethod -Uri \"https://remotive.com/api/remote-jobs\"; $r.jobs | Group-Object job_type | Select-Object Name, Count)"
+      "PowerShell($r = Invoke-RestMethod -Uri \"https://remotive.com/api/remote-jobs\"; $r.jobs | Group-Object job_type | Select-Object Name, Count)",
+      "Bash(python -c ' *)"
     ]
   },
   "enabledMcpjsonServers": [

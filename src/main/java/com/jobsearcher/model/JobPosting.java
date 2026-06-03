@@ -1,5 +1,6 @@
 package com.jobsearcher.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.EnumType;
@@ -11,6 +12,7 @@ import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
@@ -18,12 +20,18 @@ import org.hibernate.annotations.BatchSize;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 @Entity
-@Table(name = "job_postings")
+@Table(name = "job_postings", indexes = {
+    @Index(name = "idx_jp_applied_at", columnList = "applied_at"),
+    @Index(name = "idx_jp_discovered_at", columnList = "discovered_at"),
+    @Index(name = "idx_jp_company", columnList = "company"),
+    @Index(name = "idx_jp_source", columnList = "source")
+})
 public class JobPosting {
 
     @Id
@@ -38,7 +46,8 @@ public class JobPosting {
 
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "vacancy_locations",
-                     joinColumns = @JoinColumn(name = "job_id"))
+                     joinColumns = @JoinColumn(name = "job_id"),
+                     indexes = @Index(name = "idx_vl_job_id", columnList = "job_id"))
     @Column(name = "location")
     @BatchSize(size = 50)
     private List<String> locations = new ArrayList<>();
@@ -51,7 +60,8 @@ public class JobPosting {
 
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "vacancy_skills",
-                     joinColumns = @JoinColumn(name = "job_id"))
+                     joinColumns = @JoinColumn(name = "job_id"),
+                     indexes = @Index(name = "idx_vs_job_id", columnList = "job_id"))
     @Column(name = "skill")
     @BatchSize(size = 50)
     private List<String> skillList = new ArrayList<>();
@@ -64,10 +74,11 @@ public class JobPosting {
     private String recruiter;
 
     @Column(columnDefinition = "TEXT")
+    @JsonIgnore
     private String description;
 
-    @Column(columnDefinition = "boolean")
-    private Boolean applied;
+    @Column(name = "applied_at")
+    private LocalDateTime appliedAt;
 
     @Column(columnDefinition = "boolean")
     private Boolean dismissed;
@@ -145,8 +156,16 @@ public class JobPosting {
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
 
-    public boolean isApplied() { return Boolean.TRUE.equals(applied); }
-    public void setApplied(Boolean applied) { this.applied = applied; }
+    public boolean isApplied() { return appliedAt != null; }
+    public LocalDateTime getAppliedAt() { return appliedAt; }
+    public void setAppliedAt(LocalDateTime appliedAt) { this.appliedAt = appliedAt; }
+
+    @Transient
+    @JsonProperty("appliedAtLabel")
+    public String getAppliedAtLabel() {
+        return appliedAt == null ? null
+            : appliedAt.format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"));
+    }
 
     public boolean isDismissed() { return Boolean.TRUE.equals(dismissed); }
     public void setDismissed(Boolean dismissed) { this.dismissed = dismissed; }

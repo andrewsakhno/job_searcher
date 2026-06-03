@@ -11,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -98,7 +99,7 @@ public class JobApiController {
     public void applyJob(@RequestParam String jobId) {
         JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-        job.setApplied(true);
+        job.setAppliedAt(LocalDateTime.now());
         jobPostingManager.save(job);
     }
 

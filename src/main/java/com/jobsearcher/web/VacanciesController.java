@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Controller
 public class VacanciesController {
@@ -44,6 +45,7 @@ public class VacanciesController {
     private final FilterStateManager filterStateManager;
     private final VacanciesColumnsConfig columnsConfig;
     private final Set<String> refreshableSources;
+    private final Set<String> allScraperNames;
 
     public VacanciesController(JobPostingManager jobPostingManager,
                                JsPropertyManager jsPropertyManager,
@@ -60,11 +62,13 @@ public class VacanciesController {
                 .filter(JobScraper::isRefreshAvailable)
                 .map(JobScraper::getName)
                 .collect(Collectors.toSet());
+        this.allScraperNames = scrapers.stream()
+                .map(JobScraper::getName)
+                .collect(Collectors.toSet());
     }
 
-    private List<String> resolveFilter(List<String> urlParam, String dbKey) {
-        if (urlParam != null) return urlParam;
-        return filterStateManager.findValues(dbKey);
+    private static List<String> resolveFilter(List<String> urlParam, List<String> dbValues) {
+        return urlParam != null ? urlParam : dbValues;
     }
 
     private boolean isPreferredMatch(JobPosting job,
@@ -131,13 +135,14 @@ public class VacanciesController {
             List<String> selectedTitleFilters,
             List<String> selectedSkills,
             List<String> selectedSources,
-            List<String> selectedActions) {
+            List<String> selectedActions,
+            FilterStateManager.AllFilterStates all) {
 
-        Map<String, Boolean> skillsPreferredMap    = filterStateManager.findPreferredMap("skills").entrySet().stream()
+        Map<String, Boolean> skillsPreferredMap    = all.skillsPreferred().entrySet().stream()
                 .collect(Collectors.toMap(e -> e.getKey().toLowerCase(), Map.Entry::getValue, (a, b) -> a || b));
-        Map<String, Boolean> titlesPreferredMap    = filterStateManager.findPreferredMap("titles");
-        Map<String, Boolean> companiesPreferredMap = filterStateManager.findPreferredMap("companies");
-        Map<String, Boolean> locationsPreferredMap = filterStateManager.findPreferredMap("locations");
+        Map<String, Boolean> titlesPreferredMap    = all.titlesPreferred();
+        Map<String, Boolean> companiesPreferredMap = all.companiesPreferred();
+        Map<String, Boolean> locationsPreferredMap = all.locationsPreferred();
 
         List<String> preferredSkillNames    = new ArrayList<>();
         List<String> preferredTitleNames    = new ArrayList<>();
@@ -187,7 +192,7 @@ public class VacanciesController {
                            .and(specService.buildPreferredBoost(preferredSkillNames, preferredTitleNames,
                                                                 preferredCompanyNames, preferredLocationNames));
         return new ResolvedSpec(spec, sort, preferredSkillNames, preferredTitleNames,
-                                preferredCompanyNames, preferredLocationNames, regularLocations);
+                preferredCompanyNames, preferredLocationNames, regularLocations);
     }
 
     @GetMapping("/")
@@ -213,19 +218,20 @@ public class VacanciesController {
             keyword = jsPropertyManager.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
         }
 
-        List<String> selectedLocations    = resolveFilter(locations, "locations");
-        List<String> selectedCompanies    = resolveFilter(companies, "companies");
-        List<String> selectedTitleFilters = resolveFilter(titles,    "titles");
-        List<String> selectedSkills       = resolveFilter(skills,    "skills");
-        List<String> selectedSources      = resolveFilter(sources,   "sources");
+        FilterStateManager.AllFilterStates all = filterStateManager.loadAll();
+        List<String> selectedLocations    = resolveFilter(locations, all.locationsValues());
+        List<String> selectedCompanies    = resolveFilter(companies, all.companiesValues());
+        List<String> selectedTitleFilters = resolveFilter(titles,    all.titlesValues());
+        List<String> selectedSkills       = resolveFilter(skills,    all.skillsValues());
+        List<String> selectedSources      = resolveFilter(sources,   all.sourcesValues());
 
-        List<String> dbActions = filterStateManager.findValues("actions");
+        List<String> dbActions = all.actionsValues();
         List<String> effectiveActions = actions != null ? actions : (dbActions.isEmpty() ? null : dbActions);
         List<String> selectedActions  = VacancySpecService.resolveActions(effectiveActions);
         List<String> actionsUrlParam  = effectiveActions != null ? effectiveActions : List.of();
 
         ResolvedSpec rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
-                selectedTitleFilters, selectedSkills, selectedSources, selectedActions);
+                selectedTitleFilters, selectedSkills, selectedSources, selectedActions, all);
 
         Pageable pageable = PageRequest.of(page, 20, rs.sort());
         var jobPage = jobPostingManager.findAll(rs.spec(), pageable);
@@ -236,7 +242,10 @@ public class VacanciesController {
                 .sorted(String.CASE_INSENSITIVE_ORDER).toList();
         List<String> allCompanies = jobPostingManager.findDistinctCompanies(keyword).stream()
                 .sorted(String.CASE_INSENSITIVE_ORDER).toList();
-        List<String> allSources = jobPostingManager.findDistinctSources(keyword).stream()
+        List<String> allSources = Stream.concat(
+                        jobPostingManager.findDistinctSources(keyword).stream(),
+                        allScraperNames.stream())
+                .distinct()
                 .sorted(String.CASE_INSENSITIVE_ORDER).toList();
 
         List<String> allSkillsSorted = jobPostingManager.findDistinctSkills(keyword).stream()
@@ -312,17 +321,18 @@ public class VacanciesController {
             Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
             jobPage = jobPostingManager.findAll(specService.build(keyword), pageable);
         } else {
-            List<String> selectedLocations    = resolveFilter(locations, "locations");
-            List<String> selectedCompanies    = resolveFilter(companies, "companies");
-            List<String> selectedTitleFilters = resolveFilter(titles,    "titles");
-            List<String> selectedSkills       = resolveFilter(skills,    "skills");
-            List<String> selectedSources      = resolveFilter(sources,   "sources");
-            List<String> dbActions2 = filterStateManager.findValues("actions");
+            FilterStateManager.AllFilterStates all = filterStateManager.loadAll();
+            List<String> selectedLocations    = resolveFilter(locations, all.locationsValues());
+            List<String> selectedCompanies    = resolveFilter(companies, all.companiesValues());
+            List<String> selectedTitleFilters = resolveFilter(titles,    all.titlesValues());
+            List<String> selectedSkills       = resolveFilter(skills,    all.skillsValues());
+            List<String> selectedSources      = resolveFilter(sources,   all.sourcesValues());
+            List<String> dbActions2 = all.actionsValues();
             List<String> effectiveActions = actions != null ? actions : (dbActions2.isEmpty() ? null : dbActions2);
             List<String> selectedActions = VacancySpecService.resolveActions(effectiveActions);
 
             rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
-                    selectedTitleFilters, selectedSkills, selectedSources, selectedActions);
+                    selectedTitleFilters, selectedSkills, selectedSources, selectedActions, all);
             Pageable pageable = PageRequest.of(page, 20, rs.sort());
             jobPage = jobPostingManager.findAll(rs.spec(), pageable);
         }

@@ -15,10 +15,12 @@ import com.jobsearcher.repository.FilterSkillsRepository;
 import com.jobsearcher.repository.FilterSourcesRepository;
 import com.jobsearcher.repository.FilterTitlesRepository;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -39,19 +41,74 @@ public class FilterStateManager {
     private final FilterCompaniesRepository companiesRepo;
     private final FilterSourcesRepository sourcesRepo;
     private final FilterActionsRepository actionsRepo;
+    private final JdbcTemplate jdbcTemplate;
 
     public FilterStateManager(FilterTitlesRepository titlesRepo,
                               FilterSkillsRepository skillsRepo,
                               FilterLocationsRepository locationsRepo,
                               FilterCompaniesRepository companiesRepo,
                               FilterSourcesRepository sourcesRepo,
-                              FilterActionsRepository actionsRepo) {
+                              FilterActionsRepository actionsRepo,
+                              JdbcTemplate jdbcTemplate) {
         this.titlesRepo = titlesRepo;
         this.skillsRepo = skillsRepo;
         this.locationsRepo = locationsRepo;
         this.companiesRepo = companiesRepo;
         this.sourcesRepo = sourcesRepo;
         this.actionsRepo = actionsRepo;
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    private record FilterRow(String value, boolean preferred) {}
+
+    public record AllFilterStates(
+        List<String> titlesValues,    Map<String, Boolean> titlesPreferred,
+        List<String> skillsValues,    Map<String, Boolean> skillsPreferred,
+        List<String> companiesValues, Map<String, Boolean> companiesPreferred,
+        List<String> locationsValues, Map<String, Boolean> locationsPreferred,
+        List<String> sourcesValues,
+        List<String> actionsValues
+    ) {}
+
+    public AllFilterStates loadAll() {
+        Map<String, List<FilterRow>> byName = new java.util.HashMap<>();
+        for (String name : List.of("titles", "skills", "companies", "locations", "sources", "actions")) {
+            byName.put(name, new ArrayList<>());
+        }
+        jdbcTemplate.query("""
+                SELECT 'titles'    AS fn, value, preferred FROM filter_titles
+                UNION ALL SELECT 'skills',    value, preferred FROM filter_skills
+                UNION ALL SELECT 'locations', value, preferred FROM filter_locations
+                UNION ALL SELECT 'companies', value, preferred FROM filter_companies
+                UNION ALL SELECT 'sources',   value, preferred FROM filter_sources
+                UNION ALL SELECT 'actions',   value, preferred FROM filter_actions
+                """,
+            rs -> {
+                byName.get(rs.getString("fn")).add(
+                    new FilterRow(rs.getString("value"), rs.getBoolean("preferred")));
+            });
+        return new AllFilterStates(
+            toValues(byName.get("titles")),    toPreferredMap(byName.get("titles")),
+            toValues(byName.get("skills")),    toPreferredMap(byName.get("skills")),
+            toValues(byName.get("companies")), toPreferredMap(byName.get("companies")),
+            toValues(byName.get("locations")), toPreferredMap(byName.get("locations")),
+            toValues(byName.get("sources")),
+            toValues(byName.get("actions"))
+        );
+    }
+
+    private List<String> toValues(List<FilterRow> rows) {
+        return rows.stream()
+            .map(FilterRow::value)
+            .filter(v -> v != null && !v.isBlank())
+            .sorted()
+            .toList();
+    }
+
+    private Map<String, Boolean> toPreferredMap(List<FilterRow> rows) {
+        return rows.stream()
+            .filter(r -> r.value() != null && !r.value().isBlank())
+            .collect(Collectors.toMap(FilterRow::value, FilterRow::preferred, (a, b) -> a || b));
     }
 
     public Map<String, Boolean> findPreferredMap(String filterName) {

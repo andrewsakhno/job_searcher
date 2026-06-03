@@ -55,6 +55,13 @@ job-searcher:
         # Filter by skills using the /s/skills,Skill1,Skill2/ path segment.
         - "https://bulldogjob.pl/companies/jobs/s/skills,Java,Spring/page,"
 
+    solidjobs:
+      enabled: true
+      urls:
+        # Angular SSR page — ng-state contains all IT offers embedded in the HTML.
+        # Use /offers/{division} for all offers in a division, or /praca/{slug} for category-specific.
+        - "https://solid.jobs/offers/it"
+
     remotive:
       enabled: true
       urls:
