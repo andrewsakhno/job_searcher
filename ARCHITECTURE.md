@@ -123,6 +123,7 @@ com.jobsearcher
 | applied | BOOLEAN | User marked as applied |
 | dismissed | BOOLEAN | User marked as deleted |
 | duplicate_of | VARCHAR | job_id of the primary vacancy (cross-source duplicate detection) |
+| job_type | VARCHAR | Enum `JobType` stored as string: `VACANCY` (full-time employment) or `TASK` (contract/freelance); populated only by Remotive scraper; null for all other scrapers |
 
 ### `vacancy_skills` (one-to-many with `job_postings`)
 | Column | Type | Notes |
@@ -272,7 +273,8 @@ GET /vacancies?keyword=java&page=0
 | `StartupJobsScraperService` | startup.jobs | URL-based, query derived from URL path | `scrapers.startupjobs.enabled`, `scrapers.startupjobs.urls[]` |
 | `ItdsPolskaScraperService` | itds.pl | First page server-rendered (Jsoup); subsequent pages via `POST /wp-admin/admin-ajax.php?action=load_more_jobs&nonce=<from WP_DATA>&paged=N` returning JSON `{data.html}` with the same card markup. Company is always `"ITDS"` (agency name — end client not exposed in listings). | `scrapers.itds-polska.enabled` |
 | `InhireScraperService` | inhire.io (inhire.pl) | Undocumented JSON API: `POST /getAllOffersNonAuth` with body `{page, salary, salary_currency, dont_show_offers_without_salary}`. Returns `{result:"ok", response:[...]}` with 50 offers per page. Stops when `response` is empty. Individual offer URL: `https://inhire.io/praca/{offerAdditionalFields.rp_url}`. Roles extracted from `roles` field (array of strings or comma-separated text); stored with `:role` suffix in `vacancy_skills` (e.g. `HR:role`). **Single-job refresh** (`fetchSingleJob`): InHire is a client-side Angular SPA (no SSR), so HTML parsing is not viable. Instead iterates `POST /getAllOffersNonAuth` pages until an offer with matching `recruitment_process_id` is found; passes it through `parseOffer()`. Returns `Optional.empty()` if the offer is no longer in active listings. | `scrapers.inhire.enabled` |
-| `BulldogJobScraperService` | bulldogjob.pl | Jsoup HTML parsing. Configured URLs must end with `page,` — page number is appended (e.g. `page,1`). Job cards selected via `a[class*=JobListItem_item]` (Next.js CSS module class). Title from `<h3>`, company from `<img alt>`, salary detected by "PLN" in text, skills/location via partial CSS class matching (`location`, `city`, `skill`, `tag`, `tech`). Stops when no cards are found or IDs repeat. | `scrapers.bulldogjob.enabled`, `scrapers.bulldogjob.urls[]` |
+| `BulldogJobScraperService` | bulldogjob.pl | Jsoup HTML parsing. Configured URLs must end with `page,` — page number is appended (e.g. `page,1`). Job cards selected via `a[class*=JobListItem_item]` (Next.js CSS module class). Title from `<h3>`, company from `<img alt>`, salary detected by "PLN" in text, skills/location via partial CSS class matching (`location`, `city`, `skill`, `tag`, `tech`). Stops when no cards are found or IDs repeat. **Single-job refresh** (`fetchSingleJob`): fetches the vacancy detail page. Primary path: parses `<script id="__NEXT_DATA__">` (Next.js SSR data); walks `props.pageProps.{offer|job|posting|vacancy|data}` and one level deeper (e.g. `data.job`) to find the offer object. BulldogJob-specific field mapping: title ← `position`; company ← `company.name`; locations ← `locations[].location.cityPl` (two levels deep); skills ← `technologyTags[]` (string array), fallback to `roles[]` when empty; salary ← first non-null of `employmentSalary`/`b2bSalary`/`otherSalary` objects `{from, to, currency}`. HTML fallback (if no `__NEXT_DATA__` offer found): title from `<h1>`, company from first `<img[class*=logo][alt]>`, location from Tailwind label "Location" or "Lokalizacja" → sibling `<div>`, skills from labeled sections "Technologies"/"Skills"/"Requirements"/"Technologie"/"Wymagania"/"Wymagania techniczne"/"Umiejętności", salary from PLN+digit scan. Logs WARN when key data is missing. | `scrapers.bulldogjob.enabled`, `scrapers.bulldogjob.urls[]` |
+| `RemotiveScraperService` | remotive.com | Public JSON API (`GET /api/remote-jobs`). Each configured URL is fetched once — the API returns all matching jobs in a single response (no pagination). Jobs deduplicated by numeric `id` across URLs. Field mapping: `id` → `jobId` suffix, `company_name` → company, `tags[]` → skills (CSV join), `candidate_required_location` → single location token (falls back to `"Remote"` when blank — all Remotive jobs are remote), `salary` → salary string (null when blank), `description` → HTML description stored as-is, `job_type` → `job_postings.job_type` mapped to `JobType` enum: `full_time` → `VACANCY`, `contract`/`freelance` → `TASK`. | `scrapers.remotive.enabled`, `scrapers.remotive.urls[]` |
 
 ## REST API
 
@@ -326,6 +328,7 @@ job-searcher:
     itds-polska: { enabled: true }
     inhire:      { enabled: true }
     bulldogjob:  { enabled: true, urls: [...] }
+    remotive:    { enabled: true, urls: [...] }
   translate:
     api-key: ${GEMINI_API_KEY:}
     model: gemini-2.5-flash

@@ -2,6 +2,8 @@ package com.jobsearcher.model;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.CollectionTable;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
@@ -72,6 +74,10 @@ public class JobPosting {
 
     @Column(name = "duplicate_of")
     private String duplicateOf;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "job_type")
+    private JobType jobType;
 
     public JobPosting() {}
 
@@ -144,4 +150,7 @@ public class JobPosting {
 
     public String getDuplicateOf() { return duplicateOf; }
     public void setDuplicateOf(String duplicateOf) { this.duplicateOf = duplicateOf; }
+
+    public JobType getJobType() { return jobType; }
+    public void setJobType(JobType jobType) { this.jobType = jobType; }
 }

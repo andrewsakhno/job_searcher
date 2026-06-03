@@ -95,6 +95,11 @@ public class JobSearcherProperties {
 
         public ScraperConfig getBulldogjob() { return bulldogjob; }
         public void setBulldogjob(ScraperConfig bulldogjob) { this.bulldogjob = bulldogjob; }
+
+        private ScraperConfig remotive = new ScraperConfig();
+
+        public ScraperConfig getRemotive() { return remotive; }
+        public void setRemotive(ScraperConfig remotive) { this.remotive = remotive; }
     }
 
     public static class ScraperConfig {

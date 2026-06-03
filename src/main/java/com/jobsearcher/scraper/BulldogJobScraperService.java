@@ -1,5 +1,7 @@
 package com.jobsearcher.scraper;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
 import org.jsoup.HttpStatusException;
@@ -16,6 +18,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -48,6 +51,7 @@ public class BulldogJobScraperService implements JobScraper {
     private static final int TIMEOUT_MS = 30_000;
 
     private static final Pattern JOB_ID_PATTERN = Pattern.compile("/companies/jobs/(\\d+)-");
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final JobSearcherProperties properties;
 
@@ -57,6 +61,236 @@ public class BulldogJobScraperService implements JobScraper {
 
     @Override
     public String getName() { return "BulldogJob"; }
+
+    @Override
+    public boolean isRefreshAvailable() { return true; }
+
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        try {
+            Document doc = Jsoup.connect(url)
+                    .userAgent(USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7")
+                    .header("Referer", BASE_URL + "/")
+                    .timeout(TIMEOUT_MS)
+                    .get();
+
+            // Primary path: Next.js __NEXT_DATA__ contains the full structured offer object
+            Element nextDataEl = doc.getElementById("__NEXT_DATA__");
+            if (nextDataEl != null) {
+                String rawJson = nextDataEl.data();
+                log.debug("BulldogJob: fetchSingleJob {} — __NEXT_DATA__ raw ({} chars):\n{}",
+                          jobId, rawJson.length(), rawJson);
+                try {
+                    JsonNode root = MAPPER.readTree(rawJson);
+                    JsonNode pageProps = root.path("props").path("pageProps");
+                    log.debug("BulldogJob: fetchSingleJob {} — pageProps keys: {}", jobId, jsonKeys(pageProps));
+                    for (String offerKey : new String[]{"offer", "job", "posting", "vacancy", "data"}) {
+                        JsonNode offerNode = pageProps.path(offerKey);
+                        if (!offerNode.isObject()) continue;
+                        log.debug("BulldogJob: fetchSingleJob {} — found '{}', keys: {}",
+                                  jobId, offerKey, jsonKeys(offerNode));
+                        // Try direct (e.g. pageProps.offer = {title, ...})
+                        Optional<JobPosting> result = parseOfferJson(offerNode, jobId, url);
+                        if (result.isPresent()) return result;
+                        // Try one level deeper (e.g. pageProps.data = {job: {title, ...}})
+                        for (JsonNode child : offerNode) {
+                            if (child.isObject()) {
+                                result = parseOfferJson(child, jobId, url);
+                                if (result.isPresent()) return result;
+                            }
+                        }
+                    }
+                    log.warn("BulldogJob: fetchSingleJob {} — __NEXT_DATA__ present but no offer key found; " +
+                             "pageProps keys: {}", jobId, jsonKeys(pageProps));
+                } catch (Exception e) {
+                    log.warn("BulldogJob: fetchSingleJob {} — __NEXT_DATA__ parse error: {}", jobId, e.getMessage());
+                }
+            } else {
+                log.debug("BulldogJob: fetchSingleJob {} — no __NEXT_DATA__ script tag; page body (first 3000):\n{}",
+                          jobId, doc.body() != null ? doc.body().html().substring(0, Math.min(doc.body().html().length(), 3000)) : "(no body)");
+            }
+
+            // HTML fallback: Tailwind label-value sections
+            Element h1 = doc.selectFirst("h1");
+            String title = h1 != null ? h1.text().trim() : null;
+            if (title == null || title.isEmpty()) {
+                log.warn("BulldogJob: fetchSingleJob {} — no h1 and no __NEXT_DATA__ offer (CSR page?)", jobId);
+                return Optional.empty();
+            }
+
+            Element logoImg = doc.selectFirst("img[class*=logo][alt]");
+            if (logoImg == null) logoImg = doc.selectFirst("img[alt]");
+            String company = logoImg != null ? logoImg.attr("alt").trim() : null;
+            if (company != null && company.isEmpty()) company = null;
+
+            String locationText = extractLabeledText(doc, "Location");
+            if (locationText == null) locationText = extractLabeledText(doc, "Lokalizacja");
+            List<String> locations = locationText != null ? LocationParser.parse(locationText) : List.of();
+
+            Elements grayLabels = doc.select("[class*=text-gray-400]");
+            log.debug("BulldogJob: fetchSingleJob {} — HTML fallback: {} text-gray-400 elements found", jobId, grayLabels.size());
+            grayLabels.forEach(el ->
+                    log.debug("BulldogJob: fetchSingleJob {} — label <{}>: '{}'", jobId, el.tagName(), el.text()));
+
+            List<String> skillList = new ArrayList<>();
+            for (String label : List.of("Technologies", "Skills", "Requirements",
+                                        "Technologie", "Wymagania", "Wymagania techniczne", "Umiejętności")) {
+                skillList.addAll(extractLabeledItems(doc, label));
+            }
+            skillList = skillList.stream().distinct().collect(Collectors.toList());
+
+            if (locations.isEmpty() && skillList.isEmpty()) {
+                log.warn("BulldogJob: fetchSingleJob {} — HTML fallback: no location/skills found", jobId);
+            }
+
+            String salary = null;
+            for (Element el : doc.getAllElements()) {
+                String text = el.ownText().trim();
+                if (text.contains("PLN") && text.matches(".*\\d.*")) { salary = text; break; }
+            }
+
+            JobPosting job = new JobPosting();
+            job.setJobId(jobId);
+            job.setTitle(title);
+            job.setCompany(company);
+            job.setUrl(url);
+            job.setSource("BulldogJob");
+            job.setSalary(salary);
+            job.setLocations(locations);
+            if (!skillList.isEmpty()) job.setSkills(String.join(", ", skillList));
+            return Optional.of(job);
+
+        } catch (HttpStatusException e) {
+            log.warn("BulldogJob: fetchSingleJob {} — HTTP {}: {}", jobId, e.getStatusCode(), url);
+            return Optional.empty();
+        } catch (IOException e) {
+            log.warn("BulldogJob: fetchSingleJob {} — fetch failed: {}", jobId, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Builds a JobPosting from a JSON offer node extracted from {@code __NEXT_DATA__}.
+     * Tries common field-name conventions used by job boards (offer, company, locations, technologies, etc.).
+     * Returns empty if no title can be found in the node.
+     */
+    private Optional<JobPosting> parseOfferJson(JsonNode offer, String jobId, String url) {
+        // BulldogJob uses "position" as the title field; generic fallback to "title"/"name"
+        String title = jsonText(offer, "position", "title", "name");
+        if (title == null || title.isEmpty()) return Optional.empty();
+
+        // Company: offer.company.name
+        String company = null;
+        JsonNode companyNode = offer.path("company");
+        if (companyNode.isObject()) company = jsonText(companyNode, "name", "companyName", "title");
+        if (company == null) company = jsonText(offer, "companyName", "employer");
+
+        // Locations: BulldogJob — offer.locations[].location.cityPl
+        List<String> locations = new ArrayList<>();
+        JsonNode locArr = offer.path("locations");
+        if (locArr.isArray()) {
+            for (JsonNode l : locArr) {
+                String t = null;
+                if (l.isTextual()) {
+                    t = l.asText();
+                } else {
+                    // Direct city field (generic)
+                    t = jsonText(l, "city", "name", "place", "label");
+                    // BulldogJob: {address, location: {cityPl, cityEn}}
+                    if (t == null) {
+                        JsonNode nested = l.path("location");
+                        if (nested.isObject()) t = jsonText(nested, "cityPl", "cityEn", "city", "name");
+                    }
+                }
+                if (t != null && !t.isEmpty()) locations.addAll(LocationParser.parse(t));
+            }
+        } else {
+            String locText = jsonText(offer, "location", "city", "place", "workPlace", "workLocation");
+            if (locText != null) locations = LocationParser.parse(locText);
+        }
+
+        // Skills: BulldogJob uses "technologyTags" (string array); fallback to other conventions
+        List<String> skills = new ArrayList<>();
+        for (String key : new String[]{"technologyTags", "technologies", "skills", "requiredSkills", "techStack", "tags"}) {
+            JsonNode arr = offer.path(key);
+            if (arr.isArray()) {
+                for (JsonNode s : arr) {
+                    String t = s.isTextual() ? s.asText() : jsonText(s, "name", "value", "label", "slug");
+                    if (t != null && !t.isEmpty()) skills.add(t);
+                }
+            }
+        }
+        // BulldogJob: "roles" as job-category fallback when no tech tags (e.g. analyst, qa roles)
+        if (skills.isEmpty()) {
+            JsonNode roles = offer.path("roles");
+            if (roles.isArray()) {
+                for (JsonNode r : roles) {
+                    if (r.isTextual() && !r.asText().isEmpty()) skills.add(r.asText());
+                }
+            }
+        }
+
+        // Salary: BulldogJob uses employmentSalary / b2bSalary / otherSalary objects
+        String salary = parseBulldogSalary(offer);
+
+        log.debug("BulldogJob: fetchSingleJob {} — __NEXT_DATA__: title={}, company={}, locations={}, skills={}",
+                  jobId, title, company, locations, skills);
+
+        List<String> dedupedSkills = skills.stream().distinct().collect(Collectors.toList());
+        JobPosting job = new JobPosting();
+        job.setJobId(jobId);
+        job.setTitle(title);
+        job.setCompany(company);
+        job.setUrl(url);
+        job.setSource("BulldogJob");
+        job.setSalary(salary);
+        job.setLocations(locations);
+        if (!dedupedSkills.isEmpty()) job.setSkills(String.join(", ", dedupedSkills));
+        return Optional.of(job);
+    }
+
+    /**
+     * Parses BulldogJob salary from employmentSalary / b2bSalary / otherSalary.
+     * Each node is either null or {from, to, currency} with numeric/string values.
+     */
+    private String parseBulldogSalary(JsonNode offer) {
+        for (String key : new String[]{"employmentSalary", "b2bSalary", "otherSalary", "salary"}) {
+            JsonNode sal = offer.path(key);
+            if (sal.isNull() || sal.isMissingNode()) continue;
+            if (sal.isTextual()) return sal.asText().trim();
+            if (sal.isObject()) {
+                String from     = sal.path("from").isNull() ? null : sal.path("from").asText();
+                String to       = sal.path("to").isNull()   ? null : sal.path("to").asText();
+                String currency = jsonText(sal, "currency", "type");
+                if (from != null || to != null) {
+                    String label = key.equals("b2bSalary") ? " (b2b)" : key.equals("employmentSalary") ? " (uop)" : "";
+                    return (from != null ? from : "") + (to != null ? "–" + to : "") +
+                           " " + (currency != null ? currency : "PLN") + label;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Returns the text value of the first matching non-empty key in a JsonNode. */
+    private String jsonText(JsonNode node, String... keys) {
+        for (String key : keys) {
+            JsonNode n = node.path(key);
+            if (n.isTextual()) {
+                String val = n.asText().trim();
+                if (!val.isEmpty()) return val;
+            }
+        }
+        return null;
+    }
+
+    private List<String> jsonKeys(JsonNode node) {
+        List<String> keys = new ArrayList<>();
+        node.fieldNames().forEachRemaining(keys::add);
+        return keys;
+    }
 
     @Override
     public List<JobPosting> fetchJobs() {
@@ -214,5 +448,62 @@ public class BulldogJobScraperService implements JobScraper {
                 .distinct()
                 .collect(Collectors.joining(", "));
         return joined.isEmpty() ? null : joined;
+    }
+
+    /**
+     * Finds a labeled section whose label <p> (class containing "text-gray-400") matches
+     * {@code labelName} (case-insensitive) and returns the concatenated text of the sibling
+     * value <div>, or null if not found.
+     *
+     * Structure expected:
+     *   <div>
+     *     <p class="text-gray-400 ...">LabelName</p>
+     *     <div><p ...>value</p></div>
+     *   </div>
+     */
+    private String extractLabeledText(Document doc, String labelName) {
+        for (Element labelEl : doc.select("p[class*=text-gray-400]")) {
+            if (labelEl.text().trim().equalsIgnoreCase(labelName)) {
+                Element valueDiv = siblingDiv(labelEl);
+                if (valueDiv != null) {
+                    String text = valueDiv.text().trim();
+                    if (!text.isEmpty()) return text;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Like {@link #extractLabeledText} but returns one entry per direct child of the value div
+     * (useful when a section contains multiple skill/technology items as separate child elements).
+     * Falls back to a single-item list of the whole div text when no children have text.
+     */
+    private List<String> extractLabeledItems(Document doc, String labelName) {
+        for (Element labelEl : doc.select("p[class*=text-gray-400]")) {
+            if (labelEl.text().trim().equalsIgnoreCase(labelName)) {
+                Element valueDiv = siblingDiv(labelEl);
+                if (valueDiv != null) {
+                    List<String> items = valueDiv.children().stream()
+                            .map(el -> el.text().trim())
+                            .filter(t -> !t.isEmpty())
+                            .collect(Collectors.toList());
+                    if (!items.isEmpty()) return items;
+                    String text = valueDiv.text().trim();
+                    if (!text.isEmpty()) return List.of(text);
+                }
+            }
+        }
+        return List.of();
+    }
+
+    /** Returns the first sibling &lt;div&gt; of {@code el} within the same parent. */
+    private Element siblingDiv(Element el) {
+        Element parent = el.parent();
+        if (parent == null) return null;
+        for (Element child : parent.children()) {
+            if (child != el && child.tagName().equals("div")) return child;
+        }
+        return null;
     }
 }

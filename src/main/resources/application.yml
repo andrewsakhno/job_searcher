@@ -55,6 +55,13 @@ job-searcher:
         # Filter by skills using the /s/skills,Skill1,Skill2/ path segment.
         - "https://bulldogjob.pl/companies/jobs/s/skills,Java,Spring/page,"
 
+    remotive:
+      enabled: true
+      urls:
+        # Public JSON API — returns all matching jobs in one response, no pagination.
+        # Available params: category (e.g. software-dev), search (keyword).
+        - "https://remotive.com/api/remote-jobs?category=software-dev&search=java"
+
   schedule:
     enabled: false
     # Delay between search cycles in milliseconds (default: 1 hour)
