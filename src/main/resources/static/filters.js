@@ -10,7 +10,11 @@ async function loadFilterPills(name, popupId, pillsId) {
 }
 
 function displayValue(name, value) {
-    if (name === 'skills' && value.toLowerCase().endsWith(':nth')) return value.slice(0, -4);
+    if (name === 'skills') {
+        const vl = value.toLowerCase();
+        if (vl.endsWith(':nth')) return value.slice(0, -4);
+        if (vl.endsWith(':role')) return value.slice(0, -5);
+    }
     return value;
 }
 
@@ -77,7 +81,8 @@ export function initSkillsFilter() {
     document.addEventListener('click', (e) => {
         if (e.target.classList.contains('clickable-skill')) {
             const skill = e.target.dataset.skill;
-            const displaySkill = skill.toLowerCase().endsWith(':nth') ? skill.slice(0, -4) : skill;
+            const sl = skill.toLowerCase();
+            const displaySkill = sl.endsWith(':nth') ? skill.slice(0, -4) : sl.endsWith(':role') ? skill.slice(0, -5) : skill;
             showCellModal('skill', displaySkill,
                 () => addAndRefresh('skills', skill, true,  'skillsFilterPopup', 'skillsFilterPills'),
                 () => addAndRefresh('skills', skill, false, 'skillsFilterPopup', 'skillsFilterPills')

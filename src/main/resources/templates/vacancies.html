@@ -236,9 +236,9 @@
                         <td class="skills-cell">
                             <span th:if="${job.skills != null and !#strings.isEmpty(job.skills)}">
                                 <span th:each="skill : ${#strings.arraySplit(job.skills, ',')}"
-                                      th:with="trimmed=${#strings.trim(skill)}, isNth=${trimmed.endsWith(':nth')}, displayName=${isNth ? trimmed.substring(0, trimmed.length() - 4) : trimmed}"
+                                      th:with="trimmed=${#strings.trim(skill)}, isNth=${trimmed.endsWith(':nth')}, isRole=${trimmed.endsWith(':role')}, displayName=${isNth ? trimmed.substring(0, trimmed.length() - 4) : (isRole ? trimmed.substring(0, trimmed.length() - 5) : trimmed)}"
                                       class="badge bg-light text-dark border skill-badge clickable-skill"
-                                      th:classappend="${(preferredSkillNames.contains(#strings.toLowerCase(trimmed)) ? 'preferred-badge' : '') + (#strings.toLowerCase(trimmed).matches('.+:([abc][12]|native)') ? ' language-skill' : '') + (isNth ? ' nice-to-have-skill' : '')}"
+                                      th:classappend="${(preferredSkillNames.contains(#strings.toLowerCase(trimmed)) ? 'preferred-badge' : '') + (#strings.toLowerCase(trimmed).matches('.+:([abc][12]|native)') ? ' language-skill' : '') + (isNth ? ' nice-to-have-skill' : '') + (isRole ? ' role-skill' : '')}"
                                       style="cursor: pointer;"
                                       th:attr="data-skill=${trimmed}"
                                       th:text="${#strings.toUpperCase(displayName)}"></span>
@@ -423,6 +423,9 @@
     </div>
 </div>
 
+<script th:inline="javascript">
+    window._columnVisibility = /*[[${columnVisibility}]]*/ {};
+</script>
 <script type="module">
     import './utils.js';
     import './api.js';

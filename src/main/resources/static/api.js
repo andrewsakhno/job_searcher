@@ -2,7 +2,9 @@
 
 import { escapeHtml, renderJobRow, adaptPagination } from './utils.js';
 
-let lastRowContext = null;
+let lastRowContext = typeof window._columnVisibility !== 'undefined'
+    ? { columnVisibility: window._columnVisibility, preferredHighlightSet: new Set(), preferredTitleJobIds: new Set(), preferredNames: null, refreshableSources: new Set() }
+    : null;
 export function getLastRowContext() { return lastRowContext; }
 
 export async function triggerSearch() {

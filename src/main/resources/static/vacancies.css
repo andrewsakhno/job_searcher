@@ -120,6 +120,10 @@ th .col-filter-btn.active { color: #ffc107; }
     border-color: #ffc107 !important;
     color: #664d03 !important;
 }
+.skill-badge.role-skill:not(.preferred-badge):not(.excluded-skill-badge) {
+    border-color: #6ea8fe !important;
+    border-width: 2px !important;
+}
 .clickable-skill:hover {
     background-color: #e9ecef !important;
     box-shadow: 0 0 4px rgba(0, 0, 0, 0.1);

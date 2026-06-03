@@ -56,15 +56,17 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         ? job.skills.split(',').map(s => s.trim()).filter(Boolean).map(s => {
             const sl = s.toLowerCase();
             const isNth = sl.endsWith(':nth');
-            const displayName = isNth ? s.slice(0, -4) : s;
+            const isRole = sl.endsWith(':role');
+            const displayName = isNth ? s.slice(0, -4) : (isRole ? s.slice(0, -5) : s);
             const cls = (prefSkills.has(sl) ? ' preferred-badge' : (excSkills.has(sl) ? ' excluded-skill-badge' : ''))
                 + (isLanguageSkill(s) ? ' language-skill' : '')
-                + (isNth ? ' nice-to-have-skill' : '');
+                + (isNth ? ' nice-to-have-skill' : '')
+                + (isRole ? ' role-skill' : '');
             return `<span class="badge bg-light text-dark border skill-badge clickable-skill${cls}" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(displayName.toUpperCase())}</span>`;
           }).join('')
         : '<span class="text-muted small">—</span>';
 
-    const recruiterCell = (columnVisibility?.Recruiter ?? true) ? `
+    const recruiterCell = (columnVisibility?.Recruiter ?? false) ? `
         <td>
             <input type="text" class="form-control form-control-sm recruiter-input"
                 value="${escapeAttr(job.recruiter || '')}"

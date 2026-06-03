@@ -18,6 +18,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.stream.StreamSupport;
 
 /**
  * Scraper for https://inhire.io (inhire.pl redirects here).
@@ -59,6 +61,27 @@ public class InhireScraperService implements JobScraper {
     @Override
     public String getName() {
         return "InHire";
+    }
+
+    @Override
+    public boolean isRefreshAvailable() { return true; }
+
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        log.info("InHire fetchSingleJob: searching API for {}", jobId);
+        for (int page = 1; page <= MAX_PAGES; page++) {
+            List<JobPosting> batch = fetchPage(page);
+            if (batch.isEmpty()) break;
+            Optional<JobPosting> found = batch.stream()
+                    .filter(j -> jobId.equals(j.getJobId()))
+                    .findFirst();
+            if (found.isPresent()) {
+                log.info("InHire fetchSingleJob: found {} on page {}", jobId, page);
+                return found;
+            }
+        }
+        log.warn("InHire fetchSingleJob: {} not found in active listings", jobId);
+        return Optional.empty();
     }
 
     @Override
@@ -140,7 +163,6 @@ public class InhireScraperService implements JobScraper {
         String company  = node.path("company_name").asText(null);
         String citiesRaw = node.path("cities").asText(null);
         List<String> locations = LocationParser.parse(citiesRaw);
-        String skills   = blankToNull(node.path("skills").asText(null));
         String salary   = parseSalary(node.path("salary"));
 
         JsonNode extra  = node.path("offerAdditionalFields");
@@ -148,6 +170,18 @@ public class InhireScraperService implements JobScraper {
         String  url     = rpUrl.isEmpty() ? "https://inhire.io/oferty-pracy" : PRACA_URL + rpUrl;
 
         JobPosting job = new JobPosting();
+        List<String> skillList = new ArrayList<>();
+        String skillsRaw = blankToNull(node.path("skills").asText(null));
+        if (skillsRaw != null) {
+            for (String s : skillsRaw.split(",")) {
+                String t = s.trim();
+                if (!t.isEmpty()) skillList.add(t);
+            }
+        }
+        for (String role : extractRoles(node)) {
+            skillList.add(role + ":role");
+        }
+
         job.setJobId("inhire-" + rpId);
         job.setTitle(title);
         job.setCompany(company);
@@ -155,10 +189,26 @@ public class InhireScraperService implements JobScraper {
         job.setUrl(url);
         job.setSource("InHire");
         job.setSalary(salary);
-        job.setSkills(skills);
+        job.setSkills(skillList.isEmpty() ? null : String.join(",", skillList));
         job.setDiscoveredAt(LocalDateTime.now());
         job.setNotified(false);
         return job;
+    }
+
+    private List<String> extractRoles(JsonNode node) {
+        JsonNode roles = node.path("roles");
+        if (roles.isArray()) {
+            return StreamSupport.stream(roles.spliterator(), false)
+                    .map(r -> r.isTextual() ? r.asText() : r.path("name").asText())
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .toList();
+        }
+        String text = roles.asText("").trim();
+        if (!text.isEmpty()) {
+            return List.of(text.split(",\\s*"));
+        }
+        return List.of();
     }
 
     private String parseSalary(JsonNode salary) {

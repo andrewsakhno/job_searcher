@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.model.NoFluffJobsLocationMap;
 import com.jobsearcher.repository.NoFluffJobsLocationMapRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -69,8 +70,8 @@ public class NoFluffJobsScraperService implements JobScraper {
 
         Map<String, String> locationMap = locationMapRepo.findAll().stream()
                 .collect(Collectors.toMap(
-                        m -> m.getUrlLocation(),
-                        m -> m.getRealLocation()
+                        NoFluffJobsLocationMap::getUrlLocation,
+                        NoFluffJobsLocationMap::getRealLocation
                 ));
 
         List<JobPosting> all = new ArrayList<>();
