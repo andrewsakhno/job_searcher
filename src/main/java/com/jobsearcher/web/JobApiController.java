@@ -134,6 +134,7 @@ public class JobApiController {
         if (fresh.getLocations() != null && !fresh.getLocations().isEmpty())
             existing.setLocations(fresh.getLocations());
         if (fresh.getDescription() != null) existing.setDescription(fresh.getDescription());
+        if (fresh.getPostedAtLabel() != null) existing.setPostedAtLabel(fresh.getPostedAtLabel());
 
         return jobPostingManager.save(existing);
     }

@@ -80,6 +80,56 @@ public class LinkedInScraperService implements JobScraper {
         }
     }
 
+    @Override
+    public boolean isRefreshAvailable() {
+        return true;
+    }
+
+    @Override
+    public java.util.Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        try {
+            Thread.sleep(3000);
+            Document doc = Jsoup.connect(url)
+                    .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .timeout(30_000)
+                    .get();
+
+            JobPosting job = new JobPosting();
+            job.setUrl(url);
+
+            Element descEl = doc.selectFirst("div.show-more-less-html__markup");
+            if (descEl == null) descEl = doc.selectFirst("div.description__text");
+            if (descEl != null) job.setDescription(descEl.text());
+
+            String postedLabel = extractPostedLabel(doc);
+            if (postedLabel != null) job.setPostedAtLabel(postedLabel);
+
+            Element titleEl = doc.selectFirst("h1.top-card-layout__title");
+            if (titleEl == null) titleEl = doc.selectFirst("h1.jobs-unified-top-card__job-title");
+            if (titleEl == null) titleEl = doc.selectFirst("h1");
+            if (titleEl != null && !titleEl.text().isBlank()) job.setTitle(titleEl.text().trim());
+
+            return java.util.Optional.of(job);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return java.util.Optional.empty();
+        } catch (Exception e) {
+            log.warn("LinkedIn: failed to refresh job [{}]", url, e);
+            return java.util.Optional.empty();
+        }
+    }
+
+    private String extractPostedLabel(Document doc) {
+        Element timeEl = doc.selectFirst("time[datetime]");
+        if (timeEl != null && !timeEl.text().isBlank()) return timeEl.text().trim();
+        Element spanEl = doc.selectFirst("span.posted-time-ago__text");
+        if (spanEl == null) spanEl = doc.selectFirst("span[class*=posted-time-ago]");
+        if (spanEl != null && !spanEl.text().isBlank()) return spanEl.text().trim();
+        return null;
+    }
+
     private String fetchDescription(String jobUrl) {
         try {
             Thread.sleep(3000);
@@ -118,9 +168,12 @@ public class LinkedInScraperService implements JobScraper {
             return null;
         }
 
-        if (maxAgeDays > 0) {
-            Element timeEl = li.selectFirst("time[datetime]");
-            if (timeEl != null) {
+        String postedLabel = null;
+        Element timeEl = li.selectFirst("time[datetime]");
+        if (timeEl != null) {
+            String labelText = timeEl.text().trim();
+            if (!labelText.isBlank()) postedLabel = labelText;
+            if (maxAgeDays > 0) {
                 String dateStr = timeEl.attr("datetime");
                 try {
                     LocalDate postedDate = LocalDate.parse(dateStr);
@@ -158,6 +211,7 @@ public class LinkedInScraperService implements JobScraper {
         job.setUrl(cleanUrl);
         job.setSource("LinkedIn");
         job.setSalary(null);
+        job.setPostedAtLabel(postedLabel);
         job.setDiscoveredAt(LocalDateTime.now());
         job.setNotified(false);
         return job;

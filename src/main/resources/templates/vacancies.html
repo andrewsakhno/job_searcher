@@ -232,7 +232,11 @@
                             <span th:unless="${job.salary != null and !#strings.isEmpty(job.salary)}"
                                   class="text-muted small">—</span>
                         </td>
-                        <td><span class="badge bg-secondary" th:text="${job.source}"></span></td>
+                        <td>
+                            <span class="badge bg-secondary" th:text="${job.source}"></span>
+                            <div th:if="${job.postedAtLabel != null and !#strings.isEmpty(job.postedAtLabel)}"
+                                 class="text-muted small mt-1" th:text="${job.postedAtLabel}"></div>
+                        </td>
                         <td class="skills-cell">
                             <span th:if="${job.skills != null and !#strings.isEmpty(job.skills)}">
                                 <span th:each="skill : ${#strings.arraySplit(job.skills, ',')}"

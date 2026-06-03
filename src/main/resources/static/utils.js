@@ -94,7 +94,10 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         <td>
             ${job.salary ? `<span class="badge bg-success salary-badge">${escapeHtml(job.salary)}</span>` : '<span class="text-muted small">—</span>'}
         </td>
-        <td><span class="badge bg-secondary">${escapeHtml(job.source || '')}</span></td>
+        <td>
+            <span class="badge bg-secondary">${escapeHtml(job.source || '')}</span>
+            ${job.postedAtLabel ? `<div class="text-muted small mt-1">${escapeHtml(job.postedAtLabel)}</div>` : ''}
+        </td>
         <td class="skills-cell">${skillsHtml}</td>
         <td>${job.duplicateOf ? `<a href="/vacancy?id=${escapeAttr(job.duplicateOf)}" class="badge bg-warning text-dark text-decoration-none">дубликат</a>` : ''}</td>
         ${recruiterCell}

@@ -79,6 +79,9 @@ public class JobPosting {
     @Column(name = "job_type")
     private JobType jobType;
 
+    @Column(name = "posted_at_label")
+    private String postedAtLabel;
+
     public JobPosting() {}
 
     public Long getId() { return id; }
@@ -153,4 +156,7 @@ public class JobPosting {
 
     public JobType getJobType() { return jobType; }
     public void setJobType(JobType jobType) { this.jobType = jobType; }
+
+    public String getPostedAtLabel() { return postedAtLabel; }
+    public void setPostedAtLabel(String postedAtLabel) { this.postedAtLabel = postedAtLabel; }
 }
