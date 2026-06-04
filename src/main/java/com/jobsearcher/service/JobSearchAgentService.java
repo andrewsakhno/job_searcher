@@ -7,6 +7,7 @@ import com.jobsearcher.repository.JobPostingRepository;
 import com.jobsearcher.repository.SearchRunRepository;
 import com.jobsearcher.repository.StagingJobRepository;
 import com.jobsearcher.scraper.JobScraper;
+import java.util.Set;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -16,9 +17,9 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,6 +29,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 @Service
 public class JobSearchAgentService {
 
+    public record SearchResult(int newJobs, int deletedJobs, Set<String> unknownLocations) {}
+
     private static final Logger log = LoggerFactory.getLogger(JobSearchAgentService.class);
 
     private final List<JobScraper> scrapers;
@@ -36,6 +39,7 @@ public class JobSearchAgentService {
     private final StagingJobRepository stagingRepository;
     private final TelegramNotificationService telegramService;
     private final JobSearcherProperties properties;
+    private final LocationNormalizationService locationNormalizationService;
 
     private ExecutorService executor;
 
@@ -44,13 +48,15 @@ public class JobSearchAgentService {
                                  SearchRunRepository searchRunRepository,
                                  StagingJobRepository stagingRepository,
                                  TelegramNotificationService telegramService,
-                                 JobSearcherProperties properties) {
+                                 JobSearcherProperties properties,
+                                 LocationNormalizationService locationNormalizationService) {
         this.scrapers = scrapers;
         this.repository = repository;
         this.searchRunRepository = searchRunRepository;
         this.stagingRepository = stagingRepository;
         this.telegramService = telegramService;
         this.properties = properties;
+        this.locationNormalizationService = locationNormalizationService;
     }
 
     @PostConstruct
@@ -89,7 +95,7 @@ public class JobSearchAgentService {
             log.debug("Scheduled search is disabled, skipping.");
             return;
         }
-        runSearch();
+        runSearch(false);
     }
 
     @Scheduled(
@@ -110,11 +116,15 @@ public class JobSearchAgentService {
         if (timeSinceLastRun.toMillis() > thresholdMs) {
             log.info("Last search run was {} ms ago (threshold: {} ms), triggering auto-search.",
                     timeSinceLastRun.toMillis(), thresholdMs);
-            runSearch();
+            runSearch(false);
         } else {
             log.debug("Last search run was {} ms ago, below threshold {} ms, skipping.",
                     timeSinceLastRun.toMillis(), thresholdMs);
         }
+    }
+
+    public SearchResult runSearch() {
+        return runSearch(false);
     }
 
     /**
@@ -123,11 +133,11 @@ public class JobSearchAgentService {
      *   <li>Fan-out: every scraper fetches into its own staging table in parallel.</li>
      *   <li>Drain: staging tables are read sequentially, filtered, deduped,
      *       saved into {@code job_postings}, then truncated.</li>
+     *   <li>Cleanup (optional): physically deletes job_postings older than the configured
+     *       retention period (including their vacancy_skills / vacancy_locations rows).</li>
      * </ol>
-     * Leftover rows in a staging table from a previously-crashed cycle are
-     * picked up by the next drain — so the next run heals itself.
      */
-    public int runSearch() {
+    public SearchResult runSearch(boolean withCleanup) {
         log.info("Starting parallel job search cycle.");
 
         LocalDateTime runAt = LocalDateTime.now();
@@ -138,7 +148,18 @@ public class JobSearchAgentService {
 
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
 
-        return drainStaging();
+        int newJobs = drainStaging();
+        Set<String> unknownLocations = locationNormalizationService.drainUnknown();
+
+        int deletedJobs = 0;
+        if (withCleanup && properties.getCleanup().isEnabled()) {
+            int retentionDays = properties.getCleanup().getRetentionDays();
+            LocalDateTime cutoff = LocalDateTime.now().minus(retentionDays, ChronoUnit.DAYS);
+            deletedJobs = repository.deleteOlderThan(cutoff);
+            log.info("Cleanup: deleted {} job_postings older than {} days.", deletedJobs, retentionDays);
+        }
+
+        return new SearchResult(newJobs, deletedJobs, unknownLocations);
     }
 
     private void runOne(JobScraper scraper, LocalDateTime runAt) {

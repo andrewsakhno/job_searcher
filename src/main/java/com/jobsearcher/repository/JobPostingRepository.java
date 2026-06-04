@@ -10,6 +10,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -77,4 +78,20 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
               AND s IS NOT NULL AND s <> ''
             """)
     List<String> findDistinctSkills(@Param("keyword") String keyword);
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            WITH old AS (
+                SELECT id FROM job_postings WHERE discovered_at < :cutoff
+            ),
+            del_skills AS (
+                DELETE FROM vacancy_skills WHERE job_id IN (SELECT id FROM old)
+            ),
+            del_locs AS (
+                DELETE FROM vacancy_locations WHERE job_id IN (SELECT id FROM old)
+            )
+            DELETE FROM job_postings WHERE id IN (SELECT id FROM old)
+            """, nativeQuery = true)
+    int deleteOlderThan(@Param("cutoff") LocalDateTime cutoff);
 }

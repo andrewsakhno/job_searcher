@@ -69,6 +69,22 @@ job-searcher:
         # Available params: category (e.g. software-dev), search (keyword).
         - "https://remotive.com/api/remote-jobs?category=software-dev&search=java"
 
+  location-normalization:
+    Remote:
+      - "W całości"
+    Hybrid:
+      - Hybrydowo
+      - "Stacjonarnie lub zdalnie"
+      - Dowolnie
+      - "Możliwa w całości"
+      - "Możliwa częściowo"
+    Office:
+      - Brak
+
+  cleanup:
+    enabled: true
+    retention-days: 30  # physically delete job_postings older than this many days on manual search
+
   schedule:
     enabled: false
     # Delay between search cycles in milliseconds (default: 1 hour)

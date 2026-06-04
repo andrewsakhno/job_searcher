@@ -31,7 +31,13 @@ export async function triggerSearch() {
             status.textContent = 'Search complete. Refreshing...';
             status.className = 'small text-secondary';
         }
-        setTimeout(() => window.location.reload(), 1000);
+
+        const unknown = data.unknownLocations;
+        if (unknown && unknown.length > 0) {
+            showUnknownLocationsModal(unknown, () => window.location.reload());
+        } else {
+            setTimeout(() => window.location.reload(), 1000);
+        }
     } catch (e) {
         status.textContent = 'Error: ' + e.message;
         status.className = 'small text-danger';
@@ -122,6 +128,41 @@ export async function refreshSingleJob(jobId, url) {
         {method: 'POST'}
     );
     return resp;
+}
+
+function showUnknownLocationsModal(locations, onOk) {
+    const existing = document.getElementById('unknownLocationsModal');
+    if (existing) existing.remove();
+
+    const items = locations.map(l => `<li><code>${l}</code></li>`).join('');
+    const el = document.createElement('div');
+    el.className = 'modal fade';
+    el.id = 'unknownLocationsModal';
+    el.setAttribute('tabindex', '-1');
+    el.innerHTML = `
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Unknown location values</h5>
+                </div>
+                <div class="modal-body">
+                    <p>The following work-mode values from scrapers were not recognized:</p>
+                    <ul>${items}</ul>
+                    <p class="text-muted small">Add them to <code>location-normalization</code> in <code>application.yml</code>.</p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-primary" id="unknownLocOkBtn">OK</button>
+                </div>
+            </div>
+        </div>`;
+    document.body.appendChild(el);
+
+    const modal = new bootstrap.Modal(el, {backdrop: 'static', keyboard: false});
+    document.getElementById('unknownLocOkBtn').addEventListener('click', () => {
+        modal.hide();
+        onOk();
+    });
+    modal.show();
 }
 
 async function persistFilterState(param, value) {

@@ -385,10 +385,12 @@ public class NoFluffJobsScraperService implements JobScraper {
             }
         }
 
-        // SSR page format: requirements.musts / requirements.nices
+        // SSR page format: requirements.musts / requirements.nices / requirements.languages
         if (items.isEmpty()) {
-            JsonNode musts = node.path("requirements").path("musts");
-            JsonNode nices = node.path("requirements").path("nices");
+            JsonNode reqNode = node.path("requirements");
+            JsonNode musts = reqNode.path("musts");
+            JsonNode nices = reqNode.path("nices");
+            JsonNode languages = reqNode.path("languages");
             if (musts.isArray()) {
                 for (JsonNode skill : musts) {
                     String val = skill.path("value").asText("").trim().toLowerCase();
@@ -404,6 +406,15 @@ public class NoFluffJobsScraperService implements JobScraper {
                     }
                 }
             }
+            if (languages.isArray()) {
+                for (JsonNode lang : languages) {
+                    String val = lang.path("code").asText("").trim().toLowerCase();
+                    if (!val.isBlank()) {
+                        String langName = JOB_LANGUAGE_MAP.getOrDefault(val, val);
+                        if (!items.contains(langName)) items.add(langName);
+                    }
+                }
+            }
         }
 
         if (items.isEmpty()) {
@@ -415,4 +426,5 @@ public class NoFluffJobsScraperService implements JobScraper {
         String result = String.join(", ", items);
         return result.isBlank() ? null : result;
     }
+
 }

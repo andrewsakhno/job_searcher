@@ -13,8 +13,10 @@ public class JobSearcherProperties {
 
     private Telegram telegram = new Telegram();
     private Schedule schedule = new Schedule();
+    private Cleanup cleanup = new Cleanup();
     private Scrapers scrapers = new Scrapers();
     private Translate translate = new Translate();
+    private Map<String, List<String>> locationNormalization = new LinkedHashMap<>();
 
     public Telegram getTelegram() { return telegram; }
     public void setTelegram(Telegram telegram) { this.telegram = telegram; }
@@ -22,11 +24,17 @@ public class JobSearcherProperties {
     public Schedule getSchedule() { return schedule; }
     public void setSchedule(Schedule schedule) { this.schedule = schedule; }
 
+    public Cleanup getCleanup() { return cleanup; }
+    public void setCleanup(Cleanup cleanup) { this.cleanup = cleanup; }
+
     public Scrapers getScrapers() { return scrapers; }
     public void setScrapers(Scrapers scrapers) { this.scrapers = scrapers; }
 
     public Translate getTranslate() { return translate; }
     public void setTranslate(Translate translate) { this.translate = translate; }
+
+    public Map<String, List<String>> getLocationNormalization() { return locationNormalization; }
+    public void setLocationNormalization(Map<String, List<String>> m) { this.locationNormalization = m; }
 
     public static class Telegram {
         private String token = "";
@@ -37,6 +45,17 @@ public class JobSearcherProperties {
 
         public String getChatId() { return chatId; }
         public void setChatId(String chatId) { this.chatId = chatId; }
+    }
+
+    public static class Cleanup {
+        private boolean enabled = true;
+        private int retentionDays = 30;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+        public int getRetentionDays() { return retentionDays; }
+        public void setRetentionDays(int retentionDays) { this.retentionDays = retentionDays; }
     }
 
     public static class Schedule {

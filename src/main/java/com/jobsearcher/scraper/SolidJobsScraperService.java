@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.service.LocationNormalizationService;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -17,6 +18,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -43,10 +45,14 @@ public class SolidJobsScraperService implements JobScraper {
 
     private final JobSearcherProperties properties;
     private final ObjectMapper objectMapper;
+    private final LocationNormalizationService locationNormalizationService;
 
-    public SolidJobsScraperService(JobSearcherProperties properties, ObjectMapper objectMapper) {
-        this.properties   = properties;
-        this.objectMapper = objectMapper;
+    public SolidJobsScraperService(JobSearcherProperties properties,
+                                   ObjectMapper objectMapper,
+                                   LocationNormalizationService locationNormalizationService) {
+        this.properties                 = properties;
+        this.objectMapper               = objectMapper;
+        this.locationNormalizationService = locationNormalizationService;
     }
 
     @Override
@@ -169,12 +175,17 @@ public class SolidJobsScraperService implements JobScraper {
         String remote = node.path("remotePossible").asText("").trim();
         String city   = node.path("companyCity").asText("").trim();
 
-        if ("W całości".equals(remote)) {
-            return List.of("Remote");
+        if (!remote.isBlank()) {
+            Optional<String> canonical = locationNormalizationService.normalize(remote);
+            if (canonical.isPresent()) {
+                String key = canonical.get();
+                // Fully-remote: no office city needed; any other mode (e.g. Hybrid): include city
+                if ("Remote".equals(key)) return List.of("Remote");
+                return city.isBlank() ? List.of(key) : List.of(key, city);
+            }
+            // Unknown work-mode value — tracked by LocationNormalizationService; fall through to city
         }
-        if ("Hybrydowo".equals(remote)) {
-            return city.isBlank() ? List.of("Remote") : List.of("Remote", city);
-        }
+
         if (!city.isBlank()) {
             return List.of(city);
         }

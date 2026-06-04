@@ -46,9 +46,13 @@ public class JobApiController {
     }
 
     @PostMapping("/search")
-    public Map<String, Integer> triggerSearch() {
-        int newJobs = agentService.runSearch();
-        return Map.of("newJobs", newJobs);
+    public Map<String, Object> triggerSearch() {
+        var result = agentService.runSearch(true);
+        return Map.of(
+                "newJobs", result.newJobs(),
+                "deletedJobs", result.deletedJobs(),
+                "unknownLocations", result.unknownLocations()
+        );
     }
 
     @GetMapping("/unprocessed")
