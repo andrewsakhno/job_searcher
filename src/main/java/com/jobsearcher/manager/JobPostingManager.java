@@ -57,4 +57,10 @@ public class JobPostingManager {
         return repository.findDistinctSkills(keyword);
     }
 
+    public int compact(Specification<JobPosting> spec) {
+        List<JobPosting> toDelete = repository.findAll(spec);
+        repository.deleteAll(toDelete);
+        return toDelete.size();
+    }
+
 }

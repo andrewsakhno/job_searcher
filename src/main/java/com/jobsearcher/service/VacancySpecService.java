@@ -219,6 +219,58 @@ public class VacancySpecService {
         };
     }
 
+    public Specification<JobPosting> buildExcludedOlderThan(
+            LocalDateTime cutoff,
+            List<String> excludedCompanies,
+            List<String> excludedLocations,
+            List<String> excludedTitles,
+            List<String> excludedSkills) {
+
+        return (root, query, cb) -> {
+            List<Predicate> orPreds = new ArrayList<>();
+
+            if (!excludedCompanies.isEmpty()) {
+                orPreds.add(root.get("company").in(excludedCompanies));
+            }
+
+            if (!excludedLocations.isEmpty()) {
+                // Excluded if job has ≥1 location AND every location is in the excluded set
+                Subquery<String> anyLocSq = query.subquery(String.class);
+                var subRoot1 = anyLocSq.correlate(root);
+                ListJoin<JobPosting, String> locJoin1 = subRoot1.joinList("locations");
+                anyLocSq.select(locJoin1);
+
+                Subquery<String> nonExcSq = query.subquery(String.class);
+                var subRoot2 = nonExcSq.correlate(root);
+                ListJoin<JobPosting, String> locJoin2 = subRoot2.joinList("locations");
+                nonExcSq.select(locJoin2).where(cb.not(locJoin2.in(excludedLocations)));
+
+                orPreds.add(cb.and(cb.exists(anyLocSq), cb.not(cb.exists(nonExcSq))));
+            }
+
+            for (String title : excludedTitles) {
+                orPreds.add(cb.like(
+                    cb.lower(cb.coalesce(root.<String>get("title"), "")),
+                    "%" + title.toLowerCase() + "%"));
+            }
+
+            for (String skill : excludedSkills) {
+                Subquery<String> sq = query.subquery(String.class);
+                var subRoot = sq.correlate(root);
+                ListJoin<JobPosting, String> skillJoin = subRoot.joinList("skillList");
+                sq.select(skillJoin).where(cb.equal(cb.lower(skillJoin), skill.toLowerCase()));
+                orPreds.add(cb.exists(sq));
+            }
+
+            if (orPreds.isEmpty()) return cb.disjunction(); // no exclude filters → delete nothing
+
+            return cb.and(
+                cb.lessThan(root.get("discoveredAt"), cutoff),
+                cb.or(orPreds.toArray(new Predicate[0]))
+            );
+        };
+    }
+
     public Specification<JobPosting> buildWithSince(String keyword, long sinceEpochMs) {
         return buildWithSince(keyword, sinceEpochMs, null, null, null, null, null, null);
     }

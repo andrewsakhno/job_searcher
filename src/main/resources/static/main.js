@@ -1,6 +1,6 @@
 // Main initialization and event handlers
 
-import { triggerSearch, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext } from './api.js';
+import { triggerSearch, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies } from './api.js';
 import { adaptPagination, renderJobRow } from './utils.js';
 import { initNotes } from './notes.js';
 import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initColumnFilters, initFilterPopups } from './filters.js';
@@ -205,6 +205,53 @@ function initRefreshButtons() {
     });
 }
 
+function initCompactButton() {
+    const btn      = document.getElementById('compactVacanciesBtn');
+    const spinner  = document.getElementById('compactSpinner');
+    const input    = document.getElementById('compactDaysInput');
+    const result   = document.getElementById('compactResult');
+    const minusBtn = document.getElementById('compactDaysMinus');
+    const plusBtn  = document.getElementById('compactDaysPlus');
+    if (!btn || !input) return;
+
+    minusBtn?.addEventListener('click', () => {
+        const v = parseInt(input.value, 10) || 10;
+        if (v > 1) input.value = v - 1;
+    });
+    plusBtn?.addEventListener('click', () => {
+        const v = parseInt(input.value, 10) || 10;
+        input.value = v + 1;
+    });
+
+    btn.addEventListener('click', async () => {
+        const days = parseInt(input.value, 10);
+        if (isNaN(days) || days < 1) { input.focus(); return; }
+
+        btn.disabled = true;
+        spinner.classList.remove('d-none');
+        result.classList.add('d-none');
+
+        try {
+            const resp = await compactVacancies(days);
+            if (!resp.ok) throw new Error('Status ' + resp.status);
+            const data = await resp.json();
+
+            result.textContent = `Deleted: ${data.deleted}`;
+            result.className = 'small ' + (data.deleted > 0 ? 'text-success' : 'text-muted');
+            result.classList.remove('d-none');
+            if (data.deleted > 0) refreshVacanciesTable(0);
+        } catch (e) {
+            result.textContent = 'Error: ' + e.message;
+            result.className = 'small text-danger';
+            result.classList.remove('d-none');
+        } finally {
+            btn.disabled = false;
+            spinner.classList.add('d-none');
+            setTimeout(() => result.classList.add('d-none'), 4000);
+        }
+    });
+}
+
 document.addEventListener('DOMContentLoaded', function () {
     initSkillsFilter();
     initTitlesFilter();
@@ -217,6 +264,7 @@ document.addEventListener('DOMContentLoaded', function () {
     initApplyButtons();
     initDeleteButtons();
     initRefreshButtons();
+    initCompactButton();
 
     refreshNewIndicator();
     refreshUnprocessed();

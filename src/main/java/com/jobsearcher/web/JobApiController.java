@@ -1,12 +1,16 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.manager.JobPostingManager;
+import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.SearchRunManager;
 import com.jobsearcher.manager.StagingJobManager;
 import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.scraper.JobScraper;
 import com.jobsearcher.service.JobSearchAgentService;
 import com.jobsearcher.service.VacancySpecService;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -29,6 +33,8 @@ public class JobApiController {
     private final VacancySpecService specService;
     private final StagingJobManager stagingJobManager;
     private final SearchRunManager searchRunManager;
+    private final FilterStateManager filterStateManager;
+    private final JsPropertyManager jsPropertyManager;
     private final List<JobScraper> scrapers;
 
     public JobApiController(JobSearchAgentService agentService,
@@ -36,12 +42,16 @@ public class JobApiController {
                             VacancySpecService specService,
                             StagingJobManager stagingJobManager,
                             SearchRunManager searchRunManager,
+                            FilterStateManager filterStateManager,
+                            JsPropertyManager jsPropertyManager,
                             List<JobScraper> scrapers) {
         this.agentService = agentService;
         this.jobPostingManager = jobPostingManager;
         this.specService = specService;
         this.stagingJobManager = stagingJobManager;
         this.searchRunManager = searchRunManager;
+        this.filterStateManager = filterStateManager;
+        this.jsPropertyManager = jsPropertyManager;
         this.scrapers = scrapers;
     }
 
@@ -114,6 +124,29 @@ public class JobApiController {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setDismissed(true);
         jobPostingManager.save(job);
+    }
+
+    @PostMapping("/compact")
+    public Map<String, Object> compact(@RequestParam int days) {
+        if (days < 1) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "days must be >= 1");
+
+        FilterStateManager.AllFilterStates all = filterStateManager.loadAll();
+        List<String> excludedCompanies = all.companiesValues().stream()
+                .filter(v -> !all.companiesPreferred().getOrDefault(v, false)).toList();
+        List<String> excludedLocations = all.locationsValues().stream()
+                .filter(v -> !all.locationsPreferred().getOrDefault(v, false)).toList();
+        List<String> excludedTitles = all.titlesValues().stream()
+                .filter(v -> !all.titlesPreferred().getOrDefault(v, false)).toList();
+        List<String> excludedSkills = all.skillsValues().stream()
+                .filter(v -> !all.skillsPreferred().getOrDefault(v, false)).toList();
+
+        Specification<JobPosting> spec = specService.buildExcludedOlderThan(
+                LocalDateTime.now().minusDays(days),
+                excludedCompanies, excludedLocations, excludedTitles, excludedSkills);
+
+        int deleted = jobPostingManager.compact(spec);
+        jsPropertyManager.save(new JsProperty("compact_days", String.valueOf(days)));
+        return Map.of("deleted", deleted);
     }
 
     @PostMapping("/refresh")

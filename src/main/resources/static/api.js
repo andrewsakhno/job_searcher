@@ -130,6 +130,10 @@ export async function refreshSingleJob(jobId, url) {
     return resp;
 }
 
+export async function compactVacancies(days) {
+    return fetch('/api/jobs/compact?days=' + encodeURIComponent(days), {method: 'POST'});
+}
+
 function showUnknownLocationsModal(locations, onOk) {
     const existing = document.getElementById('unknownLocationsModal');
     if (existing) existing.remove();

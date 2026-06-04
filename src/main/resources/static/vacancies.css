@@ -364,6 +364,13 @@ td.sticky-r-discovered.discovered-preferred-highlight { background-color: #d4edd
     text-align: right;
 }
 
+/* Compact vacancies numeric input — hide native browser arrows */
+.compact-days-group { width: auto; }
+.compact-days-input { width: 55px; }
+.compact-days-input::-webkit-outer-spin-button,
+.compact-days-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.compact-days-input[type=number] { -moz-appearance: textfield; }
+
 /* Loading panel */
 .loading-panel {
     position: fixed;
