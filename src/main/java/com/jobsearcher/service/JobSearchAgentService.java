@@ -3,6 +3,7 @@ package com.jobsearcher.service;
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.SearchRun;
+import com.jobsearcher.repository.ArchivedJobPostingRepository;
 import com.jobsearcher.repository.JobPostingRepository;
 import com.jobsearcher.repository.SearchRunRepository;
 import com.jobsearcher.repository.StagingJobRepository;
@@ -35,6 +36,7 @@ public class JobSearchAgentService {
 
     private final List<JobScraper> scrapers;
     private final JobPostingRepository repository;
+    private final ArchivedJobPostingRepository archivedRepository;
     private final SearchRunRepository searchRunRepository;
     private final StagingJobRepository stagingRepository;
     private final TelegramNotificationService telegramService;
@@ -45,6 +47,7 @@ public class JobSearchAgentService {
 
     public JobSearchAgentService(List<JobScraper> scrapers,
                                  JobPostingRepository repository,
+                                 ArchivedJobPostingRepository archivedRepository,
                                  SearchRunRepository searchRunRepository,
                                  StagingJobRepository stagingRepository,
                                  TelegramNotificationService telegramService,
@@ -52,6 +55,7 @@ public class JobSearchAgentService {
                                  LocationNormalizationService locationNormalizationService) {
         this.scrapers = scrapers;
         this.repository = repository;
+        this.archivedRepository = archivedRepository;
         this.searchRunRepository = searchRunRepository;
         this.stagingRepository = stagingRepository;
         this.telegramService = telegramService;
@@ -201,6 +205,7 @@ public class JobSearchAgentService {
 
             List<String> stagingIds = jobs.stream().map(JobPosting::getJobId).toList();
             Set<String> existingIds = new HashSet<>(repository.findExistingIds(stagingIds));
+            existingIds.addAll(archivedRepository.findExistingIds(stagingIds));
 
             int savedFromThis = 0;
             for (JobPosting job : jobs) {

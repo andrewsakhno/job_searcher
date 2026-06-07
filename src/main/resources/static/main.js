@@ -236,10 +236,10 @@ function initCompactButton() {
             if (!resp.ok) throw new Error('Status ' + resp.status);
             const data = await resp.json();
 
-            result.textContent = `Deleted: ${data.deleted}`;
-            result.className = 'small ' + (data.deleted > 0 ? 'text-success' : 'text-muted');
+            result.textContent = `Archived: ${data.archived}`;
+            result.className = 'small ' + (data.archived > 0 ? 'text-success' : 'text-muted');
             result.classList.remove('d-none');
-            if (data.deleted > 0) refreshVacanciesTable(0);
+            if (data.archived > 0) refreshVacanciesTable(0);
         } catch (e) {
             result.textContent = 'Error: ' + e.message;
             result.className = 'small text-danger';

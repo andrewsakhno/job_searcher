@@ -1,0 +1,13 @@
+sort:
+  fresh-age-days: 2
+  blocks:
+    - name: fresh-preferred    # priority 0: fresh active + matches preferred filter
+      require: [active, fresh, preferred]
+    - name: fresh              # priority 1: fresh active, no preferred match
+      require: [active, fresh]
+    - name: old-preferred      # priority 2: old active + matches preferred filter
+      require: [active, preferred]
+    - name: old-active         # priority 3: old active, no preferred match
+      require: [active]
+    - name: done               # priority 4: applied / dismissed (fallback)
+      require: []

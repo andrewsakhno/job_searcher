@@ -1,6 +1,8 @@
 package com.jobsearcher.service;
 
+import com.jobsearcher.config.VacanciesSortConfig;
 import com.jobsearcher.model.JobPosting;
+import org.springframework.beans.factory.annotation.Autowired;
 import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.ListJoin;
 import jakarta.persistence.criteria.Predicate;
@@ -21,6 +23,17 @@ import java.util.List;
 public class VacancySpecService {
 
     private static final Logger log = LoggerFactory.getLogger(VacancySpecService.class);
+
+    private final VacanciesSortConfig sortConfig;
+
+    public VacancySpecService() {
+        this(new VacanciesSortConfig());
+    }
+
+    @Autowired
+    public VacancySpecService(VacanciesSortConfig sortConfig) {
+        this.sortConfig = sortConfig;
+    }
 
     public Specification<JobPosting> build(String keyword) {
         return build(keyword, null, null, null, null, null, null);
@@ -206,17 +219,37 @@ public class VacancySpecService {
             Predicate notApplied = cb.isNull(root.get("appliedAt"));
             Predicate notDismissed = cb.or(cb.isNull(root.get("dismissed")), cb.isFalse(root.get("dismissed")));
             Predicate anyPreferred = cb.or(boostPreds.toArray(new Predicate[0]));
-            Predicate fresh = cb.greaterThanOrEqualTo(root.get("discoveredAt"), LocalDateTime.now().minusDays(2));
+            Predicate fresh = cb.greaterThanOrEqualTo(root.get("discoveredAt"),
+                    LocalDateTime.now().minusDays(sortConfig.getFreshAgeDays()));
             Predicate active = cb.and(notApplied, notDismissed);
-            Expression<Integer> boost = cb.<Integer>selectCase()
-                    .when(cb.and(active, fresh, anyPreferred), 0)          // Block 0: fresh active preferred
-                    .when(cb.and(active, fresh), 1)                        // Block 1: fresh active non-preferred
-                    .when(cb.and(active, anyPreferred), 2)                 // Block 2: old active preferred
-                    .when(active, 3)                                        // Block 3: old active non-preferred
-                    .otherwise(4);                                          // Block 4: applied/dismissed
+
+            List<VacanciesSortConfig.SortBlock> blocks = sortConfig.getBlocks();
+            var caseExpr = cb.<Integer>selectCase();
+            for (int i = 0; i < blocks.size() - 1; i++) {
+                List<String> require = blocks.get(i).getRequire();
+                if (require == null || require.isEmpty()) continue;
+                Predicate cond = buildBlockCondition(require, active, fresh, anyPreferred, cb);
+                caseExpr.when(cond, i);
+            }
+            Expression<Integer> boost = caseExpr.otherwise(blocks.size() - 1);
+
             query.orderBy(cb.asc(boost), cb.desc(root.get("discoveredAt")));
             return null;
         };
+    }
+
+    private Predicate buildBlockCondition(List<String> require, Predicate active, Predicate fresh,
+                                          Predicate anyPreferred, jakarta.persistence.criteria.CriteriaBuilder cb) {
+        List<Predicate> preds = new ArrayList<>();
+        for (String cond : require) {
+            switch (cond) {
+                case "active"    -> preds.add(active);
+                case "fresh"     -> preds.add(fresh);
+                case "preferred" -> preds.add(anyPreferred);
+                default          -> log.warn("Unknown sort condition '{}' in vacancies-sort.yml, ignored", cond);
+            }
+        }
+        return preds.isEmpty() ? cb.conjunction() : cb.and(preds.toArray(new Predicate[0]));
     }
 
     public Specification<JobPosting> buildExcludedOlderThan(

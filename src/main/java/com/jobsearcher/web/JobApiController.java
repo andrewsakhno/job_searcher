@@ -144,9 +144,9 @@ public class JobApiController {
                 LocalDateTime.now().minusDays(days),
                 excludedCompanies, excludedLocations, excludedTitles, excludedSkills);
 
-        int deleted = jobPostingManager.compact(spec);
+        int archived = jobPostingManager.compact(spec);
         jsPropertyManager.save(new JsProperty("compact_days", String.valueOf(days)));
-        return Map.of("deleted", deleted);
+        return Map.of("archived", archived);
     }
 
     @PostMapping("/refresh")

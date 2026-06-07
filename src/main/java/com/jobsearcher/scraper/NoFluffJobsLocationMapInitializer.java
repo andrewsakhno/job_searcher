@@ -66,7 +66,14 @@ public class NoFluffJobsLocationMapInitializer implements ApplicationRunner {
         e("Tychy",                "Tychy"),
         e("Tarnów",               "Tarnów"),
         e("Koszalin",             "Koszalin"),
-        e("Słupsk",               "Słupsk")
+        e("Słupsk",               "Słupsk"),
+        // English city name variants used by NFJ in some posting ids
+        e("Warsaw",               "Warszawa"),
+        e("Cracow",               "Kraków"),
+        e("Piła",                 "Piła"),
+        e("Budapest",             "Budapest"),
+        e("Poland",               "Poland"),
+        e("Polska",               "Polska")
     );
 
     private final NoFluffJobsLocationMapRepository repo;

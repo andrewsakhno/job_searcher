@@ -1,17 +1,54 @@
 services:
+  lazytainer-app:
+    image: ghcr.io/vmorganp/lazytainer:master
+    container_name: jobsearcher-lazytainer-app
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "8080:8080"
+    environment:
+      VERBOSE: "false"
+    labels:
+      - lazytainer.group.app.inactiveTimeout=7200
+      - lazytainer.group.app.ports=8080
+      - lazytainer.group.app.pollRate=5
+      - lazytainer.group.app.minPacketThreshold=2
+      - lazytainer.group.app.sleepMethod=stop
+
+  lazytainer-adminer:
+    image: ghcr.io/vmorganp/lazytainer:master
+    container_name: jobsearcher-lazytainer-adminer
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "8888:8080"
+    environment:
+      VERBOSE: "false"
+    labels:
+      - lazytainer.group.adminer.inactiveTimeout=7200
+      - lazytainer.group.adminer.ports=8080
+      - lazytainer.group.adminer.pollRate=5
+      - lazytainer.group.adminer.minPacketThreshold=2
+      - lazytainer.group.adminer.sleepMethod=stop
+
   app:
     build: .
     container_name: jobsearcher-app
+    network_mode: service:lazytainer-app
     depends_on:
+      lazytainer-app:
+        condition: service_started
       postgres:
         condition: service_healthy
-    ports:
-      - "8080:8080"
     environment:
       SPRING_PROFILES_ACTIVE: prod
       DB_USER: jobsearcher
       DB_PASSWORD: jobsearcher
-    restart: unless-stopped
+    restart: "no"
+    labels:
+      - lazytainer.group=app
 
   postgres:
     image: postgres:16-alpine
@@ -34,14 +71,17 @@ services:
   adminer:
     image: adminer:4-standalone
     container_name: jobsearcher-adminer
-    ports:
-      - "8888:8080"
+    network_mode: service:lazytainer-adminer
     environment:
       ADMINER_DEFAULT_SERVER: postgres
     depends_on:
+      lazytainer-adminer:
+        condition: service_started
       postgres:
         condition: service_healthy
-    restart: unless-stopped
+    restart: "no"
+    labels:
+      - lazytainer.group=adminer
 
 volumes:
   postgres_data:

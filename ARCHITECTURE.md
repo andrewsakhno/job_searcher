@@ -44,10 +44,12 @@ com.jobsearcher
 ├── config/
 │   ├── JobSearcherProperties   — @ConfigurationProperties(prefix="job-searcher")
 │   ├── VacanciesColumnsConfig  — Loads vacancies-columns.yml; exposes column visibility map
+│   ├── VacanciesSortConfig     — Loads vacancies-sort.yml; exposes freshAgeDays + ordered SortBlock list (name + require conditions)
 │   ├── RestTemplateConfig      — RestTemplate bean
 │   └── LoggingAspect           — AOP: controller handlers — WARN on exception only; success logged at DEBUG. Repo calls — WARN on exception only; normal calls are silent.
 ├── model/
 │   ├── JobPosting              — entity → job_postings table
+│   ├── ArchivedJobPosting      — entity → archived_vacancies table; copy of JobPosting fields; constructor(JobPosting) for archiving; toJobPosting() for view rendering
 │   ├── JsProperty              — entity → js_properties table (key-value store)
 │   ├── FilterState             — DTO (no @Entity); carries filterName/value/updatedAt between manager and controllers
 │   ├── AbstractFilterState     — @MappedSuperclass; shared id/value/updatedAt for filter entities
@@ -62,6 +64,7 @@ com.jobsearcher
 │   └── NoFluffJobsLocationMap  — entity → nofluffjobs_location_map table (NFJ url-slug → real location name)
 ├── repository/
 │   ├── JobPostingRepository    — JpaRepository + JpaSpecificationExecutor + findPrimaryId (cross-source duplicate)
+│   ├── ArchivedJobPostingRepository — JpaRepository<ArchivedJobPosting, Long>; findByJobId + findExistingIds
 │   ├── JsPropertyRepository    — JpaRepository<JsProperty, String>
 │   ├── FilterTitlesRepository   — JpaRepository<FilterTitles, Long>
 │   ├── FilterSkillsRepository   — JpaRepository<FilterSkills, Long>
@@ -87,7 +90,7 @@ com.jobsearcher
 │   ├── NoFluffJobsLocationMapInitializer — ApplicationRunner; seeds nofluffjobs_location_map with default entries on startup if table is empty
 │   └── LocationParser          — utility: splits comma-separated location strings
 ├── manager/
-│   ├── JobPostingManager       — @Transactional wrapper for JobPostingRepository (count/findById/save/findAll)
+│   ├── JobPostingManager       — @Transactional wrapper for JobPostingRepository + ArchivedJobPostingRepository; compact() archives matching records before deleting; findArchivedByJobId / findArchivedExistingIds for archive queries
 │   ├── SearchRunManager        — @Transactional wrapper for SearchRunRepository (save/findTopByOrderByRunAtDesc)
 │   ├── StagingJobManager       — @Transactional wrapper for StagingJobRepository (ensureTable/count/insertAll/readAll/truncate)
 │   ├── NoteManager             — @Transactional wrapper for NoteRepository (CRUD + findAllByOrderByCreatedAtDesc)
@@ -95,7 +98,7 @@ com.jobsearcher
 │   └── JsPropertyManager       — @Transactional wrapper for JsPropertyRepository (findById/save)
 ├── service/
 │   ├── JobSearchAgentService   — orchestrates search cycle, saves SearchRun per scraper
-│   ├── VacancySpecService      — builds JPA Specifications (keyword, since, column filters); `buildExcludedOlderThan` builds a spec for compact: old vacancies matching non-preferred exclude filters
+│   ├── VacancySpecService      — builds JPA Specifications (keyword, since, column filters); `buildPreferredBoost` reads sort blocks from `VacanciesSortConfig` (vacancies-sort.yml) and generates the CASE WHEN ORDER BY dynamically; `buildExcludedOlderThan` builds a spec for compact: old vacancies matching non-preferred exclude filters
 │   ├── LocationNormalizationService — normalizes scraper work-mode strings (e.g. "Hybrydowo" → "Hybrid") via `location-normalization` config; collects unrecognized values per run; drainUnknown() logs them and returns the set for API response
 │   └── TelegramNotificationService
 └── web/
@@ -127,6 +130,14 @@ com.jobsearcher
 | duplicate_of | VARCHAR | job_id of the primary vacancy (cross-source duplicate detection) |
 | job_type | VARCHAR | Enum `JobType` stored as string: `VACANCY` (full-time employment) or `TASK` (contract/freelance); populated only by Remotive scraper; null for all other scrapers |
 | posted_at_label | VARCHAR | Human-readable "posted time" label from the source site (e.g. `2 weeks ago`); currently populated only by LinkedIn (from the `<time>` element on search cards and on single-job refresh); null for all other scrapers |
+
+### `archived_vacancies`
+
+Same columns as `job_postings`. Populated by `POST /api/jobs/compact` — vacancies matching the compact criteria are moved here instead of deleted. Hibernate `ddl-auto: update` creates this table automatically on startup.
+
+Associated collection tables:
+- `archived_vacancy_skills` — same structure as `vacancy_skills` but FK references `archived_vacancies.id`
+- `archived_vacancy_locations` — same structure as `vacancy_locations` but FK references `archived_vacancies.id`
 
 ### `vacancy_skills` (one-to-many with `job_postings`)
 | Column | Type | Notes |
@@ -227,7 +238,8 @@ POST /api/jobs/search  (manual)
             ├── DRAIN (sequential)
             │     for each scraper:
             │       ├── StagingJobRepository.readAll(key)       → List<JobPosting>
-            │       ├── JobPostingRepository.existsById()        → same-source dedup (skips already-saved, updates skills if missing)
+            │       ├── JobPostingRepository.findExistingIds() + ArchivedJobPostingRepository.findExistingIds()
+            │       │                                               → combined dedup: skip job_id already in job_postings OR archived_vacancies
             │       ├── JobPostingRepository.findPrimaryId()     → cross-source dedup (title+company)
             │       ├── JobPostingRepository.save()              → persist new (with duplicateOf if detected)
             │       ├── TelegramNotificationService               → send HTML message
@@ -274,7 +286,7 @@ GET /vacancies?keyword=java&page=0
 
 | Scraper | Source | Mechanism | Config |
 |---|---|---|---|
-| `JustJoinItScraperService` | justjoin.it | Internal candidate API (`/api/candidate-api/offers`), cursor pagination, up to 1000 items, category=java. Skills and languages extracted with proficiency levels in format `skill:level` or `language:level` (e.g. `java:advanced, spring:intermediate, polish:b1, english:c1`); each item+level combo is treated as distinct for filtering. Location: if `workplaceType=remote` and city is present, stored as `"Remote, <city>"` (e.g. `"Remote, Warszawa"`); if no city, stored as `"Remote"`; otherwise just the city name. | `scrapers.justjoinit.enabled` |
+| `JustJoinItScraperService` | justjoin.it | Internal candidate API (`/api/candidate-api/offers`), cursor pagination, up to 1000 items, category=java. Skills and languages extracted with proficiency levels in format `skill:level` or `language:level` (e.g. `java:advanced, spring:intermediate, polish:b1, english:c1`); each item+level combo is treated as distinct for filtering. Location: if `workplaceType=remote` and city is present, stored as both `"Remote"` and `city` tokens; if no city, stored as `"Remote"` only; otherwise just the city name. **Single-job refresh** (`fetchSingleJob`): calls `/api/candidate-api/offers/{slug}` (slug extracted from URL), which returns the offer object at root level; result passed through `parseOffer()`. | `scrapers.justjoinit.enabled` |
 | `LinkedInScraperService` | linkedin.com | Guest jobs API (no auth), URLs from config. Extracts `<time datetime="YYYY-MM-DD">` from each card; the element's text (e.g. `2 weeks ago`) is stored as `posted_at_label`. If `maxAgeDays > 0`, cards older than the threshold are skipped before the expensive per-job description fetch. **Single-job refresh** (`fetchSingleJob`): fetches the job detail page, extracts description (`div.show-more-less-html__markup` / `div.description__text`), posted label (`time[datetime]` text → `span[class*=posted-time-ago]` fallback), and title (`h1`). | `scrapers.linkedin.enabled`, `scrapers.linkedin.urls[]`, `scrapers.linkedin.max-age-days` (0 = disabled) |
 | `RocketJobsScraperService` | rocketjobs.pl | Public Next.js proxy | `scrapers.rocketjobs.enabled` |
 | `NoFluffJobsScraperService` | nofluffjobs.com | `POST /api/search/posting` with query params (`limit`, `salaryCurrency`, `salaryPeriod`, `region`) in the URL and a JSON body `{"page":N,"criteriaSearch":{...}}`. Config URL may include criteria params (`requirement`, `category`, `seniority`, `employment`, `keyword`) which are extracted from the URL, stripped from the query string, and placed into `criteriaSearch` in the body. Paginates by incrementing `page` in the body; stops when `postings` is empty or `page*limit >= totalCount`. Skills from `tiles.values[]`: `type=requirement` tiles → stored as-is; `type=nice_to_have` / `type=nice-to-have` tiles → stored with `:nth` suffix (e.g. `docker:nth`); `type=jobLanguage` tiles → language code mapped via `JOB_LANGUAGE_MAP` (e.g. `en` → `english`); `type=category` → ignored; other unknown types → WARN log. SSR page fallback (when tiles absent): `requirements.musts` → skills as-is; `requirements.nices` → `:nth` suffix; `requirements.languages` → language code mapped via `JOB_LANGUAGE_MAP`. Final fallback: `technology` field. **Location**: NFJ publishes each job once per location with a unique posting id and URL (e.g. `java-developer-company-masovian-3`). The location slug is extracted from the posting `id` by stripping the trailing numeric disambiguator and matching the longest known slug from `nofluffjobs_location_map`. Matching is diacritics-insensitive and case-insensitive (`Normalizer.NFD` + strip combining marks + lowercase) so that web-page-sourced ids (e.g. `krakow`) match map entries with diacritics (e.g. `Kraków`). Unknown slugs log a WARN. Company name from `name` field; URL slug from `url` field. **Single-job refresh** (`fetchSingleJob`): fetches the vacancy web page via Jsoup, parses the Angular Universal SSR transfer state from `<script id="serverApp-state">` (JSON, may be URL-encoded), locates the entry whose key starts with `/posting/`, unwraps the `body` field if present, and feeds the result to `parsePosting()`. | `scrapers.nofluffjobs.enabled`, `scrapers.nofluffjobs.urls[]` |
@@ -283,13 +295,13 @@ GET /vacancies?keyword=java&page=0
 | `InhireScraperService` | inhire.io (inhire.pl) | Undocumented JSON API: `POST /getAllOffersNonAuth` with body `{page, salary, salary_currency, dont_show_offers_without_salary}`. Returns `{result:"ok", response:[...]}` with 50 offers per page. Stops when `response` is empty. Individual offer URL: `https://inhire.io/praca/{offerAdditionalFields.rp_url}`. Roles extracted from `roles` field (array of strings or comma-separated text); stored with `:role` suffix in `vacancy_skills` (e.g. `HR:role`). **Single-job refresh** (`fetchSingleJob`): InHire is a client-side Angular SPA (no SSR), so HTML parsing is not viable. Instead iterates `POST /getAllOffersNonAuth` pages until an offer with matching `recruitment_process_id` is found; passes it through `parseOffer()`. Returns `Optional.empty()` if the offer is no longer in active listings. | `scrapers.inhire.enabled` |
 | `BulldogJobScraperService` | bulldogjob.pl | Jsoup HTML parsing. Configured URLs must end with `page,` — page number is appended (e.g. `page,1`). Job cards selected via `a[class*=JobListItem_item]` (Next.js CSS module class). Title from `<h3>`, company from `<img alt>`, salary detected by "PLN" in text, skills/location via partial CSS class matching (`location`, `city`, `skill`, `tag`, `tech`). Stops when no cards are found or IDs repeat. **Single-job refresh** (`fetchSingleJob`): fetches the vacancy detail page. Primary path: parses `<script id="__NEXT_DATA__">` (Next.js SSR data); walks `props.pageProps.{offer|job|posting|vacancy|data}` and one level deeper (e.g. `data.job`) to find the offer object. BulldogJob-specific field mapping: title ← `position`; company ← `company.name`; locations ← `locations[].location.cityPl` (two levels deep); skills ← `technologyTags[]` (string array), fallback to `roles[]` when empty; salary ← first non-null of `employmentSalary`/`b2bSalary`/`otherSalary` objects `{from, to, currency}`. HTML fallback (if no `__NEXT_DATA__` offer found): title from `<h1>`, company from first `<img[class*=logo][alt]>`, location from Tailwind label "Location" or "Lokalizacja" → sibling `<div>`, skills from labeled sections "Technologies"/"Skills"/"Requirements"/"Technologie"/"Wymagania"/"Wymagania techniczne"/"Umiejętności", salary from PLN+digit scan. Logs WARN when key data is missing. | `scrapers.bulldogjob.enabled`, `scrapers.bulldogjob.urls[]` |
 | `RemotiveScraperService` | remotive.com | Public JSON API (`GET /api/remote-jobs`). Each configured URL is fetched once — the API returns all matching jobs in a single response (no pagination). Jobs deduplicated by numeric `id` across URLs. Field mapping: `id` → `jobId` suffix, `company_name` → company, `tags[]` → skills (CSV join), `candidate_required_location` → single location token (falls back to `"Remote"` when blank — all Remotive jobs are remote), `salary` → salary string (null when blank), `description` → HTML description stored as-is, `job_type` → `job_postings.job_type` mapped to `JobType` enum: `full_time` → `VACANCY`, `contract`/`freelance` → `TASK`. | `scrapers.remotive.enabled`, `scrapers.remotive.urls[]` |
-| `SolidJobsScraperService` | solid.jobs | Angular SSR HTML page: fetches each configured URL with Jsoup, parses `<script id="ng-state" type="application/json">` (Angular Universal transfer state), extracts the embedded offers array. Two page layouts supported: `/offers/{division}` (body `b` is a direct array of offers — all division offers in one page load, e.g. 1400+ for `it`); `/praca/{slug}` (body `b` is an object with an `offers` sub-array — category-specific, first 30 offers only). Offers deduplicated by `jobOfferKey` (UUID) across URLs. Field mapping: `jobOfferKey` → jobId suffix; `jobTitle` → title; `companyName` → company; location derived from `remotePossible` + `companyCity` via `LocationNormalizationService` (see `location-normalization` config): normalized "Remote" → ["Remote"] (city omitted); any other canonical key (e.g. "Hybrid") → [key, city]; unrecognized non-blank `remotePossible` values are tracked and reported (see below); blank `remotePossible` → [city]; salary formatted as `{lowerBound}–{upperBound} {currency}/{period} ({employmentType})`; `requiredSkills[].name` → skills (NiceToHave level → `:nth` suffix); URL = `https://solid.jobs/offer/{id}/{jobOfferUrl}`. | `scrapers.solidjobs.enabled`, `scrapers.solidjobs.urls[]` |
+| `SolidJobsScraperService` | solid.jobs | Angular SSR HTML page: fetches each configured URL with Jsoup, parses `<script id="ng-state" type="application/json">` (Angular Universal transfer state), extracts the embedded offers array. Two page layouts supported: `/offers/{division}` (body `b` is a direct array of offers — all division offers in one page load, e.g. 1400+ for `it`); `/praca/{slug}` (body `b` is an object with an `offers` sub-array — category-specific, first 30 offers only). Offers deduplicated by `jobOfferKey` (UUID) across URLs. Field mapping: `jobOfferKey` → jobId suffix; `jobTitle` → title; `companyName` → company; location derived from `remotePossible` + `companyCity` via `LocationNormalizationService` (see `location-normalization` config): normalized "Remote" → ["Remote"] (city omitted); any other canonical key (e.g. "Hybrid") → [key, city]; unrecognized non-blank `remotePossible` values are tracked and reported (see below); blank `remotePossible` → [city]; salary formatted as `{lowerBound}–{upperBound} {currency}/{period} ({employmentType})`; `requiredSkills[].name` → skills (NiceToHave level → `:nth` suffix); URL = `https://solid.jobs/offer/{id}/{jobOfferUrl}`. **Single-job refresh** (`fetchSingleJob`): fetches the vacancy detail page at `/offer/{id}/{slug}`, parses ng-state, locates the entry whose `b` field is an object with `isFound`/`isExpired`/`jobOfferDetails`; extracts `jobOfferDetails` and passes it through `parseOffer()`. | `scrapers.solidjobs.enabled`, `scrapers.solidjobs.urls[]` |
 
 ## REST API
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/vacancy?id=` | Single vacancy view (used from duplicate links) |
+| `GET` | `/vacancy?id=` | Single vacancy view (used from duplicate links); searches `job_postings` first, then `archived_vacancies` — so duplicate links work for archived vacancies too |
 | `POST` | `/api/jobs/search` | Trigger search cycle manually. Returns `{newJobs: N, deletedJobs: N, unknownLocations: [...]}` — `unknownLocations` lists work-mode values not covered by `location-normalization` config; the frontend shows a Bootstrap modal if the list is non-empty. After the scrape, physically deletes all `job_postings` (+ their `vacancy_skills`/`vacancy_locations` rows) older than `job-searcher.cleanup.retention-days` days (if `cleanup.enabled: true`). |
 | `GET` | `/api/jobs/unprocessed` | Per-scraper count of rows currently sitting in `staging_jobs_<key>` (non-empty entries only) — used by the UI indicator |
 | `GET` | `/api/jobs/last-run` | Timestamp of the most recent `search_runs` entry formatted as `DD/MM-HH:MM`; returns `{}` if no runs recorded yet — used by the UI indicator |
@@ -298,8 +310,8 @@ GET /vacancies?keyword=java&page=0
 | `PATCH` | `/api/jobs/recruiter?jobId=` | Update recruiter field |
 | `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied — sets `applied_at = NOW()` |
 | `POST` | `/api/jobs/dismiss?jobId=` | Mark job as dismissed |
-| `POST` | `/api/jobs/compact?days=N` | Delete job postings older than N days that are currently excluded by non-preferred (red) filter entries (companies, locations, titles, skills). Saves `N` to `js_properties` under key `compact_days`. Returns `{deleted: N}`. Deletes nothing when no exclude filters are active. |
-| `POST` | `/api/jobs/refresh?jobId=&url=` | Re-fetch a single vacancy by URL via `JobScraper.fetchSingleJob(jobId, url)` and UPDATE the existing record in-place. Updated fields: title, url (always); company/salary/skills/locations/description/postedAtLabel updated only if fresh value is non-null/non-empty (prevents clearing data when scraper returns partial results). Preserves: id, jobId, applied, dismissed, recruiter, discoveredAt, notified, duplicateOf. Returns the full updated `JobPosting` JSON; 404 if not found in DB; 501 if scraper doesn't support single-job fetch. Currently implemented for `NoFluffJobsScraperService` (page scraping) and `LinkedInScraperService` (page scraping). |
+| `POST` | `/api/jobs/compact?days=N` | Move job postings older than N days that are currently excluded by non-preferred (red) filter entries (companies, locations, titles, skills) into `archived_vacancies`. Saves `N` to `js_properties` under key `compact_days`. Returns `{archived: N}`. Archives nothing when no exclude filters are active. |
+| `POST` | `/api/jobs/refresh?jobId=&url=` | Re-fetch a single vacancy by URL via `JobScraper.fetchSingleJob(jobId, url)` and UPDATE the existing record in-place. Updated fields: title, url (always); company/salary/skills/locations/description/postedAtLabel updated only if fresh value is non-null/non-empty (prevents clearing data when scraper returns partial results). Preserves: id, jobId, applied, dismissed, recruiter, discoveredAt, notified, duplicateOf. Returns the full updated `JobPosting` JSON; 404 if not found in DB; 501 if scraper doesn't support single-job fetch. Currently implemented for `JustJoinItScraperService` (API), `NoFluffJobsScraperService` (page scraping), `LinkedInScraperService` (page scraping), and `SolidJobsScraperService` (page scraping). |
 | `GET` | `/api/properties/kv/{key}` | Get a raw `js_properties` entry as `{value}`; key must start with `filter_popup_` |
 | `PUT` | `/api/properties/kv/{key}` | Upsert a raw `js_properties` entry (body `{value}`); key must start with `filter_popup_` |
 | `GET` | `/api/properties/filter-state/{name}` | Get stored filter values for a column as `[{value, preferred}]` (name ∈ `companies`/`locations`/`sources`/`titles`/`skills`/`actions`) |
@@ -357,6 +369,28 @@ job-searcher:
       to-polish:    { label: "Translate to Polish",  text: "..." }
 ```
 
+## Configuration (`vacancies-sort.yml`)
+
+Located at `src/main/resources/vacancies-sort.yml`, defines the sort block order and freshness threshold for the `/vacancies` page. Loaded by `VacanciesSortConfig`; if the file is absent, hardcoded defaults are used (identical to the YAML below).
+
+```yaml
+sort:
+  fresh-age-days: 2         # age threshold (calendar days) for the "fresh" condition
+  blocks:
+    - name: fresh-preferred  # priority 0
+      require: [active, fresh, preferred]
+    - name: fresh            # priority 1
+      require: [active, fresh]
+    - name: old-preferred    # priority 2
+      require: [active, preferred]
+    - name: old-active       # priority 3
+      require: [active]
+    - name: done             # priority 4 — fallback (applied / dismissed); require: [] means "otherwise"
+      require: []
+```
+
+Each block's `require` list is an AND of named conditions: `active` (not applied and not dismissed), `fresh` (discoveredAt ≥ now − fresh-age-days), `preferred` (matches any preferred include filter). The last block (or any block with `require: []`) acts as the CASE WHEN `otherwise`. Unknown condition strings are logged as WARN and skipped.
+
 ## Configuration (`vacancies-columns.yml`)
 
 Located at `src/main/resources/vacancies-columns.yml`, defines which columns are visible on the `/vacancies` table:
@@ -410,7 +444,7 @@ Loaded by `VacanciesColumnsConfig` component and passed to Thymeleaf model (`col
 - Multi-token location badges: the Location cell renders each token of `job.location` (split by `", "`) as a separate clickable pill. Clicking a pill opens the include/exclude modal for that specific token. Badge coloring: green (`preferred-badge`) if the token is in the preferred include list; light red (`excluded-location-badge`) if the token is in the excluded list but the vacancy is still shown (other tokens are not excluded); default otherwise. The location filter column excludes a vacancy only when ALL its tokens are in the excluded set.
 - Discovered-column preferred highlight: the Discovered cell gets a light-green background (`discovered-preferred-highlight` CSS class) when the vacancy matches any preferred (include) filter value (company exact match, location exact match, title LIKE, or skill exact match in the comma-separated skills field) **and** `ageDays ≤ 3`. Computed server-side in `VacanciesController.computePreferredHighlightJobIds`; the set of matching job IDs is passed to the Thymeleaf model and included in the `/api/vacancies/page` JSON response (`preferredHighlightJobIds`) for AJAX-rendered rows.
 - Discovered-column relative label: Discovered cell shows a relative label only (no date/time). For today (ageDays ≤ 0): `today just now` if ≤ 30 minutes elapsed, `today Xm ago` if < 60 min, `today Xh ago` or `today Xh Ym ago` if ≥ 60 min — computed with `ChronoUnit.MINUTES`. For older entries: `1 day ago` / `N days ago` — computed with `ChronoUnit.DAYS`.
-- **Compact Vacancies** button (next to Refresh Table): deletes from DB vacancies older than N days that match any non-preferred (red) exclude filter (company / location / title / skill). N is set via an adjacent numeric input with +/− buttons (default 10, persisted to `compact_days` in `js_properties`). Shows deleted count; refreshes table if anything was deleted.
+- **Compact Vacancies** button (next to Refresh Table): moves to `archived_vacancies` vacancies older than N days that match any non-preferred (red) exclude filter (company / location / title / skill). N is set via an adjacent numeric input with +/− buttons (default 10, persisted to `compact_days` in `js_properties`). Shows archived count; refreshes table if anything was archived.
 - Inline recruiter field: saves on blur via PATCH
 - Apply button: opens vacancy URL in new tab + sets `applied_at`; disabled when `applied` or `dismissed`; on click immediately renders the apply datetime (`DD.MM.YYYY HH:MM`) below the buttons in the Actions cell without page reload
 - Delete button: marks dismissed (soft delete); disabled when `applied` or `dismissed`
@@ -426,11 +460,15 @@ Loaded by `VacanciesColumnsConfig` component and passed to Thymeleaf model (`col
 
 ```
 docker-compose.yml
-├── postgres (postgres:16-alpine, port 5432, volume: postgres_data)
-├── adminer  (port 8888, admin UI for the DB)
-└── app      (depends on postgres with healthcheck, port 8080)
-               env: SPRING_JPA_HIBERNATE_DDL_AUTO=update
+├── postgres            (postgres:16-alpine, port 5432, volume: postgres_data; always running)
+├── lazytainer-app      (ghcr.io/vmorganp/lazytainer:master, port 8080; manages app lifecycle)
+├── lazytainer-adminer  (ghcr.io/vmorganp/lazytainer:master, port 8888→8080; manages adminer lifecycle)
+├── app                 (network_mode: service:lazytainer-app; lazytainer stops it after 2 h idle,
+│                        starts it on incoming traffic; no direct port binding)
+└── adminer             (network_mode: service:lazytainer-adminer; same idle/wake logic; no direct port binding)
 ```
+
+**Lazytainer pattern**: each service (`app`, `adminer`) uses `network_mode: service:lazytainer-<name>` — it joins the corresponding lazytainer container's network namespace. Lazytainer monitors traffic on port 8080 of its own eth0; after `inactiveTimeout=7200 s` (2 h) of no traffic it calls `docker stop` on the managed container; on next incoming connection it calls `docker start` and shows a "loading" page until the container is up. Two separate lazytainer instances are required because both app and adminer listen on port 8080 internally — sharing one instance would cause a port conflict.
 
 Docker runs inside **WSL (Debian)** on Windows 11. The PostgreSQL container is also running there; `localhost:5432` on the Windows host resolves to the WSL instance via WSL2 port forwarding.
 

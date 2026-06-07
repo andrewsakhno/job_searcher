@@ -56,6 +56,59 @@ public class SolidJobsScraperService implements JobScraper {
     }
 
     @Override
+    public boolean isRefreshAvailable() {
+        return true;
+    }
+
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        try {
+            Document doc = Jsoup.connect(url)
+                    .userAgent(USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7")
+                    .maxBodySize(0)
+                    .timeout(TIMEOUT_MS)
+                    .get();
+
+            Element ngStateEl = doc.getElementById("ng-state");
+            if (ngStateEl == null) {
+                log.warn("SolidJobs refresh: no ng-state on [{}]", url);
+                return Optional.empty();
+            }
+
+            JsonNode root = objectMapper.readTree(ngStateEl.data());
+            JsonNode offerNode = findSingleOfferNode(root);
+            if (offerNode == null) {
+                log.warn("SolidJobs refresh: jobOfferDetails not found on [{}]", url);
+                return Optional.empty();
+            }
+
+            return Optional.ofNullable(parseOffer(offerNode));
+        } catch (Exception e) {
+            log.error("SolidJobs refresh: failed to fetch [{}]", url, e);
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Finds the single-offer node on /offer/{id}/{slug} pages.
+     * Those pages embed: { b: { isFound, isExpired, jobOfferDetails: { jobTitle, ... } } }
+     */
+    private JsonNode findSingleOfferNode(JsonNode root) {
+        Iterator<Map.Entry<String, JsonNode>> fields = root.fields();
+        while (fields.hasNext()) {
+            JsonNode v = fields.next().getValue();
+            if (!v.isObject()) continue;
+            JsonNode b = v.path("b");
+            if (b.isObject() && b.has("jobOfferDetails") && b.path("jobOfferDetails").has("jobTitle")) {
+                return b.path("jobOfferDetails");
+            }
+        }
+        return null;
+    }
+
+    @Override
     public List<JobPosting> fetchJobs() {
         JobSearcherProperties.ScraperConfig config = properties.getScrapers().getSolidjobs();
         if (!config.isEnabled()) return List.of();

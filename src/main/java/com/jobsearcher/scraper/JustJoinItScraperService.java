@@ -16,6 +16,7 @@ import org.springframework.web.client.RestTemplate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -38,6 +39,36 @@ public class JustJoinItScraperService implements JobScraper {
         this.properties     = properties;
         this.restTemplate   = restTemplate;
         this.objectMapper   = objectMapper;
+    }
+
+    @Override
+    public boolean isRefreshAvailable() {
+        return true;
+    }
+
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        String slug = url.replace(BASE_URL + "/job-offer/", "");
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+            headers.set("Accept", "application/json");
+            headers.set("Referer", url);
+
+            ResponseEntity<String> resp = restTemplate.exchange(
+                    API_URL + "/" + slug, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+
+            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
+                log.warn("JustJoinIt refresh: HTTP {} for {}", resp.getStatusCode(), slug);
+                return Optional.empty();
+            }
+
+            JsonNode node = objectMapper.readTree(resp.getBody());
+            return Optional.ofNullable(parseOffer(node));
+        } catch (Exception e) {
+            log.error("JustJoinIt refresh: failed to fetch {}", slug, e);
+            return Optional.empty();
+        }
     }
 
     @Override

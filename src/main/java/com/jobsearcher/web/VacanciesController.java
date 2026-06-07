@@ -296,7 +296,8 @@ public class VacanciesController {
 
     @GetMapping("/vacancy")
     public String singleVacancy(@RequestParam String id, Model model) {
-        var job = jobPostingManager.findByJobId(id)
+        JobPosting job = jobPostingManager.findByJobId(id)
+                .or(() -> jobPostingManager.findArchivedByJobId(id).map(a -> a.toJobPosting()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         model.addAttribute("job", job);
         model.addAttribute("refreshableSources", refreshableSources);

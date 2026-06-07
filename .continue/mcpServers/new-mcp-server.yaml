@@ -1,0 +1,11 @@
+name: New MCP server
+version: 0.0.1
+schema: v1
+mcpServers:
+  - name: postgres
+    command: npx
+    args:
+      - -y
+      - "@modelcontextprotocol/server-postgres"
+      - "postgresql://jobsearcher:jobsearcher@localhost:5432/jobsearcher"
+    env: {}

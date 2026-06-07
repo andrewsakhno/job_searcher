@@ -1,6 +1,8 @@
 package com.jobsearcher.manager;
 
+import com.jobsearcher.model.ArchivedJobPosting;
 import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.repository.ArchivedJobPostingRepository;
 import com.jobsearcher.repository.JobPostingRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -16,9 +18,12 @@ import java.util.Optional;
 public class JobPostingManager {
 
     private final JobPostingRepository repository;
+    private final ArchivedJobPostingRepository archivedRepository;
 
-    public JobPostingManager(JobPostingRepository repository) {
+    public JobPostingManager(JobPostingRepository repository,
+                             ArchivedJobPostingRepository archivedRepository) {
         this.repository = repository;
+        this.archivedRepository = archivedRepository;
     }
 
     public long count(Specification<JobPosting> spec) {
@@ -58,9 +63,20 @@ public class JobPostingManager {
     }
 
     public int compact(Specification<JobPosting> spec) {
-        List<JobPosting> toDelete = repository.findAll(spec);
-        repository.deleteAll(toDelete);
-        return toDelete.size();
+        List<JobPosting> toArchive = repository.findAll(spec);
+        for (JobPosting job : toArchive) {
+            archivedRepository.save(new ArchivedJobPosting(job));
+        }
+        repository.deleteAll(toArchive);
+        return toArchive.size();
+    }
+
+    public Optional<ArchivedJobPosting> findArchivedByJobId(String jobId) {
+        return archivedRepository.findByJobId(jobId);
+    }
+
+    public List<String> findArchivedExistingIds(List<String> ids) {
+        return archivedRepository.findExistingIds(ids);
     }
 
 }
