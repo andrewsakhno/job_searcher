@@ -69,6 +69,31 @@ job-searcher:
         # Available params: category (e.g. software-dev), search (keyword).
         - "https://remotive.com/api/remote-jobs?category=software-dev&search=java"
 
+    ingamejob:
+      enabled: true
+      urls:
+        # SSR listing page — pagination via ?page=N.
+        # Filter by category or skills using URL query params (e.g. ?category=programming).
+        - "https://ingamejob.com/en/jobs"
+
+    dou:
+      enabled: true
+      urls:
+        # SSR listing page — pagination via ?page=N.
+        # Filter by category using ?categories%5B%5D=<name>; combine with &remote%5B%5D=true for remote.
+        - "https://dou.eu/jobs"
+
+    indeed:
+      enabled: false
+      # Paste the full Cookie header value from browser DevTools (Network tab → any indeed.com request → Headers → Cookie).
+      # Without this, Indeed blocks pagination past page 1 in most regions.
+      # cookie: "CTK=abc123; JSESSIONID=xyz..."
+      urls:
+        # SSR search results — pagination via &start=N (10 results/page, max ~5 pages).
+        # Each URL is an independent search query; add more URLs for broader keyword coverage.
+        - "https://www.indeed.com/jobs?q=java+developer&l=Poland"
+        - "https://www.indeed.com/jobs?q=java+spring&l=Poland"
+
   location-normalization:
     Remote:
       - "W całości"

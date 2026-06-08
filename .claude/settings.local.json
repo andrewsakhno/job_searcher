@@ -291,7 +291,21 @@
       "Bash(python -c ' *)",
       "WebFetch(domain:hub.docker.com)",
       "WebFetch(domain:ghcr.io)",
-      "WebFetch(domain:academy.pointtosource.com)"
+      "WebFetch(domain:academy.pointtosource.com)",
+      "WebFetch(domain:solid.jobs)",
+      "WebFetch(domain:ingamejob.com)",
+      "WebFetch(domain:dou.eu)",
+      "WebFetch(domain:www.indeed.com)",
+      "WebFetch(domain:api.dou.eu)",
+      "Bash(powershell -Command \"Get-NetTCPConnection -LocalPort 5432 -ErrorAction SilentlyContinue | Select-Object -First 1\")",
+      "Bash(findstr \":5432\")",
+      "Read(//mnt/e/projects/IdeaProjects/**)",
+      "Bash(mvn package *)",
+      "PowerShell($env:JAVA_HOME; $env:MAVEN_HOME; \\(Get-Command mvn -ErrorAction SilentlyContinue\\)?.Source; \\(Get-Command java -ErrorAction SilentlyContinue\\)?.Source)",
+      "PowerShell(Get-ChildItem *)",
+      "PowerShell($paths = $env:PATH -split ';'; $paths | Where-Object { $_ -match 'java|jdk|jre|maven|mvn' -and \\(Test-Path $_\\) })",
+      "PowerShell(Get-Content \"E:\\\\projects\\\\IdeaProjects\\\\job_searcher\\\\target\\\\app.log\" -Raw | Select-String -Pattern \"Indeed|indeed|Playwright|playwright|scraper_cookie\" -AllMatches | ForEach-Object { $_.Line } | Select-Object -Last 50)",
+      "PowerShell(Get-Content \"E:\\\\projects\\\\IdeaProjects\\\\job_searcher\\\\target\\\\app.log\" | Where-Object { $_ -match \"Indeed|Playwright|scraper_cookie\" } | Select-Object -Last 60)"
     ]
   },
   "enabledMcpjsonServers": [

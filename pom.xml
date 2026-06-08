@@ -49,6 +49,13 @@
             <version>1.17.2</version>
         </dependency>
 
+        <!-- Playwright: headed-browser cookie acquisition (Indeed auth) -->
+        <dependency>
+            <groupId>com.microsoft.playwright</groupId>
+            <artifactId>playwright</artifactId>
+            <version>1.44.0</version>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>

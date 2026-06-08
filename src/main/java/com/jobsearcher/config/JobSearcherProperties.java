@@ -124,12 +124,28 @@ public class JobSearcherProperties {
 
         public ScraperConfig getSolidjobs() { return solidjobs; }
         public void setSolidjobs(ScraperConfig solidjobs) { this.solidjobs = solidjobs; }
+
+        private ScraperConfig ingamejob = new ScraperConfig();
+
+        public ScraperConfig getIngamejob() { return ingamejob; }
+        public void setIngamejob(ScraperConfig ingamejob) { this.ingamejob = ingamejob; }
+
+        private ScraperConfig dou = new ScraperConfig();
+
+        public ScraperConfig getDou() { return dou; }
+        public void setDou(ScraperConfig dou) { this.dou = dou; }
+
+        private ScraperConfig indeed = new ScraperConfig();
+
+        public ScraperConfig getIndeed() { return indeed; }
+        public void setIndeed(ScraperConfig indeed) { this.indeed = indeed; }
     }
 
     public static class ScraperConfig {
         private boolean enabled = false;
         private List<String> urls = new ArrayList<>();
         private int maxAgeDays = 0;
+        private String cookie = "";
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -139,6 +155,9 @@ public class JobSearcherProperties {
 
         public int getMaxAgeDays() { return maxAgeDays; }
         public void setMaxAgeDays(int maxAgeDays) { this.maxAgeDays = maxAgeDays; }
+
+        public String getCookie() { return cookie; }
+        public void setCookie(String cookie) { this.cookie = cookie; }
     }
 
     public static class Translate {
