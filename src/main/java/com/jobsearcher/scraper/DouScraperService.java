@@ -16,6 +16,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -52,6 +53,48 @@ public class DouScraperService implements JobScraper {
 
     @Override
     public String getName() { return "DOU"; }
+
+    @Override
+    public boolean isRefreshAvailable() { return true; }
+
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        try {
+            Document doc = Jsoup.connect(url)
+                    .userAgent(USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Referer", DEFAULT_JOBS_URL)
+                    .timeout(TIMEOUT_MS)
+                    .get();
+
+            JobPosting job = new JobPosting();
+            job.setJobId(jobId);
+            job.setUrl(url);
+
+            Element titleEl = doc.selectFirst("h1.job--title");
+            job.setTitle(titleEl != null ? titleEl.text().trim() : null);
+
+            Element subTitle = doc.selectFirst("div.company--sub-title");
+            if (subTitle != null) {
+                subTitle.select("img").remove();
+                String locationText = subTitle.text().trim();
+                if (!locationText.isEmpty()) {
+                    List<String> locations = new ArrayList<>();
+                    for (String part : locationText.split(",")) {
+                        String token = part.trim();
+                        if (!token.isEmpty()) locations.add(token);
+                    }
+                    job.setLocations(locations);
+                }
+            }
+
+            return Optional.of(job);
+        } catch (IOException e) {
+            log.warn("DOU: fetchSingleJob failed for {}: {}", url, e.getMessage());
+            return Optional.empty();
+        }
+    }
 
     @Override
     public List<JobPosting> fetchJobs() {

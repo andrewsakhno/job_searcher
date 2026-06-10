@@ -305,7 +305,9 @@
       "PowerShell(Get-ChildItem *)",
       "PowerShell($paths = $env:PATH -split ';'; $paths | Where-Object { $_ -match 'java|jdk|jre|maven|mvn' -and \\(Test-Path $_\\) })",
       "PowerShell(Get-Content \"E:\\\\projects\\\\IdeaProjects\\\\job_searcher\\\\target\\\\app.log\" -Raw | Select-String -Pattern \"Indeed|indeed|Playwright|playwright|scraper_cookie\" -AllMatches | ForEach-Object { $_.Line } | Select-Object -Last 50)",
-      "PowerShell(Get-Content \"E:\\\\projects\\\\IdeaProjects\\\\job_searcher\\\\target\\\\app.log\" | Where-Object { $_ -match \"Indeed|Playwright|scraper_cookie\" } | Select-Object -Last 60)"
+      "PowerShell(Get-Content \"E:\\\\projects\\\\IdeaProjects\\\\job_searcher\\\\target\\\\app.log\" | Where-Object { $_ -match \"Indeed|Playwright|scraper_cookie\" } | Select-Object -Last 60)",
+      "PowerShell($response = Invoke-WebRequest -Uri \"https://dou.eu/jobs/17810893016c\" -UserAgent \"Mozilla/5.0 \\(Windows NT 10.0; Win64; x64\\) AppleWebKit/537.36\" -Headers @{\"Accept\"=\"text/html\"; \"Accept-Language\"=\"en-US,en;q=0.9\"} -UseBasicParsing; $html = $response.Content; $start = $html.IndexOf\\(\"location-pointer\"\\); if \\($start -lt 0\\) { $start = $html.IndexOf\\(\"location\"\\) }; $html.Substring\\([Math]::Max\\(0,$start-200\\), 800\\))",
+      "PowerShell($response = Invoke-WebRequest -Uri \"https://dou.eu/jobs/17810893016c\" -UserAgent \"Mozilla/5.0 \\(Windows NT 10.0; Win64; x64\\) AppleWebKit/537.36\" -Headers @{\"Accept\"=\"text/html\"; \"Accept-Language\"=\"en-US,en;q=0.9\"} -UseBasicParsing; $html = $response.Content; $start = $html.IndexOf\\(\"tag_btn\"\\); $html.Substring\\([Math]::Max\\(0,$start-100\\), 600\\))"
     ]
   },
   "enabledMcpjsonServers": [
