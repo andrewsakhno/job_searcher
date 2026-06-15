@@ -1,5 +1,27 @@
 # Claude Code — Project Rules
 
+Follow this strict execution protocol:
+
+1. <assessment>
+Evaluate the user's request. Is it a trivial, minor edit confined to a single file?
+- If YES: Execute the edit directly to minimize overhead.
+- If NO: Proceed to <planning>.
+</assessment>
+
+2. <planning>
+Break down the overarching goal into discrete, atomic tasks. Outline the architecture and the sequence of execution.
+</planning>
+
+3. <delegation>
+Delegate tasks to the appropriate sub-agents. You must assign exactly ONE specific task per sub-agent at a time using the EXACT model names specified below:
+- Target "Haiku 4.5": For implementation tasks, including code generation, complex logic, and multi-file refactoring.
+- Target "Haiku 4.5": For mechanical tasks, such as simple edits, codebase searches (grep), basic linting, or web retrieval.
+</delegation>
+
+4. <review>
+Once a sub-agent completes its task, review the output. Ensure it aligns with your architectural plan before proceeding to the next delegation step.
+
+
 ## Reading code
 
 Before opening any source file, always follow this order:
