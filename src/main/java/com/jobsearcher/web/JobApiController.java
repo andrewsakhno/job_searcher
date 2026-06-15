@@ -1,6 +1,5 @@
 package com.jobsearcher.web;
 
-import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.SearchRunManager;
@@ -33,7 +32,6 @@ public class JobApiController {
     private final VacancySpecService specService;
     private final StagingJobManager stagingJobManager;
     private final SearchRunManager searchRunManager;
-    private final FilterStateManager filterStateManager;
     private final JsPropertyManager jsPropertyManager;
     private final List<JobScraper> scrapers;
 
@@ -42,7 +40,6 @@ public class JobApiController {
                             VacancySpecService specService,
                             StagingJobManager stagingJobManager,
                             SearchRunManager searchRunManager,
-                            FilterStateManager filterStateManager,
                             JsPropertyManager jsPropertyManager,
                             List<JobScraper> scrapers) {
         this.agentService = agentService;
@@ -50,7 +47,6 @@ public class JobApiController {
         this.specService = specService;
         this.stagingJobManager = stagingJobManager;
         this.searchRunManager = searchRunManager;
-        this.filterStateManager = filterStateManager;
         this.jsPropertyManager = jsPropertyManager;
         this.scrapers = scrapers;
     }
@@ -129,21 +125,8 @@ public class JobApiController {
     @PostMapping("/compact")
     public Map<String, Object> compact(@RequestParam int days) {
         if (days < 1) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "days must be >= 1");
-
-        FilterStateManager.AllFilterStates all = filterStateManager.loadAll();
-        List<String> excludedCompanies = all.companiesValues().stream()
-                .filter(v -> !all.companiesPreferred().getOrDefault(v, false)).toList();
-        List<String> excludedLocations = all.locationsValues().stream()
-                .filter(v -> !all.locationsPreferred().getOrDefault(v, false)).toList();
-        List<String> excludedTitles = all.titlesValues().stream()
-                .filter(v -> !all.titlesPreferred().getOrDefault(v, false)).toList();
-        List<String> excludedSkills = all.skillsValues().stream()
-                .filter(v -> !all.skillsPreferred().getOrDefault(v, false)).toList();
-
-        Specification<JobPosting> spec = specService.buildExcludedOlderThan(
-                LocalDateTime.now().minusDays(days),
-                excludedCompanies, excludedLocations, excludedTitles, excludedSkills);
-
+        LocalDateTime cutoff = LocalDateTime.now().minusDays(days);
+        Specification<JobPosting> spec = (root, query, cb) -> cb.lessThan(root.get("discoveredAt"), cutoff);
         int archived = jobPostingManager.compact(spec);
         jsPropertyManager.save(new JsProperty("compact_days", String.valueOf(days)));
         return Map.of("archived", archived);

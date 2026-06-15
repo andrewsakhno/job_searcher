@@ -94,7 +94,7 @@ com.jobsearcher
 │   ├── NoFluffJobsLocationMapInitializer — ApplicationRunner; seeds nofluffjobs_location_map with default entries on startup if table is empty
 │   └── LocationParser          — utility: splits comma-separated location strings
 ├── manager/
-│   ├── JobPostingManager       — @Transactional wrapper for JobPostingRepository + ArchivedJobPostingRepository; compact() archives matching records before deleting; findArchivedByJobId / findArchivedExistingIds for archive queries
+│   ├── JobPostingManager       — @Transactional wrapper for JobPostingRepository + ArchivedJobPostingRepository; compact(spec) archives all matching records then deletes them; findArchivedByJobId / findArchivedExistingIds for archive queries
 │   ├── SearchRunManager        — @Transactional wrapper for SearchRunRepository (save/findTopByOrderByRunAtDesc)
 │   ├── StagingJobManager       — @Transactional wrapper for StagingJobRepository (ensureTable/count/insertAll/readAll/truncate)
 │   ├── NoteManager             — @Transactional wrapper for NoteRepository (CRUD + findAllByOrderByCreatedAtDesc)
@@ -102,7 +102,7 @@ com.jobsearcher
 │   └── JsPropertyManager       — @Transactional wrapper for JsPropertyRepository (findById/save)
 ├── service/
 │   ├── JobSearchAgentService   — orchestrates search cycle, saves SearchRun per scraper
-│   ├── VacancySpecService      — builds JPA Specifications (keyword, since, column filters); `buildPreferredBoost` reads sort blocks from `VacanciesSortConfig` (vacancies-sort.yml) and generates the CASE WHEN ORDER BY dynamically; `buildExcludedOlderThan` builds a spec for compact: old vacancies matching non-preferred exclude filters
+│   ├── VacancySpecService      — builds JPA Specifications (keyword, since, column filters); `buildPreferredBoost` reads sort blocks from `VacanciesSortConfig` (vacancies-sort.yml) and generates the CASE WHEN ORDER BY dynamically
 │   ├── LocationNormalizationService — normalizes scraper work-mode strings (e.g. "Hybrydowo" → "Hybrid") via `location-normalization` config; collects unrecognized values per run; drainUnknown() logs them and returns the set for API response
 │   └── TelegramNotificationService
 └── web/
@@ -318,7 +318,7 @@ GET /vacancies?keyword=java&page=0
 | `PATCH` | `/api/jobs/recruiter?jobId=` | Update recruiter field |
 | `PATCH` | `/api/jobs/apply?jobId=` | Mark job as applied — sets `applied_at = NOW()` |
 | `POST` | `/api/jobs/dismiss?jobId=` | Mark job as dismissed |
-| `POST` | `/api/jobs/compact?days=N` | Move job postings older than N days that are currently excluded by non-preferred (red) filter entries (companies, locations, titles, skills) into `archived_vacancies`. Saves `N` to `js_properties` under key `compact_days`. Returns `{archived: N}`. Archives nothing when no exclude filters are active. |
+| `POST` | `/api/jobs/compact?days=N` | Move all job postings with `discovered_at` older than N days into `archived_vacancies`. Saves `N` to `js_properties` under key `compact_days`. Returns `{archived: N}`. |
 | `POST` | `/api/jobs/refresh?jobId=&url=` | Re-fetch a single vacancy by URL via `JobScraper.fetchSingleJob(jobId, url)` and UPDATE the existing record in-place. Updated fields: title, url (always); company/salary/skills/locations/description/postedAtLabel updated only if fresh value is non-null/non-empty (prevents clearing data when scraper returns partial results). Preserves: id, jobId, applied, dismissed, recruiter, discoveredAt, notified, duplicateOf. Returns the full updated `JobPosting` JSON; 404 if not found in DB; 501 if scraper doesn't support single-job fetch. Currently implemented for `JustJoinItScraperService` (API), `NoFluffJobsScraperService` (page scraping), `LinkedInScraperService` (page scraping), `SolidJobsScraperService` (page scraping), and `DouScraperService` (page scraping). |
 | `GET` | `/api/properties/kv/{key}` | Get a raw `js_properties` entry as `{value}`; key must start with `filter_popup_` |
 | `PUT` | `/api/properties/kv/{key}` | Upsert a raw `js_properties` entry (body `{value}`); key must start with `filter_popup_` |
@@ -455,7 +455,7 @@ Loaded by `VacanciesColumnsConfig` component and passed to Thymeleaf model (`col
 - Multi-token location badges: the Location cell renders each token of `job.location` (split by `", "`) as a separate clickable pill. Clicking a pill opens the include/exclude modal for that specific token. Badge coloring: green (`preferred-badge`) if the token is in the preferred include list; light red (`excluded-location-badge`) if the token is in the excluded list but the vacancy is still shown (other tokens are not excluded); default otherwise. The location filter column excludes a vacancy only when ALL its tokens are in the excluded set.
 - Discovered-column preferred highlight: the Discovered cell gets a light-green background (`discovered-preferred-highlight` CSS class) when the vacancy matches any preferred (include) filter value (company exact match, location exact match, title LIKE, or skill exact match in the comma-separated skills field) **and** `ageDays ≤ 3`. Computed server-side in `VacanciesController.computePreferredHighlightJobIds`; the set of matching job IDs is passed to the Thymeleaf model and included in the `/api/vacancies/page` JSON response (`preferredHighlightJobIds`) for AJAX-rendered rows.
 - Discovered-column relative label: Discovered cell shows a relative label only (no date/time). For today (ageDays ≤ 0): `today just now` if ≤ 30 minutes elapsed, `today Xm ago` if < 60 min, `today Xh ago` or `today Xh Ym ago` if ≥ 60 min — computed with `ChronoUnit.MINUTES`. For older entries: `1 day ago` / `N days ago` — computed with `ChronoUnit.DAYS`.
-- **Compact Vacancies** button (next to Refresh Table): moves to `archived_vacancies` vacancies older than N days that match any non-preferred (red) exclude filter (company / location / title / skill). N is set via an adjacent numeric input with +/− buttons (default 10, persisted to `compact_days` in `js_properties`). Shows archived count; refreshes table if anything was archived.
+- **Compact Vacancies** button (next to Refresh Table): moves to `archived_vacancies` all vacancies older than N days. N is set via an adjacent numeric input with +/− buttons (default 10, persisted to `compact_days` in `js_properties`). Shows archived count; refreshes table if anything was archived.
 - Inline recruiter field: saves on blur via PATCH
 - Apply button: opens vacancy URL in new tab + sets `applied_at`; disabled when `applied` or `dismissed`; on click immediately renders the apply datetime (`DD.MM.YYYY HH:MM`) below the buttons in the Actions cell without page reload
 - Delete button: marks dismissed (soft delete); disabled when `applied` or `dismissed`
