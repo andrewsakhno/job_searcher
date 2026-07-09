@@ -1,0 +1,26 @@
+package com.jobsearcher.web.sync;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class SyncRequest {
+    private String lastSyncAt;
+    private List<VacancyStatusUpdateDto> vacancyStatusUpdates = new ArrayList<>();
+    private List<FilterEntryDto> filterAdds = new ArrayList<>();
+    private List<FilterEntryDto> filterRemoves = new ArrayList<>();
+    private List<NoteDto> noteUpserts = new ArrayList<>();
+    private List<Long> noteDeletes = new ArrayList<>();
+
+    public String getLastSyncAt() { return lastSyncAt; }
+    public void setLastSyncAt(String lastSyncAt) { this.lastSyncAt = lastSyncAt; }
+    public List<VacancyStatusUpdateDto> getVacancyStatusUpdates() { return vacancyStatusUpdates; }
+    public void setVacancyStatusUpdates(List<VacancyStatusUpdateDto> v) { this.vacancyStatusUpdates = v; }
+    public List<FilterEntryDto> getFilterAdds() { return filterAdds; }
+    public void setFilterAdds(List<FilterEntryDto> filterAdds) { this.filterAdds = filterAdds; }
+    public List<FilterEntryDto> getFilterRemoves() { return filterRemoves; }
+    public void setFilterRemoves(List<FilterEntryDto> filterRemoves) { this.filterRemoves = filterRemoves; }
+    public List<NoteDto> getNoteUpserts() { return noteUpserts; }
+    public void setNoteUpserts(List<NoteDto> noteUpserts) { this.noteUpserts = noteUpserts; }
+    public List<Long> getNoteDeletes() { return noteDeletes; }
+    public void setNoteDeletes(List<Long> noteDeletes) { this.noteDeletes = noteDeletes; }
+}

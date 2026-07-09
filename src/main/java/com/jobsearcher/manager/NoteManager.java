@@ -30,6 +30,10 @@ public class NoteManager {
         return repository.findById(id);
     }
 
+    public Optional<Note> findByAndroidId(String androidId) {
+        return repository.findByAndroidId(androidId);
+    }
+
     public boolean existsById(Long id) {
         return repository.existsById(id);
     }

@@ -1,0 +1,85 @@
+2026-07-08T12:04:23.072+02:00  INFO 15156 --- [main] com.jobsearcher.JobSearcherApplication   : Starting JobSearcherApplication using Java 25.0.2 with PID 15156 (E:\projects\IdeaProjects\job_searcher\target\classes started by asakh in E:\projects\IdeaProjects\job_searcher)
+2026-07-08T12:04:23.099+02:00  INFO 15156 --- [main] com.jobsearcher.JobSearcherApplication   : The following 1 profile is active: "postgres"
+2026-07-08T12:04:24.579+02:00  INFO 15156 --- [main] .s.d.r.c.RepositoryConfigurationDelegate : Bootstrapping Spring Data JPA repositories in DEFAULT mode.
+2026-07-08T12:04:24.727+02:00  INFO 15156 --- [main] .s.d.r.c.RepositoryConfigurationDelegate : Finished Spring Data repository scanning in 137 ms. Found 12 JPA repository interfaces.
+2026-07-08T12:04:25.985+02:00  INFO 15156 --- [main] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat initialized with ports 8080 (http), 8765 (http)
+2026-07-08T12:04:26.029+02:00  INFO 15156 --- [main] o.apache.catalina.core.StandardService   : Starting service [Tomcat]
+2026-07-08T12:04:26.034+02:00  INFO 15156 --- [main] o.apache.catalina.core.StandardEngine    : Starting Servlet engine: [Apache Tomcat/10.1.31]
+2026-07-08T12:04:26.131+02:00  INFO 15156 --- [main] o.a.c.c.C.[Tomcat].[localhost].[/]       : Initializing Spring embedded WebApplicationContext
+2026-07-08T12:04:26.131+02:00  INFO 15156 --- [main] w.s.c.ServletWebServerApplicationContext : Root WebApplicationContext: initialization completed in 2954 ms
+2026-07-08T12:04:26.548+02:00  INFO 15156 --- [main] o.hibernate.jpa.internal.util.LogHelper  : HHH000204: Processing PersistenceUnitInfo [name: default]
+2026-07-08T12:04:26.635+02:00  INFO 15156 --- [main] org.hibernate.Version                    : HHH000412: Hibernate ORM core version 6.5.3.Final
+2026-07-08T12:04:26.687+02:00  INFO 15156 --- [main] o.h.c.internal.RegionFactoryInitiator    : HHH000026: Second-level cache disabled
+2026-07-08T12:04:27.122+02:00  INFO 15156 --- [main] o.s.o.j.p.SpringPersistenceUnitInfo      : No LoadTimeWeaver setup: ignoring JPA class transformer
+2026-07-08T12:04:27.171+02:00  INFO 15156 --- [main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Starting...
+2026-07-08T12:04:27.439+02:00  INFO 15156 --- [main] com.zaxxer.hikari.pool.HikariPool        : HikariPool-1 - Added connection org.postgresql.jdbc.PgConnection@1f3361e9
+2026-07-08T12:04:27.441+02:00  INFO 15156 --- [main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Start completed.
+2026-07-08T12:04:27.513+02:00  WARN 15156 --- [main] org.hibernate.orm.deprecation            : HHH90000025: PostgreSQLDialect does not need to be specified explicitly using 'hibernate.dialect' (remove the property setting and it will be selected by default)
+2026-07-08T12:04:29.026+02:00  INFO 15156 --- [main] o.h.e.t.j.p.i.JtaPlatformInitiator       : HHH000489: No JTA platform available (set 'hibernate.transaction.jta.platform' to enable JTA platform integration)
+2026-07-08T12:04:29.305+02:00  INFO 15156 --- [main] t.s.e.i.AbstractInformationExtractorImpl : HHH000475: Cannot locate column information using identifier [lower((title)::text)]; ignoring index [idx_jp_title_company]
+2026-07-08T12:04:29.305+02:00  INFO 15156 --- [main] t.s.e.i.AbstractInformationExtractorImpl : HHH000475: Cannot locate column information using identifier [lower((company)::text)]; ignoring index [idx_jp_title_company]
+2026-07-08T12:04:29.449+02:00  INFO 15156 --- [main] j.LocalContainerEntityManagerFactoryBean : Initialized JPA EntityManagerFactory for persistence unit 'default'
+2026-07-08T12:04:30.044+02:00  INFO 15156 --- [main] o.s.d.j.r.query.QueryEnhancerFactory     : Hibernate is in classpath; If applicable, HQL parser will be used.
+2026-07-08T12:04:31.437+02:00  INFO 15156 --- [main] c.j.service.JobSearchAgentService        : JobSearchAgent ready: 14 scrapers, pool size 14
+2026-07-08T12:04:32.541+02:00  INFO 15156 --- [main] o.s.b.a.e.web.EndpointLinksResolver      : Exposing 1 endpoint beneath base path '/actuator'
+2026-07-08T12:04:32.631+02:00  WARN 15156 --- [main] ConfigServletWebServerApplicationContext : Exception encountered during context initialization - cancelling refresh attempt: org.springframework.context.ApplicationContextException: Failed to start bean 'webServerStartStop'
+2026-07-08T12:04:32.635+02:00  INFO 15156 --- [main] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-07-08T12:04:32.638+02:00  INFO 15156 --- [main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Shutdown initiated...
+2026-07-08T12:04:32.651+02:00  INFO 15156 --- [main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Shutdown completed.
+2026-07-08T12:04:32.684+02:00  INFO 15156 --- [main] .s.b.a.l.ConditionEvaluationReportLogger : 
+
+Error starting ApplicationContext. To display the condition evaluation report re-run your application with 'debug' enabled.
+2026-07-08T12:04:32.712+02:00 ERROR 15156 --- [main] o.s.b.d.LoggingFailureAnalysisReporter   : 
+
+***************************
+APPLICATION FAILED TO START
+***************************
+
+Description:
+
+Web server failed to start. Port 8080 was already in use.
+
+Action:
+
+Identify and stop the process that's listening on port 8080 or configure this application to listen on another port.
+
+2026-07-08T12:07:40.995+02:00  INFO 28104 --- [main] com.jobsearcher.JobSearcherApplication   : Starting JobSearcherApplication using Java 25.0.2 with PID 28104 (E:\projects\IdeaProjects\job_searcher\target\classes started by asakh in E:\projects\IdeaProjects\job_searcher)
+2026-07-08T12:07:41.106+02:00  INFO 28104 --- [main] com.jobsearcher.JobSearcherApplication   : The following 1 profile is active: "postgres"
+2026-07-08T12:07:42.843+02:00  INFO 28104 --- [main] .s.d.r.c.RepositoryConfigurationDelegate : Bootstrapping Spring Data JPA repositories in DEFAULT mode.
+2026-07-08T12:07:43.022+02:00  INFO 28104 --- [main] .s.d.r.c.RepositoryConfigurationDelegate : Finished Spring Data repository scanning in 163 ms. Found 12 JPA repository interfaces.
+2026-07-08T12:07:44.410+02:00  INFO 28104 --- [main] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat initialized with ports 8081 (http), 8766 (http)
+2026-07-08T12:07:44.433+02:00  INFO 28104 --- [main] o.apache.catalina.core.StandardService   : Starting service [Tomcat]
+2026-07-08T12:07:44.434+02:00  INFO 28104 --- [main] o.apache.catalina.core.StandardEngine    : Starting Servlet engine: [Apache Tomcat/10.1.31]
+2026-07-08T12:07:44.536+02:00  INFO 28104 --- [main] o.a.c.c.C.[Tomcat].[localhost].[/]       : Initializing Spring embedded WebApplicationContext
+2026-07-08T12:07:44.537+02:00  INFO 28104 --- [main] w.s.c.ServletWebServerApplicationContext : Root WebApplicationContext: initialization completed in 3337 ms
+2026-07-08T12:07:45.003+02:00  INFO 28104 --- [main] o.hibernate.jpa.internal.util.LogHelper  : HHH000204: Processing PersistenceUnitInfo [name: default]
+2026-07-08T12:07:45.106+02:00  INFO 28104 --- [main] org.hibernate.Version                    : HHH000412: Hibernate ORM core version 6.5.3.Final
+2026-07-08T12:07:45.159+02:00  INFO 28104 --- [main] o.h.c.internal.RegionFactoryInitiator    : HHH000026: Second-level cache disabled
+2026-07-08T12:07:45.650+02:00  INFO 28104 --- [main] o.s.o.j.p.SpringPersistenceUnitInfo      : No LoadTimeWeaver setup: ignoring JPA class transformer
+2026-07-08T12:07:45.695+02:00  INFO 28104 --- [main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Starting...
+2026-07-08T12:07:45.938+02:00  INFO 28104 --- [main] com.zaxxer.hikari.pool.HikariPool        : HikariPool-1 - Added connection org.postgresql.jdbc.PgConnection@774013dc
+2026-07-08T12:07:45.941+02:00  INFO 28104 --- [main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Start completed.
+2026-07-08T12:07:45.994+02:00  WARN 28104 --- [main] org.hibernate.orm.deprecation            : HHH90000025: PostgreSQLDialect does not need to be specified explicitly using 'hibernate.dialect' (remove the property setting and it will be selected by default)
+2026-07-08T12:07:47.687+02:00  INFO 28104 --- [main] o.h.e.t.j.p.i.JtaPlatformInitiator       : HHH000489: No JTA platform available (set 'hibernate.transaction.jta.platform' to enable JTA platform integration)
+2026-07-08T12:07:47.926+02:00  INFO 28104 --- [main] t.s.e.i.AbstractInformationExtractorImpl : HHH000475: Cannot locate column information using identifier [lower((title)::text)]; ignoring index [idx_jp_title_company]
+2026-07-08T12:07:47.926+02:00  INFO 28104 --- [main] t.s.e.i.AbstractInformationExtractorImpl : HHH000475: Cannot locate column information using identifier [lower((company)::text)]; ignoring index [idx_jp_title_company]
+2026-07-08T12:07:48.063+02:00  INFO 28104 --- [main] j.LocalContainerEntityManagerFactoryBean : Initialized JPA EntityManagerFactory for persistence unit 'default'
+2026-07-08T12:07:48.924+02:00  INFO 28104 --- [main] o.s.d.j.r.query.QueryEnhancerFactory     : Hibernate is in classpath; If applicable, HQL parser will be used.
+2026-07-08T12:07:50.259+02:00  INFO 28104 --- [main] c.j.service.JobSearchAgentService        : JobSearchAgent ready: 14 scrapers, pool size 14
+2026-07-08T12:07:52.453+02:00  INFO 28104 --- [main] o.s.b.a.e.web.EndpointLinksResolver      : Exposing 1 endpoint beneath base path '/actuator'
+2026-07-08T12:07:52.613+02:00  INFO 28104 --- [main] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat started on ports 8081 (http), 8766 (http) with context path '/'
+2026-07-08T12:07:52.637+02:00  INFO 28104 --- [main] com.jobsearcher.JobSearcherApplication   : Started JobSearcherApplication in 12.486 seconds (process running for 13.192)
+2026-07-08T12:08:02.664+02:00 DEBUG 28104 --- [scheduling-1] c.j.service.JobSearchAgentService        : Scheduled search is disabled, skipping.
+2026-07-08T12:08:56.220+02:00  INFO 28104 --- [http-nio-8081-exec-1] o.a.c.c.C.[Tomcat].[localhost].[/]       : Initializing Spring DispatcherServlet 'dispatcherServlet'
+2026-07-08T12:08:56.221+02:00  INFO 28104 --- [http-nio-8081-exec-1] o.s.web.servlet.DispatcherServlet        : Initializing Servlet 'dispatcherServlet'
+2026-07-08T12:08:56.224+02:00  INFO 28104 --- [http-nio-8081-exec-1] o.s.web.servlet.DispatcherServlet        : Completed initialization in 2 ms
+2026-07-08T12:08:56.271+02:00 DEBUG 28104 --- [http-nio-8081-exec-1] com.jobsearcher.config.LoggingAspect     : ← GET /profile [OK] 1ms
+2026-07-08T12:08:56.868+02:00 DEBUG 28104 --- [http-nio-8081-exec-2] com.jobsearcher.config.LoggingAspect     : ← GET /api/profile [OK] 51ms
+2026-07-08T12:08:57.096+02:00 DEBUG 28104 --- [http-nio-8081-exec-4] com.jobsearcher.config.LoggingAspect     : ← PUT /api/profile [OK] 84ms
+2026-07-08T12:08:57.199+02:00 DEBUG 28104 --- [http-nio-8081-exec-6] com.jobsearcher.config.LoggingAspect     : ← GET /api/profile [OK] 12ms
+2026-07-08T12:08:57.338+02:00 DEBUG 28104 --- [http-nio-8081-exec-8] com.jobsearcher.config.LoggingAspect     : ← GET /api/skills/gap [OK] 45ms
+2026-07-08T12:09:06.610+02:00 DEBUG 28104 --- [http-nio-8081-exec-10] com.jobsearcher.config.LoggingAspect     : ← GET /api/skills/gap [OK] 20ms
+2026-07-08T12:09:11.003+02:00 DEBUG 28104 --- [http-nio-8081-exec-2] com.jobsearcher.config.LoggingAspect     : ← GET /api/skills/gap [OK] 14ms
+2026-07-08T12:09:11.106+02:00 DEBUG 28104 --- [http-nio-8081-exec-4] com.jobsearcher.config.LoggingAspect     : ← GET /api/skills/gap [OK] 16ms
+2026-07-08T12:09:14.751+02:00 DEBUG 28104 --- [http-nio-8081-exec-6] com.jobsearcher.config.LoggingAspect     : ← GET /api/skills/gap [OK] 23ms
+2026-07-08T12:09:24.708+02:00 DEBUG 28104 --- [http-nio-8081-exec-8] com.jobsearcher.config.LoggingAspect     : ← PUT /api/profile [OK] 21ms

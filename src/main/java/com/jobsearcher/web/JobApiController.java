@@ -1,5 +1,6 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.SearchRunManager;
@@ -7,7 +8,9 @@ import com.jobsearcher.manager.StagingJobManager;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.scraper.JobScraper;
+import com.jobsearcher.service.CvMatchService;
 import com.jobsearcher.service.JobSearchAgentService;
+import com.jobsearcher.service.PreferredMatchService;
 import com.jobsearcher.service.VacancySpecService;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
@@ -26,6 +29,7 @@ import java.util.Map;
 public class JobApiController {
 
     private static final DateTimeFormatter LAST_RUN_FMT = DateTimeFormatter.ofPattern("dd/MM-HH:mm");
+    private static final String PARSE_SCORE_KEY = "parse_score_enabled";
 
     private final JobSearchAgentService agentService;
     private final JobPostingManager jobPostingManager;
@@ -33,6 +37,9 @@ public class JobApiController {
     private final StagingJobManager stagingJobManager;
     private final SearchRunManager searchRunManager;
     private final JsPropertyManager jsPropertyManager;
+    private final FilterStateManager filterStateManager;
+    private final PreferredMatchService preferredMatchService;
+    private final CvMatchService cvMatchService;
     private final List<JobScraper> scrapers;
 
     public JobApiController(JobSearchAgentService agentService,
@@ -41,6 +48,9 @@ public class JobApiController {
                             StagingJobManager stagingJobManager,
                             SearchRunManager searchRunManager,
                             JsPropertyManager jsPropertyManager,
+                            FilterStateManager filterStateManager,
+                            PreferredMatchService preferredMatchService,
+                            CvMatchService cvMatchService,
                             List<JobScraper> scrapers) {
         this.agentService = agentService;
         this.jobPostingManager = jobPostingManager;
@@ -48,17 +58,40 @@ public class JobApiController {
         this.stagingJobManager = stagingJobManager;
         this.searchRunManager = searchRunManager;
         this.jsPropertyManager = jsPropertyManager;
+        this.filterStateManager = filterStateManager;
+        this.preferredMatchService = preferredMatchService;
+        this.cvMatchService = cvMatchService;
         this.scrapers = scrapers;
     }
 
     @PostMapping("/search")
     public Map<String, Object> triggerSearch() {
         var result = agentService.runSearch(true);
+        autoEnqueueMatchingScore(result.newlySavedJobs());
         return Map.of(
                 "newJobs", result.newJobs(),
                 "deletedJobs", result.deletedJobs(),
                 "unknownLocations", result.unknownLocations()
         );
+    }
+
+    // If "parse score" is enabled, auto-queue CV-match scoring for every newly discovered
+    // vacancy that matches at least one preferred (Include) filter value.
+    private void autoEnqueueMatchingScore(List<JobPosting> newlySavedJobs) {
+        if (newlySavedJobs.isEmpty() || !isParseScoreEnabled()) return;
+        FilterStateManager.AllFilterStates preferredFilters = filterStateManager.loadAll();
+        for (JobPosting job : newlySavedJobs) {
+            if (preferredMatchService.matchesAnyPreferred(job, preferredFilters)) {
+                cvMatchService.enqueue(job.getJobId());
+            }
+        }
+    }
+
+    private boolean isParseScoreEnabled() {
+        return jsPropertyManager.findById(PARSE_SCORE_KEY)
+                .map(JsProperty::getValue)
+                .map(v -> !"false".equals(v))
+                .orElse(true);
     }
 
     @GetMapping("/unprocessed")
@@ -101,6 +134,7 @@ public class JobApiController {
         JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setRecruiter(body.get("recruiter"));
+        job.setLastModifiedAt(LocalDateTime.now());
         jobPostingManager.save(job);
     }
 
@@ -110,6 +144,7 @@ public class JobApiController {
         JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setAppliedAt(LocalDateTime.now());
+        job.setLastModifiedAt(LocalDateTime.now());
         jobPostingManager.save(job);
     }
 
@@ -119,6 +154,7 @@ public class JobApiController {
         JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setDismissed(true);
+        job.setLastModifiedAt(LocalDateTime.now());
         jobPostingManager.save(job);
     }
 
@@ -147,16 +183,6 @@ public class JobApiController {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_IMPLEMENTED,
                         "Single-job refresh not supported for source: " + existing.getSource()));
 
-        existing.setTitle(fresh.getTitle());
-        if (fresh.getCompany() != null) existing.setCompany(fresh.getCompany());
-        if (fresh.getSalary() != null)  existing.setSalary(fresh.getSalary());
-        existing.setUrl(fresh.getUrl());
-        if (fresh.getSkills() != null)  existing.setSkills(fresh.getSkills());
-        if (fresh.getLocations() != null && !fresh.getLocations().isEmpty())
-            existing.setLocations(fresh.getLocations());
-        if (fresh.getDescription() != null) existing.setDescription(fresh.getDescription());
-        if (fresh.getPostedAtLabel() != null) existing.setPostedAtLabel(fresh.getPostedAtLabel());
-
-        return jobPostingManager.save(existing);
+        return jobPostingManager.refreshJobInPlace(existing, fresh);
     }
 }

@@ -3,7 +3,21 @@
 import { escapeHtml, renderJobRow, adaptPagination } from './utils.js';
 
 let lastRowContext = typeof window._columnVisibility !== 'undefined'
-    ? { columnVisibility: window._columnVisibility, preferredHighlightSet: new Set(), preferredTitleJobIds: new Set(), preferredNames: null, refreshableSources: new Set() }
+    ? {
+        columnVisibility: window._columnVisibility,
+        preferredHighlightSet: new Set(window._preferredHighlightJobIds  || []),
+        preferredTitleJobIds:  new Set(window._preferredTitleMatchJobIds || []),
+        preferredNames: {
+            companies:        new Set((window._preferredNames || {}).companies        || []),
+            locations:        new Set((window._preferredNames || {}).locations        || []),
+            skills:           new Set((window._preferredNames || {}).skills           || []),
+            excludedLocations: new Set((window._preferredNames || {}).excludedLocations || [])
+        },
+        preferredTitleNames: window._preferredTitleNames || [],
+        refreshableSources:  new Set(window._refreshableSources || []),
+        cvMatchQueuedJobIds: new Set(window._cvMatchQueuedJobIds || []),
+        cvMatchQueueTooltips: window._cvMatchQueueTooltips || {}
+      }
     : null;
 export function getLastRowContext() { return lastRowContext; }
 
@@ -134,6 +148,27 @@ export async function compactVacancies(days) {
     return fetch('/api/jobs/compact?days=' + encodeURIComponent(days), {method: 'POST'});
 }
 
+export async function requestCvMatch(jobId) {
+    return fetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
+}
+
+export async function getCvMatchStatus(jobId) {
+    const resp = await fetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId));
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
+export async function getCvMatchQueue() {
+    const resp = await fetch('/api/jobs/cv-match/queue');
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
+export async function clearCvMatch(jobId) {
+    const resp = await fetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+}
+
 function showUnknownLocationsModal(locations, onOk) {
     const existing = document.getElementById('unknownLocationsModal');
     if (existing) existing.remove();
@@ -190,13 +225,28 @@ export async function fetchTranslatePrompts() {
     return await resp.json();
 }
 
+// Polls a `{status: 'PENDING'|'DONE'|'FAILED', ...}` endpoint (the persisted Gemini request
+// queue) until the request leaves PENDING, then returns the final body as-is.
+export async function pollGeminiRequest(statusUrl, {intervalMs = 1000, timeoutMs = 120000} = {}) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        const resp = await fetch(statusUrl);
+        const data = await resp.json();
+        if (data.status !== 'PENDING') return data;
+        await new Promise(r => setTimeout(r, intervalMs));
+    }
+    return {error: 'Timed out waiting for Gemini response'};
+}
+
 export async function translateText(text, promptKey) {
     const resp = await fetch('/api/translate', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({text, promptKey})
     });
-    return await resp.json();
+    const data = await resp.json();
+    if (!resp.ok) return data;
+    return await pollGeminiRequest(`/api/translate/${data.id}`);
 }
 
 export async function loadNotes() {
@@ -330,6 +380,8 @@ export async function refreshVacanciesTable(page = 0) {
         if (!resp.ok) return;
         const data = await resp.json();
 
+        if (data.cvMatchThresholds) window._cvMatchThresholds = data.cvMatchThresholds;
+
         const tbody = document.querySelector('tbody');
         tbody.innerHTML = '';
         if (data.jobs.content.length === 0) {
@@ -347,8 +399,10 @@ export async function refreshVacanciesTable(page = 0) {
                 excludedLocations: new Set(data.excludedLocationNames  || [])
             };
             const refreshableSources = new Set(data.refreshableSources || []);
-            data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds, null, refreshableSources)));
-            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility, refreshableSources };
+            const cvMatchQueuedJobIds = new Set(data.cvMatchQueuedJobIds || []);
+            const cvMatchQueueTooltips = data.cvMatchQueueTooltips || {};
+            data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds, null, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips)));
+            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, preferredTitleNames: data.preferredTitleNames || [] };
         }
 
         const statsEl = document.getElementById('vacanciesStats');

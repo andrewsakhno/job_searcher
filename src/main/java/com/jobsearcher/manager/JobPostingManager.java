@@ -38,6 +38,25 @@ public class JobPostingManager {
         return repository.save(job);
     }
 
+    /**
+     * Merges a freshly-scraped {@link JobPosting} into an existing persisted one, preserving
+     * fields the scraper doesn't return (id, jobId, applied/dismissed state, etc.) and skipping
+     * null/empty fresh values so a partial scrape never clears existing data.
+     */
+    public JobPosting refreshJobInPlace(JobPosting existing, JobPosting fresh) {
+        existing.setTitle(fresh.getTitle());
+        if (fresh.getCompany() != null) existing.setCompany(fresh.getCompany());
+        if (fresh.getSalary() != null)  existing.setSalary(fresh.getSalary());
+        existing.setUrl(fresh.getUrl());
+        if (fresh.getSkills() != null)  existing.setSkills(fresh.getSkills());
+        if (fresh.getLocations() != null && !fresh.getLocations().isEmpty())
+            existing.setLocations(fresh.getLocations());
+        if (fresh.getDescription() != null) existing.setDescription(fresh.getDescription());
+        if (fresh.getPostedAtLabel() != null) existing.setPostedAtLabel(fresh.getPostedAtLabel());
+        existing.setLastModifiedAt(java.time.LocalDateTime.now());
+        return repository.save(existing);
+    }
+
     public Page<JobPosting> findAll(Specification<JobPosting> spec, Pageable pageable) {
         return repository.findAll(spec, pageable);
     }
@@ -53,6 +72,14 @@ public class JobPostingManager {
         }
         repository.deleteAll(toArchive);
         return toArchive.size();
+    }
+
+    public List<JobPosting> findSyncDelta(java.time.LocalDateTime since) {
+        return repository.findSyncDelta(since);
+    }
+
+    public List<JobPosting> findAll() {
+        return repository.findAll();
     }
 
     public Optional<ArchivedJobPosting> findArchivedByJobId(String jobId) {
@@ -77,5 +104,13 @@ public class JobPostingManager {
 
     public List<String> findDistinctSkills(String keyword) {
         return repository.findDistinctSkills(keyword);
+    }
+
+    public List<String> findActiveSkillTokens() {
+        return repository.findActiveSkillTokens();
+    }
+
+    public List<String> findSkillTokensDiscoveredSince(java.time.LocalDateTime since) {
+        return repository.findSkillTokensDiscoveredSince(since);
     }
 }

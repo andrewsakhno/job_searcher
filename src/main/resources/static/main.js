@@ -150,6 +150,29 @@ async function initSearchDivider() {
     handle.addEventListener('pointercancel', onDragEnd);
 }
 
+const PARSE_SCORE_KEY = 'parse_score_enabled';
+
+async function initParseScoreToggle() {
+    const toggle = document.getElementById('parseScoreToggle');
+    if (!toggle) return;
+
+    try {
+        const resp = await fetch('/api/properties/kv/' + PARSE_SCORE_KEY);
+        if (resp.ok) {
+            const data = await resp.json();
+            toggle.checked = data.value !== 'false';
+        }
+    } catch (e) {}
+
+    toggle.addEventListener('change', () => {
+        fetch('/api/properties/kv/' + PARSE_SCORE_KEY, {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({value: String(toggle.checked)})
+        }).catch(() => {});
+    });
+}
+
 function initKeywordInput() {
     const input = document.querySelector('#keywordForm input[name="keyword"]');
     const form = document.getElementById('keywordForm');
@@ -186,6 +209,24 @@ function initRefreshButtons() {
             const existingRow = document.getElementById('row-' + jobId);
             if (existingRow) {
                 const ctx = getLastRowContext();
+                if (ctx?.preferredNames) {
+                    const ageDays = job.discoveredEpochMs
+                        ? Math.floor((Date.now() - job.discoveredEpochMs) / 86400000) : 999;
+                    const prefTitles = ctx.preferredTitleNames || [];
+                    const titleLower = (job.title || '').toLowerCase();
+                    const locTokens  = job.locations || [];
+                    const skillNames = job.skills ? job.skills.split(',').map(s => s.trim().toLowerCase()) : [];
+                    const isPreferred =
+                        (ctx.preferredNames.companies.size && ctx.preferredNames.companies.has(job.company)) ||
+                        (ctx.preferredNames.locations.size && locTokens.some(l => ctx.preferredNames.locations.has(l))) ||
+                        (prefTitles.length && prefTitles.some(t => titleLower.includes(t.toLowerCase()))) ||
+                        (ctx.preferredNames.skills.size && skillNames.some(s => ctx.preferredNames.skills.has(s)));
+                    if (isPreferred && ageDays <= 3) ctx.preferredHighlightSet.add(job.jobId);
+                    else ctx.preferredHighlightSet.delete(job.jobId);
+                    const matchesTitle = prefTitles.length > 0 && prefTitles.some(t => titleLower.includes(t.toLowerCase()));
+                    if (matchesTitle) ctx.preferredTitleJobIds.add(job.jobId);
+                    else ctx.preferredTitleJobIds.delete(job.jobId);
+                }
                 const newRow = renderJobRow(
                     job,
                     ctx?.preferredHighlightSet ?? new Set(),
@@ -193,7 +234,9 @@ function initRefreshButtons() {
                     ctx?.columnVisibility      ?? null,
                     ctx?.preferredTitleJobIds  ?? new Set(),
                     null,
-                    ctx?.refreshableSources    ?? new Set()
+                    ctx?.refreshableSources    ?? new Set(),
+                    ctx?.cvMatchQueuedJobIds   ?? new Set(),
+                    ctx?.cvMatchQueueTooltips  ?? {}
                 );
                 existingRow.replaceWith(newRow);
             }
@@ -281,6 +324,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     initSearchDivider();
     initKeywordInput();
+    initParseScoreToggle();
 });
 
 // Make triggerSearch globally accessible for inline onclick handler

@@ -59,6 +59,8 @@ public class FilterStateManager {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    public record SyncFilterEntry(String filterType, String value, boolean preferred, LocalDateTime updatedAt) {}
+
     private record FilterRow(String value, boolean preferred) {}
 
     public record AllFilterStates(
@@ -168,6 +170,54 @@ public class FilterStateManager {
             case "actions"   -> merge(actionsRepo,   csv, updatedAt, preferred, FilterActions::new);
         }
         return fs;
+    }
+
+    public List<SyncFilterEntry> loadAllForSync() {
+        List<SyncFilterEntry> result = new ArrayList<>();
+        jdbcTemplate.query("""
+                SELECT 'titles'    AS fn, value, preferred, updated_at FROM filter_titles
+                UNION ALL SELECT 'skills',    value, preferred, updated_at FROM filter_skills
+                UNION ALL SELECT 'locations', value, preferred, updated_at FROM filter_locations
+                UNION ALL SELECT 'companies', value, preferred, updated_at FROM filter_companies
+                UNION ALL SELECT 'sources',   value, preferred, updated_at FROM filter_sources
+                UNION ALL SELECT 'actions',   value, preferred, updated_at FROM filter_actions
+                """,
+            rs -> {
+                LocalDateTime updatedAt = rs.getTimestamp("updated_at") != null
+                    ? rs.getTimestamp("updated_at").toLocalDateTime() : null;
+                result.add(new SyncFilterEntry(
+                    rs.getString("fn"),
+                    rs.getString("value"),
+                    rs.getBoolean("preferred"),
+                    updatedAt));
+            });
+        return result;
+    }
+
+    public void addOrUpdateEntry(String filterName, String value, boolean preferred, LocalDateTime addedAt) {
+        LocalDateTime ts = addedAt != null ? addedAt : LocalDateTime.now();
+        switch (filterName) {
+            case "titles"    -> upsertPreferred(titlesRepo,    value, preferred, ts, FilterTitles::new);
+            case "skills"    -> upsertPreferred(skillsRepo,    value, preferred, ts, FilterSkills::new);
+            case "locations" -> upsertPreferred(locationsRepo, value, preferred, ts, FilterLocations::new);
+            case "companies" -> upsertPreferred(companiesRepo, value, preferred, ts, FilterCompanies::new);
+            case "sources"   -> upsertPreferred(sourcesRepo,   value, preferred, ts, FilterSources::new);
+            case "actions"   -> upsertPreferred(actionsRepo,   value, preferred, ts, FilterActions::new);
+        }
+    }
+
+    private <T extends AbstractFilterState> void upsertPreferred(
+            JpaRepository<T, String> repo, String value, boolean preferred,
+            LocalDateTime ts, BiFunction<String, LocalDateTime, T> factory) {
+        Optional<T> existing = repo.findById(value);
+        if (existing.isEmpty()) {
+            T e = factory.apply(value, ts);
+            e.setPreferred(preferred);
+            repo.save(e);
+        } else if (existing.get().isPreferred() != preferred) {
+            existing.get().setPreferred(preferred);
+            repo.save(existing.get());
+        }
     }
 
     public void deleteAll() {

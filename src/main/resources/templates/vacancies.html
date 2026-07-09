@@ -22,6 +22,11 @@
             <span id="newJobsIndicator" class="d-none align-items-center gap-1 small fw-semibold text-warning">
                 💡 <span id="newJobsCount"></span>
             </span>
+            <a href="/profile" class="btn btn-outline-light">Profile</a>
+            <div class="form-check form-switch text-light mb-0" title="Auto-run CV-match scoring on new preferred-matching vacancies found by Search">
+                <input class="form-check-input" type="checkbox" role="switch" id="parseScoreToggle" checked>
+                <label class="form-check-label small" for="parseScoreToggle">Parse score</label>
+            </div>
             <button id="searchBtn" class="btn btn-success" onclick="triggerSearch()">
                 <span id="searchSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
                 Search Vacancies
@@ -55,6 +60,7 @@
                 <span id="tempFiltersStatus" class="small text-warning" style="display: none;">
                     (showing all + unmatched greyed out)
                 </span>
+                <span id="cvMatchQueueSummary" class="small text-secondary d-none"></span>
             </div>
 
             <!-- Filter buttons — click to open draggable popup with pills -->
@@ -78,6 +84,9 @@
                             data-filter="companies" data-popup="companiesFilterPopup">Companies: +0 | -0</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
                             data-filter="locations" data-popup="locationsFilterPopup">Locations: +0 | -0</button>
+                    <a href="/analytics" class="btn btn-sm btn-outline-secondary">Analytics</a>
+                    <a href="/cv" class="btn btn-sm btn-outline-secondary">Key points from CV</a>
+                    <a href="/gemini-config" class="btn btn-sm btn-outline-secondary">Gemini config</a>
                 </div>
             </div>
 
@@ -220,6 +229,15 @@
                             <div class="mt-1">
                                 <button type="button" class="title-filter-btn"
                                         th:attr="data-title=${job.title}" title="Add to filter">&#9660;</button>
+                                <button type="button" class="cv-match-btn"
+                                        th:with="cvQueued=${cvMatchQueuedJobIds.contains(job.jobId)}"
+                                        th:classappend="${cvQueued} ? ' waiting' : (${job.cvMatchScore != null} ? (${job.cvMatchScore > cvMatchThresholdGreen} ? ' score-green' : (${job.cvMatchScore > cvMatchThresholdYellowLow and job.cvMatchScore < cvMatchThresholdYellowHigh} ? ' score-yellow' : ' score-red')) : '')"
+                                        th:attr="data-id=${job.jobId}"
+                                        th:title="${cvQueued} ? ${cvMatchQueueTooltips.get(job.jobId)} : 'CV match score'">
+                                    <i th:if="${cvQueued}" class="bi bi-hourglass-split"></i>
+                                    <i th:if="${!cvQueued and job.cvMatchScore == null}" class="bi bi-percent"></i>
+                                    <span th:if="${!cvQueued and job.cvMatchScore != null}" th:text="${job.cvMatchScore + '%'}"></span>
+                                </button>
                             </div>
                         </td>
                         <td class="clickable-company" th:attr="data-company=${job.company}">
@@ -442,6 +460,23 @@
 
 <script th:inline="javascript">
     window._columnVisibility = /*[[${columnVisibility}]]*/ {};
+    window._preferredNames = {
+        companies: /*[[${preferredCompanyNames}]]*/ [],
+        locations: /*[[${preferredLocationNames}]]*/ [],
+        skills: /*[[${preferredSkillNames}]]*/ [],
+        excludedLocations: /*[[${excludedLocationNames}]]*/ []
+    };
+    window._preferredTitleNames    = /*[[${preferredTitleNames}]]*/ [];
+    window._preferredHighlightJobIds  = /*[[${preferredHighlightJobIds}]]*/ [];
+    window._preferredTitleMatchJobIds = /*[[${preferredTitleMatchJobIds}]]*/ [];
+    window._refreshableSources     = /*[[${refreshableSources}]]*/ [];
+    window._cvMatchQueuedJobIds    = /*[[${cvMatchQueuedJobIds}]]*/ [];
+    window._cvMatchQueueTooltips   = /*[[${cvMatchQueueTooltips}]]*/ {};
+    window._cvMatchThresholds      = {
+        green: /*[[${cvMatchThresholdGreen}]]*/ 80,
+        yellowLow: /*[[${cvMatchThresholdYellowLow}]]*/ 40,
+        yellowHigh: /*[[${cvMatchThresholdYellowHigh}]]*/ 60
+    };
 </script>
 <script type="module">
     import './utils.js';
@@ -449,6 +484,7 @@
     import './notes.js';
     import './filters.js';
     import './main.js';
+    import './cv-match.js';
     import './temp-filters.js';
 </script>
 </body>

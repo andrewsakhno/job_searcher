@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -30,7 +31,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 @Service
 public class JobSearchAgentService {
 
-    public record SearchResult(int newJobs, int deletedJobs, Set<String> unknownLocations) {}
+    public record SearchResult(int newJobs, int deletedJobs, Set<String> unknownLocations,
+                                List<JobPosting> newlySavedJobs) {}
 
     private static final Logger log = LoggerFactory.getLogger(JobSearchAgentService.class);
 
@@ -152,7 +154,8 @@ public class JobSearchAgentService {
 
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
 
-        int newJobs = drainStaging();
+        List<JobPosting> newlySavedJobs = new ArrayList<>();
+        int newJobs = drainStaging(newlySavedJobs);
         Set<String> unknownLocations = locationNormalizationService.drainUnknown();
 
         int deletedJobs = 0;
@@ -163,7 +166,7 @@ public class JobSearchAgentService {
             log.info("Cleanup: deleted {} job_postings older than {} days.", deletedJobs, retentionDays);
         }
 
-        return new SearchResult(newJobs, deletedJobs, unknownLocations);
+        return new SearchResult(newJobs, deletedJobs, unknownLocations, newlySavedJobs);
     }
 
     private void runOne(JobScraper scraper, LocalDateTime runAt) {
@@ -185,7 +188,7 @@ public class JobSearchAgentService {
         }
     }
 
-    private int drainStaging() {
+    private int drainStaging(List<JobPosting> newlySavedJobs) {
         AtomicInteger savedTotal = new AtomicInteger();
         int candidatesTotal = 0;
 
@@ -222,6 +225,7 @@ public class JobSearchAgentService {
                 }
                 repository.save(job);
                 telegramService.sendJobNotification(job);
+                newlySavedJobs.add(job);
                 savedFromThis++;
             }
             savedTotal.addAndGet(savedFromThis);

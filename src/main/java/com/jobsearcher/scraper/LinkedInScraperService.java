@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -146,6 +147,9 @@ public class LinkedInScraperService implements JobScraper {
             return descEl != null ? descEl.text() : "";
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return "";
+        } catch (IOException e) {
+            log.warn("LinkedIn: description fetch failed for [{}]: {}", jobUrl, e.getMessage());
             return "";
         } catch (Exception e) {
             log.warn("LinkedIn: failed to fetch description for [{}]", jobUrl, e);

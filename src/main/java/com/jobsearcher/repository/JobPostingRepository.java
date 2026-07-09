@@ -79,6 +79,27 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
             """)
     List<String> findDistinctSkills(@Param("keyword") String keyword);
 
+    @Query("""
+            SELECT s FROM JobPosting j
+            JOIN j.skillList s
+            WHERE (j.dismissed IS NULL OR j.dismissed = false)
+              AND s IS NOT NULL AND s <> ''
+            """)
+    List<String> findActiveSkillTokens();
+
+    @Query("""
+            SELECT s FROM JobPosting j
+            JOIN j.skillList s
+            WHERE j.discoveredAt >= :since
+              AND s IS NOT NULL AND s <> ''
+            """)
+    List<String> findSkillTokensDiscoveredSince(@Param("since") LocalDateTime since);
+
+    @Query("SELECT j FROM JobPosting j WHERE j.discoveredAt > :since " +
+           "OR (j.lastModifiedAt IS NOT NULL AND j.lastModifiedAt > :since) " +
+           "OR (j.cvMatchComputedAt IS NOT NULL AND j.cvMatchComputedAt > :since)")
+    List<JobPosting> findSyncDelta(@Param("since") LocalDateTime since);
+
     @Modifying
     @Transactional
     @Query(value = """

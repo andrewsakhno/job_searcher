@@ -32,7 +32,9 @@ public class NoteApiController {
         note.setText((String) body.getOrDefault("text", ""));
         if (body.get("width") != null) note.setWidth(((Number) body.get("width")).intValue());
         if (body.get("height") != null) note.setHeight(((Number) body.get("height")).intValue());
-        note.setCreatedAt(LocalDateTime.now());
+        LocalDateTime now = LocalDateTime.now();
+        note.setCreatedAt(now);
+        note.setUpdatedAt(now);
         return noteManager.save(note);
     }
 
@@ -44,6 +46,7 @@ public class NoteApiController {
         if (body.containsKey("text")) note.setText((String) body.get("text"));
         if (body.get("width") != null) note.setWidth(((Number) body.get("width")).intValue());
         if (body.get("height") != null) note.setHeight(((Number) body.get("height")).intValue());
+        note.setUpdatedAt(LocalDateTime.now());
         noteManager.save(note);
     }
 

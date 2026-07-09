@@ -16,6 +16,7 @@ import org.springframework.web.client.RestTemplate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.StreamSupport;
 
 @Service
@@ -37,6 +38,36 @@ public class RocketJobsScraperService implements JobScraper {
         this.properties    = properties;
         this.restTemplate  = restTemplate;
         this.objectMapper  = objectMapper;
+    }
+
+    @Override
+    public boolean isRefreshAvailable() {
+        return true;
+    }
+
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        String slug = url.replace(BASE_URL + "/oferta-pracy/", "");
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+            headers.set("Accept", "application/json");
+            headers.set("Referer", url);
+
+            ResponseEntity<String> resp = restTemplate.exchange(
+                    OFFERS_URL + "/" + slug, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+
+            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
+                log.warn("RocketJobs refresh: HTTP {} for {}", resp.getStatusCode(), slug);
+                return Optional.empty();
+            }
+
+            JsonNode node = objectMapper.readTree(resp.getBody());
+            return Optional.ofNullable(parseOffer(node));
+        } catch (Exception e) {
+            log.error("RocketJobs refresh: failed to fetch {}", slug, e);
+            return Optional.empty();
+        }
     }
 
     @Override
@@ -110,7 +141,8 @@ public class RocketJobsScraperService implements JobScraper {
     }
 
     private JobPosting parseOffer(JsonNode node) {
-        String guid  = node.path("guid").asText(null);
+        // list endpoint returns "guid"; single-offer detail endpoint returns "id" instead
+        String guid  = node.path("guid").asText(node.path("id").asText(null));
         String title = node.path("title").asText(null);
         if (guid == null || guid.isBlank() || title == null || title.isBlank()) {
             log.debug("RocketJobs: skipping offer — missing guid/title (guid={}, title={})", guid, title);
@@ -144,6 +176,7 @@ public class RocketJobsScraperService implements JobScraper {
         job.setSource("RocketJobs");
         job.setSalary(salary);
         job.setSkills(skills);
+        job.setDescription(node.path("body").asText(null));
         job.setDiscoveredAt(LocalDateTime.now());
         job.setNotified(false);
         return job;

@@ -191,6 +191,24 @@ th .col-filter-btn.active { color: #ffc107; }
 .title-filter-btn:hover { opacity: 1; }
 .title-include-btn { background: #198754; color: #fff; }
 .title-exclude-btn { background: #dc3545; color: #fff; }
+.cv-match-btn {
+    font-size: 0.85rem;
+    padding: 2px 6px;
+    line-height: 1.2;
+    border-radius: 3px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    vertical-align: middle;
+    margin-left: 3px;
+    background: #adb5bd;
+    color: #fff;
+    transition: background-color 0.15s;
+}
+.cv-match-btn:hover { background: #868e96; }
+.cv-match-btn.waiting { background: #6c757d; cursor: default; }
+.cv-match-btn.score-green { background: #198754; }
+.cv-match-btn.score-yellow { background: #ffc107; color: #212529; }
+.cv-match-btn.score-red { background: #dc3545; }
 .skill-filter-pill {
     display: inline-flex;
     align-items: center;

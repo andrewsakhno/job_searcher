@@ -16,6 +16,7 @@ public class JobSearcherProperties {
     private Cleanup cleanup = new Cleanup();
     private Scrapers scrapers = new Scrapers();
     private Translate translate = new Translate();
+    private Sync sync = new Sync();
     private Map<String, List<String>> locationNormalization = new LinkedHashMap<>();
 
     public Telegram getTelegram() { return telegram; }
@@ -32,6 +33,9 @@ public class JobSearcherProperties {
 
     public Translate getTranslate() { return translate; }
     public void setTranslate(Translate translate) { this.translate = translate; }
+
+    public Sync getSync() { return sync; }
+    public void setSync(Sync sync) { this.sync = sync; }
 
     public Map<String, List<String>> getLocationNormalization() { return locationNormalization; }
     public void setLocationNormalization(Map<String, List<String>> m) { this.locationNormalization = m; }
@@ -139,6 +143,11 @@ public class JobSearcherProperties {
 
         public ScraperConfig getIndeed() { return indeed; }
         public void setIndeed(ScraperConfig indeed) { this.indeed = indeed; }
+
+        private ScraperConfig jobboardspace = new ScraperConfig();
+
+        public ScraperConfig getJobboardspace() { return jobboardspace; }
+        public void setJobboardspace(ScraperConfig jobboardspace) { this.jobboardspace = jobboardspace; }
     }
 
     public static class ScraperConfig {
@@ -173,6 +182,13 @@ public class JobSearcherProperties {
 
         public Map<String, PromptConfig> getPrompts() { return prompts; }
         public void setPrompts(Map<String, PromptConfig> prompts) { this.prompts = prompts; }
+    }
+
+    public static class Sync {
+        private int port = 8765;
+
+        public int getPort() { return port; }
+        public void setPort(int port) { this.port = port; }
     }
 
     public static class PromptConfig {

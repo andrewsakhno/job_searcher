@@ -1,0 +1,59 @@
+package com.jobsearcher.android.db.dao;
+
+import androidx.lifecycle.LiveData;
+import androidx.room.Dao;
+import androidx.room.Insert;
+import androidx.room.OnConflictStrategy;
+import androidx.room.Query;
+import androidx.room.Update;
+
+import com.jobsearcher.android.db.entity.VacancyEntity;
+
+import java.util.List;
+
+@Dao
+public interface VacancyDao {
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    void upsertAll(List<VacancyEntity> vacancies);
+
+    @Update
+    void update(VacancyEntity vacancy);
+
+    @Query("SELECT * FROM vacancies WHERE " +
+           "(:keyword = '' OR LOWER(title) LIKE '%' || LOWER(:keyword) || '%' " +
+           "OR LOWER(company) LIKE '%' || LOWER(:keyword) || '%') " +
+           "ORDER BY discovered_at DESC")
+    LiveData<List<VacancyEntity>> searchLive(String keyword);
+
+    @Query("SELECT * FROM vacancies WHERE " +
+           "(:keyword = '' OR LOWER(title) LIKE '%' || LOWER(:keyword) || '%' " +
+           "OR LOWER(company) LIKE '%' || LOWER(:keyword) || '%') " +
+           "ORDER BY discovered_at DESC")
+    List<VacancyEntity> searchOnce(String keyword);
+
+    @Query("SELECT COUNT(*) FROM vacancies")
+    int countAll();
+
+    @Query("SELECT COUNT(*) FROM vacancies WHERE job_id IN (:jobIds)")
+    int countExistingByJobIds(List<String> jobIds);
+
+    @Query("SELECT * FROM vacancies WHERE job_id = :jobId LIMIT 1")
+    VacancyEntity findByJobId(String jobId);
+
+    @Query("SELECT * FROM vacancies WHERE " +
+           "pending_applied_at IS NOT NULL OR pending_dismiss = 1 OR pending_recruiter IS NOT NULL")
+    List<VacancyEntity> findPendingStatusUpdates();
+
+    @Query("UPDATE vacancies SET applied_at = :appliedAt, pending_applied_at = :appliedAt WHERE job_id = :jobId")
+    void applyVacancy(String jobId, String appliedAt);
+
+    @Query("UPDATE vacancies SET dismissed = 1, pending_dismiss = 1 WHERE job_id = :jobId")
+    void dismissVacancy(String jobId);
+
+    @Query("UPDATE vacancies SET pending_applied_at = NULL, pending_dismiss = NULL, pending_recruiter = NULL WHERE job_id = :jobId")
+    void clearPending(String jobId);
+
+    @Query("DELETE FROM vacancies")
+    void deleteAll();
+}

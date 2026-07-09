@@ -1,0 +1,91 @@
+package com.jobsearcher.android.ui.notes;
+
+import android.os.Bundle;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.Fragment;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+
+import com.google.android.material.floatingactionbutton.FloatingActionButton;
+import com.jobsearcher.android.R;
+import com.jobsearcher.android.db.AppDatabase;
+import com.jobsearcher.android.db.entity.NoteEntity;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+
+public class NotesFragment extends Fragment implements NoteAdapter.NoteListener {
+
+    private NoteAdapter adapter;
+    private AppDatabase db;
+
+    @Nullable
+    @Override
+    public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container,
+                             @Nullable Bundle savedInstanceState) {
+        return inflater.inflate(R.layout.fragment_notes, container, false);
+    }
+
+    @Override
+    public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
+        super.onViewCreated(view, savedInstanceState);
+        db = AppDatabase.get(requireContext());
+
+        adapter = new NoteAdapter();
+        adapter.setListener(this);
+
+        RecyclerView rv = view.findViewById(R.id.rv_notes);
+        rv.setLayoutManager(new LinearLayoutManager(requireContext()));
+        rv.setAdapter(adapter);
+
+        db.noteDao().allActiveLive().observe(getViewLifecycleOwner(),
+            notes -> adapter.setItems(notes));
+
+        FloatingActionButton fab = view.findViewById(R.id.fab_add_note);
+        fab.setOnClickListener(v -> addNote());
+    }
+
+    private void addNote() {
+        Executors.newSingleThreadExecutor().execute(() -> {
+            NoteEntity note = new NoteEntity();
+            note.androidId = UUID.randomUUID().toString();
+            note.text = "";
+            String now = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+            note.createdAt = now;
+            note.updatedAt = now;
+            note.pendingUpsert = true;
+            note.pendingDelete = false;
+            db.noteDao().insert(note);
+        });
+    }
+
+    @Override
+    public void onSave(NoteEntity note, String text) {
+        Executors.newSingleThreadExecutor().execute(() -> {
+            note.text = text;
+            note.updatedAt = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+            note.pendingUpsert = true;
+            db.noteDao().update(note);
+        });
+    }
+
+    @Override
+    public void onDelete(NoteEntity note) {
+        Executors.newSingleThreadExecutor().execute(() -> {
+            if (note.webappId != null) {
+                note.pendingDelete = true;
+                note.pendingUpsert = false;
+                db.noteDao().update(note);
+            } else {
+                db.noteDao().deleteByLocalId(note.localId);
+            }
+        });
+    }
+}

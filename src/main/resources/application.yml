@@ -8,6 +8,9 @@ server:
   port: 8080
 
 job-searcher:
+  sync:
+    port: 8765
+
   telegram:
     token: ${TELEGRAM_BOT_TOKEN:}
     chat-id: ${TELEGRAM_CHAT_ID:}
@@ -93,6 +96,13 @@ job-searcher:
         # Each URL is an independent search query; add more URLs for broader keyword coverage.
         - "https://www.indeed.com/jobs?q=java+developer&l=Poland"
         - "https://www.indeed.com/jobs?q=java+spring&l=Poland"
+
+    jobboardspace:
+      enabled: false
+      urls:
+        # React SPA backed by Firebase Firestore — uses headless Playwright to render and scrape.
+        # Add ?category=IT or other query params supported by the site's filter UI if needed.
+        - "https://jobboard.space/jobs"
 
   location-normalization:
     Remote:

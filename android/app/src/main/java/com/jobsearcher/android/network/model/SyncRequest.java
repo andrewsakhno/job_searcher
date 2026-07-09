@@ -1,0 +1,13 @@
+package com.jobsearcher.android.network.model;
+
+import com.google.gson.annotations.SerializedName;
+import java.util.List;
+
+public class SyncRequest {
+    @SerializedName("lastSyncAt")            public String lastSyncAt;
+    @SerializedName("vacancyStatusUpdates")  public List<VacancyStatusUpdateDto> vacancyStatusUpdates;
+    @SerializedName("filterAdds")            public List<FilterEntryDto> filterAdds;
+    @SerializedName("filterRemoves")         public List<FilterEntryDto> filterRemoves;
+    @SerializedName("noteUpserts")           public List<NoteDto> noteUpserts;
+    @SerializedName("noteDeletes")           public List<Long> noteDeletes;
+}

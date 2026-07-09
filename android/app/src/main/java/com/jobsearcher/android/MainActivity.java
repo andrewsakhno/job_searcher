@@ -1,0 +1,147 @@
+package com.jobsearcher.android;
+
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.Bundle;
+import android.view.MenuItem;
+import android.view.View;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.fragment.app.Fragment;
+
+import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.android.material.navigation.NavigationBarView;
+import com.jobsearcher.android.network.SyncManager;
+import com.jobsearcher.android.network.SyncScheduler;
+import com.jobsearcher.android.ui.filters.FiltersFragment;
+import com.jobsearcher.android.ui.notes.NotesFragment;
+import com.jobsearcher.android.ui.vacancies.VacanciesFragment;
+
+public class MainActivity extends AppCompatActivity implements SyncManager.SyncListener {
+
+    private SyncManager syncManager;
+    private TextView tvSyncStatus;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        applyWindowInsets();
+
+        tvSyncStatus = findViewById(R.id.tv_sync_status);
+
+        BottomNavigationView bottomNav = findViewById(R.id.bottom_navigation);
+        bottomNav.setOnItemSelectedListener(item -> {
+            Fragment fragment = null;
+            int id = item.getItemId();
+            if (id == R.id.nav_vacancies) fragment = new VacanciesFragment();
+            else if (id == R.id.nav_filters) fragment = new FiltersFragment();
+            else if (id == R.id.nav_notes)   fragment = new NotesFragment();
+            if (fragment != null) {
+                getSupportFragmentManager().beginTransaction()
+                    .replace(R.id.fragment_container, fragment)
+                    .commit();
+                return true;
+            }
+            return false;
+        });
+
+        // Initial fragment
+        getSupportFragmentManager().beginTransaction()
+            .replace(R.id.fragment_container, new VacanciesFragment())
+            .commit();
+
+        syncManager = new SyncManager(this);
+        syncManager.setListener(this);
+
+        // Adaptive background sync loop (ping every 15 min on WiFi → sync; backoff 30/30/60 on failure).
+        SyncScheduler.ensureScheduled(this);
+
+        registerWifiCallback();
+
+        // Manual sync button in toolbar
+        findViewById(R.id.btn_sync).setOnClickListener(v -> {
+            Toast.makeText(this, "Starting sync…", Toast.LENGTH_SHORT).show();
+            requestSync();
+        });
+    }
+
+    /**
+     * Target API 35 forces edge-to-edge, so content draws under the status bar (covering
+     * the notification panel) and the navigation bar. Pad the toolbar down by the status-bar
+     * inset and the bottom nav up by the navigation-bar inset. The inset is 0 on devices that
+     * don't draw edge-to-edge, so the original 8dp toolbar padding is preserved there.
+     */
+    private void applyWindowInsets() {
+        final int basePad = Math.round(8 * getResources().getDisplayMetrics().density);
+
+        View toolbar = findViewById(R.id.toolbar_area);
+        ViewCompat.setOnApplyWindowInsetsListener(toolbar, (v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            v.setPadding(basePad, bars.top + basePad, basePad, basePad);
+            return insets;
+        });
+
+        View bottomNav = findViewById(R.id.bottom_navigation);
+        ViewCompat.setOnApplyWindowInsetsListener(bottomNav, (v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), bars.bottom);
+            return insets;
+        });
+    }
+
+    private void registerWifiCallback() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        cm.registerNetworkCallback(
+            new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build(),
+            new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(@NonNull Network network) {
+                    requestSync();
+                }
+            }
+        );
+    }
+
+    /** Triggers a sync on a background thread; status flows back via {@link #onStatusChanged}. */
+    public void requestSync() {
+        new Thread(() -> syncManager.startSync()).start();
+    }
+
+    @Override
+    public void onStatusChanged(SyncManager.SyncStatus status, String message) {
+        runOnUiThread(() -> {
+            tvSyncStatus.setText(message);
+            switch (status) {
+                case SUCCESS:         tvSyncStatus.setTextColor(getColor(R.color.sync_ok)); break;
+                case SCANNING:
+                case SYNCING:        tvSyncStatus.setTextColor(getColor(R.color.sync_progress)); break;
+                case ERROR_NO_WEBAPP:
+                case ERROR_SYNC_FAILED: tvSyncStatus.setTextColor(getColor(R.color.sync_error)); break;
+                default:             tvSyncStatus.setTextColor(getColor(R.color.sync_idle)); break;
+            }
+        });
+    }
+
+    @Override
+    public void onNewVacanciesFound(int count) {
+        runOnUiThread(() -> {
+            Fragment f = getSupportFragmentManager().findFragmentById(R.id.fragment_container);
+            if (f instanceof VacanciesFragment) {
+                ((VacanciesFragment) f).showNewVacanciesBanner();
+            }
+        });
+    }
+}

@@ -37,7 +37,33 @@ export function getAgeDaysClass(discoveredEpochMs) {
     return ageDays <= 0 ? 'age-today' : (ageDays === 1 ? 'age-1' : (ageDays === 2 ? 'age-2' : (ageDays === 3 ? 'age-3' : 'age-4plus')));
 }
 
-export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null) {
+export function getCvMatchThresholds() {
+    return window._cvMatchThresholds || {green: 80, yellowLow: 40, yellowHigh: 60};
+}
+
+export function cvMatchScoreClass(score) {
+    const t = getCvMatchThresholds();
+    return score > t.green ? 'score-green' : (score > t.yellowLow && score < t.yellowHigh ? 'score-yellow' : 'score-red');
+}
+
+function renderCvMatchButton(job, cvMatchQueuedJobIds, cvMatchQueueTooltips) {
+    const queued = cvMatchQueuedJobIds?.has(job.jobId) ?? false;
+    const score = job.cvMatchScore;
+    let cls = '';
+    let inner = '<i class="bi bi-percent"></i>';
+    let title = 'CV match score';
+    if (queued) {
+        cls = ' waiting';
+        inner = '<i class="bi bi-hourglass-split"></i>';
+        title = (cvMatchQueueTooltips && cvMatchQueueTooltips[job.jobId]) || title;
+    } else if (score !== null && score !== undefined) {
+        cls = ' ' + cvMatchScoreClass(score);
+        inner = `<span>${score}%</span>`;
+    }
+    return `<button type="button" class="cv-match-btn${cls}" data-id="${escapeAttr(job.jobId)}" title="${escapeAttr(title)}">${inner}</button>`;
+}
+
+export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null, cvMatchQueuedJobIds = null, cvMatchQueueTooltips = null) {
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
@@ -81,6 +107,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
             <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="skill-filter-pill title-pill text-decoration-none${preferredTitleJobIds?.has(job.jobId) ? ' preferred' : (excludedTitleJobIds?.has(job.jobId) ? ' exclude' : '')}">${escapeHtml(job.title || '')}</a>
             <div class="mt-1">
                 <button type="button" class="title-filter-btn" data-title="${escapeAttr(job.title || '')}" title="Add to filter">&#9660;</button>
+                ${renderCvMatchButton(job, cvMatchQueuedJobIds, cvMatchQueueTooltips)}
             </div>
         </td>
         <td class="clickable-company" data-company="${escapeAttr(job.company || '')}">

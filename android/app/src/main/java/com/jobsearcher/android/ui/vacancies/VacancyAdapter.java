@@ -1,0 +1,460 @@
+package com.jobsearcher.android.ui.vacancies;
+
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
+
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.RecyclerView;
+
+import com.google.android.flexbox.FlexboxLayout;
+import com.jobsearcher.android.R;
+import com.jobsearcher.android.db.AppDatabase;
+import com.jobsearcher.android.db.entity.FilterEntryEntity;
+import com.jobsearcher.android.db.entity.VacancyEntity;
+import com.jobsearcher.android.prefs.SyncPreferences;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
+
+public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyViewHolder> {
+
+    public interface ActionListener {
+        void onDismiss(VacancyEntity vacancy);
+    }
+
+    // Pill colors mirror the webapp (vacancies.css).
+    private static final int SKILL_BG      = Color.parseColor("#F8F9FA");
+    private static final int SKILL_TEXT    = Color.parseColor("#212529");
+    private static final int BORDER_DEFAULT = Color.parseColor("#DEE2E6");
+    private static final int LANG_BORDER   = Color.parseColor("#FDE68A");
+    private static final int NTH_BG        = Color.parseColor("#FFF3CD");
+    private static final int NTH_BORDER    = Color.parseColor("#FFC107");
+    private static final int NTH_TEXT      = Color.parseColor("#664D03");
+    private static final int ROLE_BORDER   = Color.parseColor("#6EA8FE");
+    private static final int PREF_BG       = Color.parseColor("#D1E7DD");
+    private static final int PREF_BORDER   = Color.parseColor("#A3CFBB");
+    private static final int PREF_TEXT     = Color.parseColor("#0A3622");
+    private static final int EXC_BG        = Color.parseColor("#FAE1E3");
+    private static final int EXC_BORDER    = Color.parseColor("#F1AEB5");
+    private static final int EXC_TEXT      = Color.parseColor("#842029");
+    private static final int NEUTRAL_BG    = Color.parseColor("#F0F0F0");
+    private static final int TITLE_BG      = Color.parseColor("#E9ECEF");
+    private static final int TITLE_TEXT    = Color.parseColor("#495057");
+    private static final int TITLE_EXC_BG  = Color.parseColor("#F8D7DA");
+    private static final int SALARY_BG     = Color.parseColor("#198754");
+    private static final int SOURCE_BG     = Color.parseColor("#6C757D");
+    private static final int MUTED_TEXT    = Color.parseColor("#6C757D");
+    private static final int SCORE_GREEN_BG  = Color.parseColor("#198754");
+    private static final int SCORE_YELLOW_BG = Color.parseColor("#FFC107");
+    private static final int SCORE_YELLOW_TEXT = Color.parseColor("#212529");
+    private static final int SCORE_RED_BG    = Color.parseColor("#DC3545");
+
+    private static final Pattern LANGUAGE_LEVEL = Pattern.compile(":([abc][12]|native)$", Pattern.CASE_INSENSITIVE);
+
+    /** Preferred/excluded filter values derived from filter_entries (matches webapp logic). */
+    static class FilterContext {
+        final Set<String> prefCompanies = new HashSet<>();
+        final Set<String> excCompanies  = new HashSet<>();
+        final Set<String> prefLocations = new HashSet<>();
+        final Set<String> excLocations  = new HashSet<>();
+        final Set<String> prefSkills    = new HashSet<>(); // lowercase
+        final Set<String> excSkills     = new HashSet<>(); // lowercase
+        final List<String> prefTitles   = new ArrayList<>(); // lowercase patterns
+        final List<String> excTitles    = new ArrayList<>(); // lowercase patterns
+        final Set<String> includeSources = new HashSet<>();  // include-only filter
+        final List<String> actionValues = new ArrayList<>(); // "apply"/"delete"/"none"
+
+        static FilterContext from(List<FilterEntryEntity> entries) {
+            FilterContext c = new FilterContext();
+            if (entries == null) return c;
+            for (FilterEntryEntity e : entries) {
+                if (e == null || e.value == null) continue;
+                if (e.pendingRemove) continue; // locally removed but not yet synced — treat as gone
+                String type = e.filterType == null ? "" : e.filterType;
+                switch (type) {
+                    case "companies":
+                        (e.preferred ? c.prefCompanies : c.excCompanies).add(e.value);
+                        break;
+                    case "locations":
+                        (e.preferred ? c.prefLocations : c.excLocations).add(e.value);
+                        break;
+                    case "skills":
+                        (e.preferred ? c.prefSkills : c.excSkills).add(e.value.toLowerCase());
+                        break;
+                    case "titles":
+                        (e.preferred ? c.prefTitles : c.excTitles).add(e.value.toLowerCase());
+                        break;
+                    case "sources":
+                        c.includeSources.add(e.value);
+                        break;
+                    case "actions":
+                        c.actionValues.add(e.value);
+                        break;
+                    default:
+                        break;
+                }
+            }
+            return c;
+        }
+    }
+
+    private List<VacancyEntity> items = new ArrayList<>();
+    private FilterContext filters = new FilterContext();
+    private ActionListener actionListener;
+
+    public void setItems(List<VacancyEntity> items) {
+        this.items = items != null ? items : new ArrayList<>();
+        notifyDataSetChanged();
+    }
+
+    public void setFilters(List<FilterEntryEntity> entries) {
+        this.filters = FilterContext.from(entries);
+        notifyDataSetChanged();
+    }
+
+    public void setActionListener(ActionListener listener) {
+        this.actionListener = listener;
+    }
+
+    @NonNull
+    @Override
+    public VacancyViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        View view = LayoutInflater.from(parent.getContext())
+            .inflate(R.layout.item_vacancy_row, parent, false);
+        return new VacancyViewHolder(view);
+    }
+
+    @Override
+    public void onBindViewHolder(@NonNull VacancyViewHolder holder, int position) {
+        holder.bind(items.get(position), filters);
+    }
+
+    @Override
+    public int getItemCount() {
+        return items.size();
+    }
+
+    class VacancyViewHolder extends RecyclerView.ViewHolder {
+        final FlexboxLayout flTitle, flCompany, flLocation, flSalary, flSource, flSkills;
+        final TextView tvDiscovered, tvActions;
+
+        VacancyViewHolder(View itemView) {
+            super(itemView);
+            flTitle     = itemView.findViewById(R.id.fl_title);
+            flCompany   = itemView.findViewById(R.id.fl_company);
+            flLocation  = itemView.findViewById(R.id.fl_location);
+            flSalary    = itemView.findViewById(R.id.fl_salary);
+            flSource    = itemView.findViewById(R.id.fl_source);
+            flSkills    = itemView.findViewById(R.id.fl_skills);
+            tvDiscovered = itemView.findViewById(R.id.tv_discovered);
+            tvActions   = itemView.findViewById(R.id.tv_actions);
+        }
+
+        void bind(VacancyEntity v, FilterContext f) {
+            Context ctx = itemView.getContext();
+            String titleLower = v.title == null ? "" : v.title.toLowerCase();
+
+            // Title pill
+            flTitle.removeAllViews();
+            int titleBg = TITLE_BG, titleText = TITLE_TEXT;
+            if (matchesAny(titleLower, f.prefTitles)) { titleBg = PREF_BG; titleText = Color.BLACK; }
+            else if (matchesAny(titleLower, f.excTitles)) { titleBg = TITLE_EXC_BG; titleText = EXC_TEXT; }
+            TextView titlePill = makePill(ctx, v.title != null ? v.title : "", titleBg, 0, 0, titleText, 12);
+            titlePill.setMaxWidth(dp(ctx, 244));
+            titlePill.setSingleLine(false);
+            if (v.url != null && !v.url.isEmpty()) {
+                titlePill.setOnClickListener(v2 ->
+                    ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(v.url))));
+            }
+            if (v.title != null && !v.title.isEmpty()) {
+                attachFilterLongPress(titlePill, "titles", v.title);
+            }
+            flTitle.addView(titlePill);
+
+            // CV-match score pill (webapp-computed; tap to view matches/differences)
+            if (v.cvMatchScore != null) {
+                int score = v.cvMatchScore;
+                SyncPreferences syncPrefs = new SyncPreferences(ctx);
+                int green = syncPrefs.getCvMatchThresholdGreen();
+                int yellowLow = syncPrefs.getCvMatchThresholdYellowLow();
+                int yellowHigh = syncPrefs.getCvMatchThresholdYellowHigh();
+                int scoreBg, scoreText;
+                if (score > green) { scoreBg = SCORE_GREEN_BG; scoreText = Color.WHITE; }
+                else if (score > yellowLow && score < yellowHigh) { scoreBg = SCORE_YELLOW_BG; scoreText = SCORE_YELLOW_TEXT; }
+                else { scoreBg = SCORE_RED_BG; scoreText = Color.WHITE; }
+                TextView scorePill = makePill(ctx, score + "%", scoreBg, 0, 0, scoreText, 12);
+                scorePill.setOnClickListener(v2 -> showCvMatchDialog(ctx, v));
+                flTitle.addView(scorePill);
+            }
+
+            // Company pill
+            flCompany.removeAllViews();
+            if (v.company != null && !v.company.isEmpty()) {
+                boolean pref = f.prefCompanies.contains(v.company);
+                TextView pill = makePill(ctx, v.company,
+                        pref ? PREF_BG : NEUTRAL_BG, pref ? PREF_BORDER : BORDER_DEFAULT, 1,
+                        pref ? PREF_TEXT : SKILL_TEXT, 12);
+                pill.setMaxWidth(dp(ctx, 150));
+                pill.setSingleLine(false);
+                attachFilterLongPress(pill, "companies", v.company);
+                flCompany.addView(pill);
+            }
+
+            // Location pills (one per token)
+            flLocation.removeAllViews();
+            for (String token : splitTokens(v.locations)) {
+                int bg = NEUTRAL_BG, stroke = BORDER_DEFAULT, text = SKILL_TEXT;
+                if (f.prefLocations.contains(token)) { bg = PREF_BG; stroke = PREF_BORDER; text = PREF_TEXT; }
+                else if (f.excLocations.contains(token)) { bg = EXC_BG; stroke = EXC_BORDER; text = EXC_TEXT; }
+                TextView pill = makePill(ctx, token, bg, stroke, 1, text, 12);
+                attachFilterLongPress(pill, "locations", token);
+                flLocation.addView(pill);
+            }
+
+            // Salary pill
+            flSalary.removeAllViews();
+            if (v.salary != null && !v.salary.isEmpty()) {
+                TextView salaryPill = makePill(ctx, v.salary, SALARY_BG, 0, 0, Color.WHITE, 4);
+                salaryPill.setMaxWidth(dp(ctx, 150));
+                salaryPill.setSingleLine(false);
+                flSalary.addView(salaryPill);
+            } else {
+                flSalary.addView(makeDash(ctx));
+            }
+
+            // Source pill
+            flSource.removeAllViews();
+            if (v.source != null && !v.source.isEmpty()) {
+                flSource.addView(makePill(ctx, v.source, SOURCE_BG, 0, 0, Color.WHITE, 4));
+            }
+
+            // Skill pills (one per token, colored by type/filter — mirrors utils.js)
+            flSkills.removeAllViews();
+            List<String> skillTokens = splitTokens(v.skills);
+            if (skillTokens.isEmpty()) {
+                flSkills.addView(makeDash(ctx));
+            } else {
+                for (String s : skillTokens) {
+                    TextView pill = makeSkillPill(ctx, s, f);
+                    attachFilterLongPress(pill, "skills", s);
+                    flSkills.addView(pill);
+                }
+            }
+
+            // Discovered + Actions (plain text, row background)
+            tvDiscovered.setText(formatDiscovered(v.discoveredAt));
+
+            boolean applied = v.appliedAt != null;
+            boolean dismissed = Boolean.TRUE.equals(v.dismissed);
+            if (applied) {
+                tvActions.setText("Applied");
+                itemView.setBackgroundColor(Color.parseColor("#cfe2ff"));
+            } else if (dismissed) {
+                tvActions.setText("Dismissed");
+                itemView.setBackgroundColor(Color.parseColor("#e9ecef"));
+            } else {
+                tvActions.setText("Apply | Dismiss");
+                itemView.setBackgroundColor(Color.TRANSPARENT);
+            }
+
+            itemView.setOnLongClickListener(v2 -> {
+                showContextMenu(v);
+                return true;
+            });
+        }
+
+        private TextView makeSkillPill(Context ctx, String skill, FilterContext f) {
+            String sl = skill.toLowerCase();
+            boolean isNth = sl.endsWith(":nth");
+            boolean isRole = sl.endsWith(":role");
+            boolean isLang = LANGUAGE_LEVEL.matcher(skill).find();
+            String display = (isNth ? skill.substring(0, skill.length() - 4)
+                    : isRole ? skill.substring(0, skill.length() - 5) : skill).toUpperCase();
+
+            int bg = SKILL_BG, stroke = BORDER_DEFAULT, strokeDp = 1, text = SKILL_TEXT;
+            if (f.prefSkills.contains(sl)) {
+                bg = PREF_BG; stroke = PREF_BORDER; text = PREF_TEXT;
+            } else if (f.excSkills.contains(sl)) {
+                bg = EXC_BG; stroke = EXC_BORDER; text = EXC_TEXT;
+            } else if (isNth) {
+                bg = NTH_BG; stroke = NTH_BORDER; text = NTH_TEXT;
+            } else if (isRole) {
+                stroke = ROLE_BORDER; strokeDp = 2;
+            } else if (isLang) {
+                stroke = LANG_BORDER;
+            }
+            return makePill(ctx, display, bg, stroke, strokeDp, text, 4);
+        }
+
+        private void showContextMenu(VacancyEntity v) {
+            if (actionListener == null) return;
+            Context ctx = itemView.getContext();
+            String[] options = {"Dismiss", "Open URL"};
+            new android.app.AlertDialog.Builder(ctx)
+                .setTitle(v.title)
+                .setItems(options, (dialog, which) -> {
+                    if (which == 0) actionListener.onDismiss(v);
+                    else if (which == 1 && v.url != null) {
+                        ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(v.url)));
+                    }
+                })
+                .show();
+        }
+
+        private void showCvMatchDialog(Context ctx, VacancyEntity v) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("Matches:\n");
+            List<String> matches = splitLines(v.cvMatchMatches);
+            if (matches.isEmpty()) sb.append("—\n");
+            else for (String m : matches) sb.append("✓ ").append(m).append("\n");
+            sb.append("\nDifferences:\n");
+            List<String> diffs = splitLines(v.cvMatchDifferences);
+            if (diffs.isEmpty()) sb.append("—\n");
+            else for (String d : diffs) sb.append("✗ ").append(d).append("\n");
+
+            new android.app.AlertDialog.Builder(ctx)
+                .setTitle("CV match: " + v.cvMatchScore + "%")
+                .setMessage(sb.toString().trim())
+                .setPositiveButton("Close", null)
+                .show();
+        }
+
+        private String formatDiscovered(String discoveredAt) {
+            if (discoveredAt == null) return "";
+            try {
+                return discoveredAt.substring(0, 10);
+            } catch (Exception e) {
+                return discoveredAt;
+            }
+        }
+    }
+
+    // --- filter dialog (long-press a pill → Include/Exclude, à la webapp) ---
+
+    private static final Executor FILTER_EXECUTOR = Executors.newSingleThreadExecutor();
+
+    /** Long-pressing a pill opens an Include/Exclude dialog that adds a local filter entry. */
+    private void attachFilterLongPress(TextView pill, String filterType, String value) {
+        pill.setOnLongClickListener(view -> {
+            showFilterDialog(view.getContext(), filterType, value);
+            return true; // consume so the row-level long-press menu is not also shown
+        });
+    }
+
+    private void showFilterDialog(Context ctx, String filterType, String value) {
+        new android.app.AlertDialog.Builder(ctx)
+            .setTitle(value)
+            .setMessage(capitalize(filterType) + " filter")
+            .setPositiveButton("Exclude", (d, w) -> saveFilter(ctx, filterType, value, false))
+            .setNeutralButton("Include", (d, w) -> saveFilter(ctx, filterType, value, true))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    /** Writes a pending filter add to Room, then triggers a sync to push it to the webapp. */
+    private void saveFilter(Context ctx, String filterType, String value, boolean preferred) {
+        if (value == null || value.trim().isEmpty()) return;
+        Context appCtx = ctx.getApplicationContext();
+        FILTER_EXECUTOR.execute(() -> {
+            FilterEntryEntity entry = new FilterEntryEntity();
+            entry.filterType = filterType;
+            entry.value = value;
+            entry.preferred = preferred;
+            entry.addedAt = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+            entry.pendingAdd = true;
+            entry.pendingRemove = false;
+            AppDatabase.get(appCtx).filterEntryDao().upsert(entry);
+        });
+    }
+
+    private static String capitalize(String s) {
+        return s == null || s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+
+    // --- pill helpers ---
+
+    /**
+     * Builds a rounded, colored pill TextView. Pass strokeColor=0 or strokeWidthDp=0 for no border.
+     */
+    private static TextView makePill(Context ctx, String text, int bgColor, int strokeColor,
+                                     int strokeWidthDp, int textColor, int radiusDp) {
+        TextView tv = new TextView(ctx);
+        tv.setText(text);
+        tv.setTextColor(textColor);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setGravity(Gravity.CENTER_VERTICAL);
+        int padH = dp(ctx, 8), padV = dp(ctx, 3);
+        tv.setPadding(padH, padV, padH, padV);
+        tv.setSingleLine(true);
+
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(bgColor);
+        d.setCornerRadius(dp(ctx, radiusDp));
+        if (strokeWidthDp > 0 && strokeColor != 0) d.setStroke(dp(ctx, strokeWidthDp), strokeColor);
+        tv.setBackground(d);
+
+        FlexboxLayout.LayoutParams lp = new FlexboxLayout.LayoutParams(
+                FlexboxLayout.LayoutParams.WRAP_CONTENT, FlexboxLayout.LayoutParams.WRAP_CONTENT);
+        int m = dp(ctx, 1);
+        lp.setMargins(m, m, m, m);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private static TextView makeDash(Context ctx) {
+        TextView tv = new TextView(ctx);
+        tv.setText("—");
+        tv.setTextColor(MUTED_TEXT);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setPadding(dp(ctx, 4), dp(ctx, 3), dp(ctx, 4), dp(ctx, 3));
+        return tv;
+    }
+
+    private static List<String> splitTokens(String csv) {
+        List<String> out = new ArrayList<>();
+        if (csv == null || csv.isEmpty()) return out;
+        for (String part : csv.split(",")) {
+            String t = part.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    private static List<String> splitLines(String text) {
+        List<String> out = new ArrayList<>();
+        if (text == null || text.isEmpty()) return out;
+        for (String line : text.split("\n")) {
+            String t = line.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    private static boolean matchesAny(String haystackLower, List<String> patternsLower) {
+        if (haystackLower.isEmpty()) return false;
+        for (String p : patternsLower) {
+            if (!p.isEmpty() && haystackLower.contains(p)) return true;
+        }
+        return false;
+    }
+
+    private static int dp(Context ctx, int dp) {
+        return Math.round(dp * ctx.getResources().getDisplayMetrics().density);
+    }
+}

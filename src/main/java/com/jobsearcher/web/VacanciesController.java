@@ -7,6 +7,8 @@ import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.scraper.JobScraper;
+import com.jobsearcher.service.CvMatchService;
+import com.jobsearcher.service.PreferredMatchService;
 import com.jobsearcher.service.VacancySpecService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -44,6 +46,8 @@ public class VacanciesController {
     private final VacancySpecService specService;
     private final FilterStateManager filterStateManager;
     private final VacanciesColumnsConfig columnsConfig;
+    private final CvMatchService cvMatchService;
+    private final PreferredMatchService preferredMatchService;
     private final Set<String> refreshableSources;
     private final Set<String> allScraperNames;
 
@@ -52,12 +56,16 @@ public class VacanciesController {
                                VacancySpecService specService,
                                FilterStateManager filterStateManager,
                                VacanciesColumnsConfig columnsConfig,
+                               CvMatchService cvMatchService,
+                               PreferredMatchService preferredMatchService,
                                List<JobScraper> scrapers) {
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
         this.specService = specService;
         this.filterStateManager = filterStateManager;
         this.columnsConfig = columnsConfig;
+        this.cvMatchService = cvMatchService;
+        this.preferredMatchService = preferredMatchService;
         this.refreshableSources = scrapers.stream()
                 .filter(JobScraper::isRefreshAvailable)
                 .map(JobScraper::getName)
@@ -71,22 +79,20 @@ public class VacanciesController {
         return urlParam != null ? urlParam : dbValues;
     }
 
-    private boolean isPreferredMatch(JobPosting job,
-            List<String> preferredCompanies, List<String> preferredLocations,
-            List<String> preferredTitles, List<String> preferredSkills) {
-        if (!preferredCompanies.isEmpty() && preferredCompanies.contains(job.getCompany())) return true;
-        if (!preferredLocations.isEmpty() && job.getLocations() != null) {
-            for (String pl : preferredLocations) if (job.getLocations().contains(pl)) return true;
+    private record CvMatchQueueInfo(Set<String> queuedJobIds, Map<String, String> tooltips) {}
+
+    private CvMatchQueueInfo computeCvMatchQueueInfo() {
+        List<CvMatchService.QueueItem> items = cvMatchService.queueSnapshot();
+        Set<String> queuedJobIds = new java.util.HashSet<>();
+        Map<String, String> tooltips = new java.util.HashMap<>();
+        for (var item : items) {
+            queuedJobIds.add(item.jobId());
+            long m = item.etaSeconds() / 60;
+            long s = item.etaSeconds() % 60;
+            String eta = m > 0 ? m + "m " + s + "s" : s + "s";
+            tooltips.put(item.jobId(), item.position() + " job(s) ahead, ~" + eta + " remaining");
         }
-        if (!preferredTitles.isEmpty() && job.getTitle() != null) {
-            String titleLower = job.getTitle().toLowerCase();
-            for (String t : preferredTitles) if (titleLower.contains(t.toLowerCase())) return true;
-        }
-        if (!preferredSkills.isEmpty() && job.getSkills() != null) {
-            String norm = "," + job.getSkills().toLowerCase().replace(", ", ",").replace(" ,", ",") + ",";
-            for (String s : preferredSkills) if (norm.contains("," + s.toLowerCase() + ",")) return true;
-        }
-        return false;
+        return new CvMatchQueueInfo(queuedJobIds, tooltips);
     }
 
     private Set<String> computePreferredHighlightJobIds(List<JobPosting> jobs,
@@ -99,7 +105,7 @@ public class VacanciesController {
             .filter(job -> {
                 if (job.getDiscoveredAt() == null) return false;
                 long ageDays = ChronoUnit.DAYS.between(job.getDiscoveredAt().toLocalDate(), today);
-                return ageDays <= 3 && isPreferredMatch(job, preferredCompanies, preferredLocations, preferredTitles, preferredSkills);
+                return ageDays <= 3 && preferredMatchService.matches(job, preferredCompanies, preferredLocations, preferredTitles, preferredSkills);
             })
             .map(JobPosting::getJobId)
             .collect(Collectors.toSet());
@@ -284,6 +290,13 @@ public class VacanciesController {
         }
         model.addAttribute("columnVisibility", columnVisibility);
         model.addAttribute("refreshableSources", refreshableSources);
+        CvMatchQueueInfo cvMatchQueueInfo = computeCvMatchQueueInfo();
+        model.addAttribute("cvMatchQueuedJobIds", cvMatchQueueInfo.queuedJobIds());
+        model.addAttribute("cvMatchQueueTooltips", cvMatchQueueInfo.tooltips());
+        CvMatchService.Thresholds thresholds = cvMatchService.getThresholds();
+        model.addAttribute("cvMatchThresholdGreen", thresholds.green());
+        model.addAttribute("cvMatchThresholdYellowLow", thresholds.yellowLow());
+        model.addAttribute("cvMatchThresholdYellowHigh", thresholds.yellowHigh());
 
         int compactDays = jsPropertyManager.findById("compact_days")
                 .map(JsProperty::getValue)
@@ -358,6 +371,7 @@ public class VacanciesController {
             columnVisibility.put(col.getTitle(), col.isVisible());
         }
 
+        CvMatchQueueInfo cvMatchQueueInfo = computeCvMatchQueueInfo();
         return ResponseEntity.ok(new VacanciesPageResponse(
             PageData.of(jobPage),
             new FacetOptions(List.of(), List.of(), List.of(), List.of()),
@@ -367,8 +381,12 @@ public class VacanciesController {
             rs != null ? rs.preferredLocationNames()  : List.of(),
             rs != null ? rs.preferredSkillNames()     : List.of(),
             rs != null ? rs.excludedLocationNames()   : List.of(),
+            rs != null ? rs.preferredTitleNames()     : List.of(),
             columnVisibility,
-            refreshableSources
+            refreshableSources,
+            cvMatchQueueInfo.queuedJobIds(),
+            cvMatchQueueInfo.tooltips(),
+            cvMatchService.getThresholds()
         ));
     }
 
@@ -388,7 +406,11 @@ public class VacanciesController {
         List<String> preferredLocationNames,
         List<String> preferredSkillNames,
         List<String> excludedLocationNames,
+        List<String> preferredTitleNames,
         Map<String, Boolean> columnVisibility,
-        Set<String> refreshableSources
+        Set<String> refreshableSources,
+        Set<String> cvMatchQueuedJobIds,
+        Map<String, String> cvMatchQueueTooltips,
+        CvMatchService.Thresholds cvMatchThresholds
     ) {}
 }

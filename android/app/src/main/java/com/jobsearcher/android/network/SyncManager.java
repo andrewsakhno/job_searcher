@@ -1,0 +1,290 @@
+package com.jobsearcher.android.network;
+
+import android.content.Context;
+import android.util.Log;
+
+import com.jobsearcher.android.db.AppDatabase;
+import com.jobsearcher.android.db.entity.FilterEntryEntity;
+import com.jobsearcher.android.db.entity.NoteEntity;
+import com.jobsearcher.android.db.entity.VacancyEntity;
+import com.jobsearcher.android.network.model.FilterEntryDto;
+import com.jobsearcher.android.network.model.NoteDto;
+import com.jobsearcher.android.network.model.SyncRequest;
+import com.jobsearcher.android.network.model.SyncResponse;
+import com.jobsearcher.android.network.model.VacancyDto;
+import com.jobsearcher.android.network.model.VacancyStatusUpdateDto;
+import com.jobsearcher.android.prefs.SyncPreferences;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+
+import retrofit2.Response;
+import retrofit2.Retrofit;
+import retrofit2.converter.gson.GsonConverterFactory;
+
+public class SyncManager {
+
+    private static final String TAG = "SyncManager";
+
+    public enum SyncStatus { IDLE, SCANNING, SYNCING, SUCCESS, ERROR_NO_WEBAPP, ERROR_SYNC_FAILED }
+
+    public interface SyncListener {
+        void onStatusChanged(SyncStatus status, String message);
+        default void onNewVacanciesFound(int count) {}
+    }
+
+    private final Context context;
+    private final SyncPreferences prefs;
+    private final SubnetScanner scanner;
+    private final Executor executor = Executors.newSingleThreadExecutor();
+    private SyncListener listener;
+
+    public SyncManager(Context context) {
+        this.context = context.getApplicationContext();
+        this.prefs = new SyncPreferences(context);
+        this.scanner = new SubnetScanner(context);
+    }
+
+    public void setListener(SyncListener listener) {
+        this.listener = listener;
+    }
+
+    public void startSync() {
+        executor.execute(this::syncNow);
+    }
+
+    /**
+     * Runs a full sync synchronously on the calling thread (must not be the main thread).
+     * Returns {@code true} only if the webapp was reached and the sync succeeded; used by
+     * {@link SyncWorker} to drive the adaptive backoff.
+     */
+    public boolean syncNow() {
+        notifyStatus(SyncStatus.SCANNING, "Searching for webapp…");
+
+        String host = prefs.getWebappHost();
+        if (host == null || !verifyHost(host)) {
+            host = scanner.findWebapp();
+        }
+
+        if (host == null) {
+            prefs.setWebappHost(null);
+            notifyStatus(SyncStatus.ERROR_NO_WEBAPP, "Webapp not found on local network");
+            return false;
+        }
+
+        prefs.setWebappHost(host);
+        notifyStatus(SyncStatus.SYNCING, "Syncing with " + host + "…");
+
+        try {
+            SyncApiService api = buildApi(host);
+            SyncRequest request = buildRequest();
+            Response<SyncResponse> response = api.sync(request).execute();
+
+            if (!response.isSuccessful() || response.body() == null) {
+                notifyStatus(SyncStatus.ERROR_SYNC_FAILED, "Sync failed: HTTP " + response.code());
+                return false;
+            }
+
+            applyResponse(response.body());
+            prefs.setLastSyncAt(response.body().syncedAt);
+            notifyStatus(SyncStatus.SUCCESS, "Synced at " + response.body().syncedAt);
+            return true;
+
+        } catch (Exception e) {
+            Log.e(TAG, "Sync error", e);
+            notifyStatus(SyncStatus.ERROR_SYNC_FAILED, "Sync error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private boolean verifyHost(String host) {
+        try {
+            SyncApiService api = buildApi(host);
+            Response<java.util.Map<String, String>> resp = api.ping().execute();
+            if (resp.isSuccessful() && resp.body() != null) {
+                return "job-searcher".equals(resp.body().get("service"));
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private SyncRequest buildRequest() {
+        AppDatabase db = AppDatabase.get(context);
+        SyncRequest req = new SyncRequest();
+        req.lastSyncAt = prefs.getLastSyncAt();
+
+        // Pending vacancy status updates
+        List<VacancyEntity> pendingVacancies = db.vacancyDao().findPendingStatusUpdates();
+        req.vacancyStatusUpdates = new ArrayList<>();
+        for (VacancyEntity v : pendingVacancies) {
+            VacancyStatusUpdateDto dto = new VacancyStatusUpdateDto();
+            dto.jobId = v.jobId;
+            dto.appliedAt = v.pendingAppliedAt;
+            dto.dismissed = v.pendingDismiss;
+            dto.recruiter = v.pendingRecruiter;
+            req.vacancyStatusUpdates.add(dto);
+        }
+
+        // Pending filter changes
+        List<FilterEntryEntity> pendingFilters = db.filterEntryDao().findPending();
+        req.filterAdds = new ArrayList<>();
+        req.filterRemoves = new ArrayList<>();
+        for (FilterEntryEntity f : pendingFilters) {
+            FilterEntryDto dto = new FilterEntryDto();
+            dto.filterType = f.filterType;
+            dto.value = f.value;
+            dto.preferred = f.preferred;
+            dto.addedAt = f.addedAt;
+            if (f.pendingAdd) req.filterAdds.add(dto);
+            if (f.pendingRemove) req.filterRemoves.add(dto);
+        }
+
+        // Pending note changes
+        List<NoteEntity> pendingNotes = db.noteDao().findPending();
+        req.noteUpserts = new ArrayList<>();
+        req.noteDeletes = new ArrayList<>();
+        for (NoteEntity n : pendingNotes) {
+            if (n.pendingDelete && n.webappId != null) {
+                req.noteDeletes.add(n.webappId);
+            } else if (n.pendingUpsert) {
+                NoteDto dto = new NoteDto();
+                dto.webappId = n.webappId;
+                dto.androidId = n.androidId;
+                dto.text = n.text;
+                dto.width = n.width;
+                dto.height = n.height;
+                dto.createdAt = n.createdAt;
+                dto.updatedAt = n.updatedAt;
+                req.noteUpserts.add(dto);
+            }
+        }
+
+        return req;
+    }
+
+    private void applyResponse(SyncResponse resp) {
+        AppDatabase db = AppDatabase.get(context);
+
+        prefs.setCvMatchThresholds(
+            resp.cvMatchThresholdGreen, resp.cvMatchThresholdYellowLow, resp.cvMatchThresholdYellowHigh);
+
+        // Apply vacancies
+        int newVacanciesCount = 0;
+        if (resp.vacancies != null && !resp.vacancies.isEmpty()) {
+            int existingCountBeforeSync = db.vacancyDao().countAll();
+
+            List<VacancyEntity> entities = new ArrayList<>();
+            for (VacancyDto dto : resp.vacancies) {
+                VacancyEntity e = new VacancyEntity();
+                e.jobId = dto.jobId;
+                e.title = dto.title;
+                e.company = dto.company;
+                e.locations = dto.locations != null ? String.join(", ", dto.locations) : null;
+                e.url = dto.url;
+                e.source = dto.source;
+                e.salary = dto.salary;
+                e.skills = dto.skills != null ? String.join(", ", dto.skills) : null;
+                e.discoveredAt = dto.discoveredAt;
+                e.appliedAt = dto.appliedAt;
+                e.dismissed = dto.dismissed;
+                e.recruiter = dto.recruiter;
+                e.lastModifiedAt = dto.lastModifiedAt;
+                e.duplicateOf = dto.duplicateOf;
+                e.postedAtLabel = dto.postedAtLabel;
+                e.cvMatchScore = dto.cvMatchScore;
+                e.cvMatchMatches = dto.cvMatchMatches != null ? String.join("\n", dto.cvMatchMatches) : null;
+                e.cvMatchDifferences = dto.cvMatchDifferences != null ? String.join("\n", dto.cvMatchDifferences) : null;
+                e.cvMatchComputedAt = dto.cvMatchComputedAt;
+                entities.add(e);
+            }
+
+            if (existingCountBeforeSync > 0) {
+                List<String> incomingIds = new ArrayList<>();
+                for (VacancyDto dto : resp.vacancies) incomingIds.add(dto.jobId);
+                int alreadyInDb = db.vacancyDao().countExistingByJobIds(incomingIds);
+                newVacanciesCount = incomingIds.size() - alreadyInDb;
+            }
+
+            db.vacancyDao().upsertAll(entities);
+        }
+
+        // Clear pending vacancy flags
+        for (VacancyEntity v : db.vacancyDao().findPendingStatusUpdates()) {
+            db.vacancyDao().clearPending(v.jobId);
+        }
+
+        // Replace filter entries with webapp's authoritative state, but preserve any
+        // locally-added (pendingAdd=true) entries that this sync did not include in filterAdds
+        // (i.e. they were added after buildRequest() ran). Without this, a concurrent periodic
+        // sync would wipe a filter the user just added, requiring them to add it again.
+        if (resp.filterEntries != null) {
+            List<FilterEntryEntity> entries = new ArrayList<>();
+            Set<String> responseKeys = new HashSet<>();
+            for (FilterEntryDto dto : resp.filterEntries) {
+                FilterEntryEntity e = new FilterEntryEntity();
+                e.filterType = dto.filterType;
+                e.value = dto.value;
+                e.preferred = dto.preferred;
+                e.addedAt = dto.addedAt;
+                e.pendingAdd = false;
+                e.pendingRemove = false;
+                entries.add(e);
+                responseKeys.add(dto.filterType + "|" + dto.value);
+            }
+            db.runInTransaction(() -> {
+                List<FilterEntryEntity> orphaned = new ArrayList<>();
+                for (FilterEntryEntity local : db.filterEntryDao().findPending()) {
+                    if (local.pendingAdd
+                            && !responseKeys.contains(local.filterType + "|" + local.value)) {
+                        orphaned.add(local);
+                    }
+                }
+                db.filterEntryDao().deleteAll();
+                db.filterEntryDao().upsertAll(entries);
+                if (!orphaned.isEmpty()) db.filterEntryDao().upsertAll(orphaned);
+            });
+        }
+
+        // Replace notes with webapp's authoritative state
+        if (resp.notes != null) {
+            db.noteDao().deleteAll();
+            for (NoteDto dto : resp.notes) {
+                NoteEntity e = new NoteEntity();
+                e.webappId = dto.webappId;
+                e.androidId = dto.androidId;
+                e.text = dto.text;
+                e.width = dto.width;
+                e.height = dto.height;
+                e.createdAt = dto.createdAt;
+                e.updatedAt = dto.updatedAt;
+                e.pendingUpsert = false;
+                e.pendingDelete = false;
+                db.noteDao().insert(e);
+            }
+        }
+
+        if (newVacanciesCount > 0) {
+            final int finalCount = newVacanciesCount;
+            if (listener != null) listener.onNewVacanciesFound(finalCount);
+        }
+    }
+
+    private SyncApiService buildApi(String host) {
+        return new Retrofit.Builder()
+            .baseUrl(prefs.buildBaseUrl(host))
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(SyncApiService.class);
+    }
+
+    private void notifyStatus(SyncStatus status, String message) {
+        if (listener != null) {
+            listener.onStatusChanged(status, message);
+        }
+        Log.d(TAG, status + ": " + message);
+    }
+}

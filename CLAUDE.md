@@ -1,26 +1,28 @@
 # Claude Code — Project Rules
 
-Follow this strict execution protocol:
+Follow this strict execution protocol.
 
 1. <assessment>
 Evaluate the user's request. Is it a trivial, minor edit confined to a single file?
-- If YES: Execute the edit directly to minimize overhead.
+- If YES: Execute the edit directly, provide the output, and STOP. Do not proceed to further steps.
 - If NO: Proceed to <planning>.
 </assessment>
 
 2. <planning>
-Break down the overarching goal into discrete, atomic tasks. Outline the architecture and the sequence of execution.
+Break down the overarching goal into discrete, atomic tasks. Outline the architecture and the sequence of execution. Output your plan inside <plan> tags.
 </planning>
 
 3. <delegation>
-Delegate tasks to the appropriate sub-agents. You must assign exactly ONE specific task per sub-agent at a time using the EXACT model names specified below:
-- Target "Haiku 4.5": For implementation tasks, including code generation, complex logic, and multi-file refactoring.
-- Target "Haiku 4.5": For mechanical tasks, such as simple edits, codebase searches (grep), basic linting, or web retrieval.
+For each task in your plan, formulate a delegation request. You must assign exactly ONE specific task per sub-agent using the following routing rules:
+- Target "Claude 3.5 Sonnet": For complex implementation tasks, architecture design, and multi-file refactoring.
+- Target "Claude 3.5 Haiku": For mechanical tasks, basic edits, codebase searches, or web retrieval.
+Output each delegation request in the following format:
+<delegate model="MODEL_NAME">Task description here</delegate>
 </delegation>
 
 4. <review>
-Once a sub-agent completes its task, review the output. Ensure it aligns with your architectural plan before proceeding to the next delegation step.
-
+PAUSE EXECUTION. Wait for the external system to inject the sub-agents' results. Once the results are provided in the context, review the output. Ensure it aligns with your architectural plan before formulating the next step or finalizing the response.
+</review>
 
 ## Reading code
 

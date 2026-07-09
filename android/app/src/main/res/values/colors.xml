@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#1A4A8A</color>
+    <color name="filter_include">#A8D5A2</color>
+    <color name="filter_exclude">#F5A0A0</color>
+    <color name="sync_ok">#2E7D32</color>
+    <color name="sync_progress">#1565C0</color>
+    <color name="sync_error">#B71C1C</color>
+    <color name="sync_idle">#757575</color>
+    <color name="link_blue">#1565C0</color>
+</resources>

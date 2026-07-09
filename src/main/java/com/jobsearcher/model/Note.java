@@ -20,6 +20,12 @@ public class Note {
     @Column(name = "created_at")
     private LocalDateTime createdAt;
 
+    @Column(name = "updated_at")
+    private LocalDateTime updatedAt;
+
+    @Column(name = "android_id")
+    private String androidId;
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
     public String getText() { return text; }
@@ -30,4 +36,8 @@ public class Note {
     public void setHeight(Integer height) { this.height = height; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
+    public LocalDateTime getUpdatedAt() { return updatedAt; }
+    public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+    public String getAndroidId() { return androidId; }
+    public void setAndroidId(String androidId) { this.androidId = androidId; }
 }

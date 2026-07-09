@@ -93,6 +93,21 @@ public class JobPosting {
     @Column(name = "posted_at_label")
     private String postedAtLabel;
 
+    @Column(name = "last_modified_at")
+    private LocalDateTime lastModifiedAt;
+
+    @Column(name = "cv_match_score")
+    private Integer cvMatchScore;
+
+    @Column(name = "cv_match_matches", columnDefinition = "TEXT")
+    private String cvMatchMatches;
+
+    @Column(name = "cv_match_differences", columnDefinition = "TEXT")
+    private String cvMatchDifferences;
+
+    @Column(name = "cv_match_computed_at")
+    private LocalDateTime cvMatchComputedAt;
+
     public JobPosting() {}
 
     public Long getId() { return id; }
@@ -139,6 +154,8 @@ public class JobPosting {
     public String getRecruiter() { return recruiter; }
     public void setRecruiter(String recruiter) { this.recruiter = recruiter; }
 
+    public List<String> getSkillList() { return skillList; }
+
     public String getSkills() {
         return skillList == null || skillList.isEmpty() ? null : String.join(", ", skillList);
     }
@@ -178,4 +195,52 @@ public class JobPosting {
 
     public String getPostedAtLabel() { return postedAtLabel; }
     public void setPostedAtLabel(String postedAtLabel) { this.postedAtLabel = postedAtLabel; }
+
+    public LocalDateTime getLastModifiedAt() { return lastModifiedAt; }
+    public void setLastModifiedAt(LocalDateTime lastModifiedAt) { this.lastModifiedAt = lastModifiedAt; }
+
+    public Integer getCvMatchScore() { return cvMatchScore; }
+    public void setCvMatchScore(Integer cvMatchScore) { this.cvMatchScore = cvMatchScore; }
+
+    public LocalDateTime getCvMatchComputedAt() { return cvMatchComputedAt; }
+    public void setCvMatchComputedAt(LocalDateTime cvMatchComputedAt) { this.cvMatchComputedAt = cvMatchComputedAt; }
+
+    @JsonIgnore
+    public String getCvMatchMatchesRaw() { return cvMatchMatches; }
+    public void setCvMatchMatchesRaw(String cvMatchMatches) { this.cvMatchMatches = cvMatchMatches; }
+
+    @JsonIgnore
+    public String getCvMatchDifferencesRaw() { return cvMatchDifferences; }
+    public void setCvMatchDifferencesRaw(String cvMatchDifferences) { this.cvMatchDifferences = cvMatchDifferences; }
+
+    @Transient
+    @JsonProperty("cvMatchMatches")
+    public List<String> getCvMatchMatches() {
+        return splitLines(cvMatchMatches);
+    }
+
+    public void setCvMatchMatches(List<String> matches) {
+        this.cvMatchMatches = joinLines(matches);
+    }
+
+    @Transient
+    @JsonProperty("cvMatchDifferences")
+    public List<String> getCvMatchDifferences() {
+        return splitLines(cvMatchDifferences);
+    }
+
+    public void setCvMatchDifferences(List<String> differences) {
+        this.cvMatchDifferences = joinLines(differences);
+    }
+
+    private static List<String> splitLines(String text) {
+        if (text == null || text.isBlank()) return List.of();
+        return Arrays.stream(text.split("\n"))
+                .map(String::trim).filter(s -> !s.isBlank())
+                .toList();
+    }
+
+    private static String joinLines(List<String> lines) {
+        return lines == null || lines.isEmpty() ? null : String.join("\n", lines);
+    }
 }

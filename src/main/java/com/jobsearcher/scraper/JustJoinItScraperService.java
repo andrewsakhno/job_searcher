@@ -17,7 +17,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
 @Service
@@ -88,10 +87,14 @@ public class JustJoinItScraperService implements JobScraper {
             int batchSize = data.size();
             int batchParsed = 0;
             for (JsonNode node : data) {
-                JobPosting job = parseOffer(node);
-                if (job != null) {
-                    result.add(job);
-                    batchParsed++;
+                try {
+                    JobPosting job = parseOffer(node);
+                    if (job != null) {
+                        result.add(job);
+                        batchParsed++;
+                    }
+                } catch (Exception e) {
+                    log.warn("JustJoinIt: failed to parse offer, skipping: {}", e.getMessage());
                 }
             }
             if (batchParsed < batchSize) {
@@ -149,12 +152,7 @@ public class JustJoinItScraperService implements JobScraper {
                 : (city != null && !city.isBlank() ? List.of(city) : List.of());
         String salary        = parseSalary(node.path("employmentTypes"));
         JsonNode requiredSkills = node.path("requiredSkills");
-        JsonNode listLanguages  = node.path("languages");
-        JsonNode languages      = listLanguages.isArray() && !listLanguages.isEmpty()
-                ? listLanguages
-                : (requiredSkills.isArray() && !requiredSkills.isEmpty()
-                        ? fetchDetailLanguages(slug)
-                        : objectMapper.missingNode());
+        JsonNode languages      = node.path("languages");
         String skills           = parseSkillsAndLanguages(requiredSkills, languages);
 
         JobPosting job = new JobPosting();
@@ -166,37 +164,10 @@ public class JustJoinItScraperService implements JobScraper {
         job.setSource("JustJoinIt");
         job.setSalary(salary);
         job.setSkills(skills);
+        job.setDescription(node.path("body").asText(null));
         job.setDiscoveredAt(LocalDateTime.now());
         job.setNotified(false);
         return job;
-    }
-
-    private JsonNode fetchDetailLanguages(String slug) {
-        try {
-            String url = API_URL + "/" + slug;
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
-            headers.set("Accept", "application/json");
-            headers.set("Referer", BASE_URL + "/job-offer/" + slug);
-
-            ResponseEntity<String> resp = restTemplate.exchange(
-                    url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
-
-            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
-                log.warn("JustJoinIt detail: HTTP {} for slug {}", resp.getStatusCode(), slug);
-                return objectMapper.missingNode();
-            }
-
-            JsonNode detail = objectMapper.readTree(resp.getBody());
-            JsonNode languages = detail.path("data").path("languages");
-            if (!languages.isArray()) languages = detail.path("languages");
-            return languages;
-
-        } catch (Exception e) {
-            log.warn("JustJoinIt detail: failed to fetch languages for slug {}", slug, e);
-            return objectMapper.missingNode();
-        }
     }
 
     private String parseSalary(JsonNode employmentTypes) {
