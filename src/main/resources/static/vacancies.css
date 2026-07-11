@@ -2,6 +2,11 @@ body { background: #f8f9fa; }
 .table th { white-space: nowrap; }
 .table td { padding: 0.35rem 0.5rem !important; }
 .table th { padding: 0.5rem !important; }
+
+/* Thin cell borders + subtle zebra striping */
+.table td, .table th { border: 1px solid rgba(0, 0, 0, 0.06); }
+.table tbody tr:nth-child(even) td,
+.table tbody tr:nth-child(even) td.sticky-r { background-color: rgba(0, 0, 0, 0.025); }
 .salary-badge { font-size: 0.7rem; }
 .sticky-r-discovered { font-size: 0.75rem; }
 tr.removing { transition: opacity 0.3s; opacity: 0; }
@@ -209,6 +214,7 @@ th .col-filter-btn.active { color: #ffc107; }
 .cv-match-btn.score-green { background: #198754; }
 .cv-match-btn.score-yellow { background: #ffc107; color: #212529; }
 .cv-match-btn.score-red { background: #dc3545; }
+.cv-match-btn.score-error { background: #fd7e14; }
 .skill-filter-pill {
     display: inline-flex;
     align-items: center;

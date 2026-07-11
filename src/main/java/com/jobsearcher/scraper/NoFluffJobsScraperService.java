@@ -259,9 +259,43 @@ public class NoFluffJobsScraperService implements JobScraper {
         job.setSource("NoFluffJobs");
         job.setSalary(parseSalary(node.path("salary")));
         job.setSkills(parseSkills(node));
+        job.setDescription(parseDescription(node));
         job.setDiscoveredAt(LocalDateTime.now());
         job.setNotified(false);
         return job;
+    }
+
+    /**
+     * Only present on the SSR single-job payload ({@code details.description} — offer intro/tasks HTML,
+     * {@code specs.dailyTasks} — array of task strings, {@code requirements.description} — requirements/
+     * nice-to-have HTML); the batch listing API's posting nodes carry none of these, so this yields null
+     * on initial scrape and is only populated via single-job refresh.
+     */
+    private String parseDescription(JsonNode node) {
+        StringBuilder sb = new StringBuilder();
+
+        String offer = node.path("details").path("description").asText(null);
+        if (offer != null && !offer.isBlank()) {
+            sb.append(offer);
+        }
+
+        JsonNode dailyTasks = node.path("specs").path("dailyTasks");
+        if (dailyTasks.isArray() && !dailyTasks.isEmpty()) {
+            if (sb.length() > 0) sb.append("\n\n");
+            sb.append("<p><strong>Daily tasks</strong></p><ul>");
+            for (JsonNode task : dailyTasks) {
+                sb.append("<li>").append(task.asText()).append("</li>");
+            }
+            sb.append("</ul>");
+        }
+
+        String requirements = node.path("requirements").path("description").asText(null);
+        if (requirements != null && !requirements.isBlank()) {
+            if (sb.length() > 0) sb.append("\n\n");
+            sb.append(requirements);
+        }
+
+        return sb.length() > 0 ? sb.toString() : null;
     }
 
     /**

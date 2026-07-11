@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -74,6 +75,146 @@ public class JobBoardSpaceScraperService implements JobScraper {
 
     @Override
     public String getName() { return "JobBoard.Space"; }
+
+    @Override
+    public boolean isRefreshAvailable() { return true; }
+
+    /**
+     * Launches its own headless Playwright instance to render one job's page directly by URL
+     * (the listing scrape never visits detail pages — it clicks cards and only reads the
+     * resulting URL — so there's no verified DOM selector for the description container on this
+     * SPA). Reuses {@link #parseCard}'s line-based heuristic for the header fields, then treats
+     * whatever text follows the header block as the description.
+     */
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        try (Playwright playwright = Playwright.create()) {
+            Browser browser = playwright.chromium().launch(
+                    new BrowserType.LaunchOptions()
+                            .setHeadless(true)
+                            .setArgs(List.of(
+                                    "--no-sandbox",
+                                    "--disable-setuid-sandbox",
+                                    "--disable-dev-shm-usage",
+                                    "--disable-blink-features=AutomationControlled"
+                            )));
+
+            BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions()
+                            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+                                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"));
+
+            Page page = context.newPage();
+            try {
+                page.navigate(url, new Page.NavigateOptions().setTimeout(LOAD_TIMEOUT_MS));
+                try {
+                    page.waitForLoadState(LoadState.NETWORKIDLE,
+                            new Page.WaitForLoadStateOptions().setTimeout(LOAD_TIMEOUT_MS));
+                } catch (Exception ex) {
+                    log.warn("JobBoard.Space: fetchSingleJob {} — networkidle timed out — continuing anyway", jobId);
+                }
+
+                String bodyText;
+                try {
+                    bodyText = (String) page.evaluate("() => document.body.innerText");
+                } catch (Exception ex) {
+                    log.warn("JobBoard.Space: fetchSingleJob {} — could not read body text: {}", jobId, ex.getMessage());
+                    return Optional.empty();
+                }
+
+                return Optional.ofNullable(parseDetail(jobId, url, bodyText));
+            } finally {
+                page.close();
+            }
+
+        } catch (Exception e) {
+            log.warn("JobBoard.Space: fetchSingleJob {} — failed: {}", jobId, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private JobPosting parseDetail(String jobId, String url, String rawText) {
+        if (rawText == null) return null;
+
+        List<String> lines = new ArrayList<>();
+        for (String line : rawText.split("\n")) {
+            String t = line.strip();
+            if (!t.isBlank()) lines.add(t);
+        }
+        if (lines.isEmpty()) return null;
+
+        String title = lines.get(0);
+        String company = null;
+        List<String> locations = new ArrayList<>();
+        String salary = null;
+        List<String> skills = new ArrayList<>();
+        int descStart = lines.size();
+
+        for (int i = 1; i < lines.size(); i++) {
+            String line = lines.get(i);
+
+            if (salary == null) {
+                Matcher m = SALARY_PATTERN.matcher(line);
+                if (m.find()) {
+                    String from = m.group(1).replaceAll("\\s+", "");
+                    String to   = m.group(2).replaceAll("\\s+", "");
+                    String cur  = m.group(3).toUpperCase();
+                    salary = from + "–" + to + " " + cur;
+                    descStart = i + 1;
+                    continue;
+                }
+            }
+
+            // Subtitle from the React card component: "{companyName} - {city} - {workMode}"
+            if (company == null && line.contains(" - ")) {
+                String[] parts = line.split(" - ", 3);
+                company = parts[0].strip();
+                if (parts.length > 1 && !parts[1].isBlank()) locations.add(parts[1].strip());
+                if (parts.length > 2) {
+                    String wm = parts[2].strip().toLowerCase();
+                    if (wm.startsWith("remote") || wm.startsWith("zdal"))
+                        locations.add("Remote");
+                    else if (wm.startsWith("hybrid") || wm.startsWith("hybr"))
+                        locations.add("Hybrid");
+                }
+                descStart = i + 1;
+                continue;
+            }
+
+            if (KNOWN_LABELS.contains(line.toLowerCase())) {
+                descStart = i + 1;
+                continue;
+            }
+
+            // Short badge-like lines near the top are likely skill/technology tags, not description text
+            if (line.length() <= 40 && i < 15) {
+                skills.add(line);
+                descStart = i + 1;
+                continue;
+            }
+
+            // First line that isn't a header badge — description begins here
+            descStart = i;
+            break;
+        }
+
+        String description = descStart < lines.size()
+                ? String.join("\n", lines.subList(descStart, lines.size()))
+                : null;
+        if (description != null && description.isBlank()) description = null;
+
+        JobPosting job = new JobPosting();
+        job.setJobId(jobId);
+        job.setTitle(title);
+        job.setCompany(company != null && !company.isBlank() ? company : null);
+        job.setLocations(locations);
+        job.setUrl(url);
+        job.setSource("JobBoard.Space");
+        job.setSalary(salary);
+        job.setSkills(skills.isEmpty() ? null : String.join(", ", skills));
+        job.setDescription(description);
+        return job;
+    }
 
     @Override
     public List<JobPosting> fetchJobs() {

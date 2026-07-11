@@ -1,5 +1,7 @@
 package com.jobsearcher.scraper;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JobPosting;
@@ -19,6 +21,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -65,6 +68,11 @@ public class IndeedScraperService implements JobScraper {
 
     private static final Pattern JK_PATTERN = Pattern.compile("[?&]jk=([a-zA-Z0-9]+)");
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** Thrown internally to signal an auth-wall/redirect/403 so {@link #fetchSingleJob} can retry once with a fresh cookie. */
+    private static final class AuthFailure extends RuntimeException {}
+
     private final JobSearcherProperties     properties;
     private final JsPropertyManager         jsPropertyManager;
     private final PlaywrightCookieService   playwrightCookieService;
@@ -79,6 +87,144 @@ public class IndeedScraperService implements JobScraper {
 
     @Override
     public String getName() { return "Indeed"; }
+
+    @Override
+    public boolean isRefreshAvailable() { return true; }
+
+    /**
+     * Reuses the same cookie/Playwright-auth-refresh flow as {@link #fetchAllPages} — the
+     * /viewjob detail endpoint sits behind the same session check as the listing pages, so a
+     * single-job refresh needs the same retry-once-with-a-fresh-cookie handling.
+     */
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        JobSearcherProperties.ScraperConfig config = properties.getScrapers().getIndeed();
+        String cookie = loadCookie(config);
+        if (cookie == null) {
+            cookie = acquireViaPlaywright();
+            if (cookie != null) saveCookie(cookie);
+        }
+
+        try {
+            return Optional.ofNullable(fetchDetail(jobId, url, cookie));
+        } catch (AuthFailure af) {
+            log.warn("Indeed: fetchSingleJob {} — auth failure, refreshing cookie via Playwright", jobId);
+            clearCookie();
+            String freshCookie = acquireViaPlaywright();
+            if (freshCookie == null) return Optional.empty();
+            saveCookie(freshCookie);
+            try {
+                return Optional.ofNullable(fetchDetail(jobId, url, freshCookie));
+            } catch (AuthFailure again) {
+                log.warn("Indeed: fetchSingleJob {} — auth failure persists after cookie refresh", jobId);
+                return Optional.empty();
+            }
+        }
+    }
+
+    /** @throws AuthFailure on an auth redirect, an auth/challenge wall in the HTML, or HTTP 403 — caller retries once with a fresh cookie. */
+    private JobPosting fetchDetail(String jobId, String url, String cookie) {
+        try {
+            Connection conn = Jsoup.connect(url)
+                    .userAgent(USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Referer", BASE_URL)
+                    .timeout(TIMEOUT_MS);
+            if (cookie != null && !cookie.isBlank()) conn = conn.header("Cookie", cookie);
+
+            Connection.Response response = conn.execute();
+            String finalUrl = response.url().toString();
+            if (isAuthUrl(finalUrl)) {
+                log.warn("Indeed: fetchSingleJob {} — auth redirect detected (url={})", jobId, finalUrl);
+                throw new AuthFailure();
+            }
+
+            Document doc = response.parse();
+            JsonNode jobPosting = findJobPostingLd(doc);
+
+            String title = textOrNull(doc.selectFirst(
+                    "h1.jobsearch-JobInfoHeader-title, [data-testid=jobsearch-JobInfoHeader-title]"));
+            if (title == null && jobPosting != null) title = jobPosting.path("title").asText(null);
+
+            if (title == null || title.isEmpty()) {
+                String bodyText = doc.body() != null ? doc.body().text().toLowerCase() : "";
+                if (bodyText.contains("sign in") || bodyText.contains("log in")
+                        || bodyText.contains("additional verification") || bodyText.contains("captcha")) {
+                    log.warn("Indeed: fetchSingleJob {} — auth/challenge wall in HTML (no redirect)", jobId);
+                    throw new AuthFailure();
+                }
+                log.warn("Indeed: fetchSingleJob {} — no title found (selector mismatch?)", jobId);
+                return null;
+            }
+
+            String company = textOrNull(doc.selectFirst(
+                    "[data-testid=inlineHeader-companyName], [data-company-name=true]"));
+            if (company == null && jobPosting != null) company = jobPosting.path("hiringOrganization").path("name").asText(null);
+
+            String description = null;
+            Element descEl = doc.selectFirst("#jobDescriptionText");
+            if (descEl != null) description = descEl.html();
+            if (description == null && jobPosting != null) description = jobPosting.path("description").asText(null);
+
+            List<String> locations = List.of();
+            if (jobPosting != null) {
+                JsonNode address = jobPosting.path("jobLocation").path("address");
+                String city   = address.path("addressLocality").asText("").trim();
+                String region = address.path("addressRegion").asText("").trim();
+                if (!city.isBlank()) locations = List.of(!region.isBlank() ? city + ", " + region : city);
+            }
+
+            String salary = textOrNull(doc.selectFirst("[class*=salary-snippet], [data-testid*=salary]"));
+
+            JobPosting job = new JobPosting();
+            job.setJobId(jobId);
+            job.setTitle(title);
+            job.setCompany(company);
+            job.setLocations(locations);
+            job.setUrl(url);
+            job.setSource("Indeed");
+            job.setSalary(salary);
+            job.setDescription(description);
+            return job;
+
+        } catch (HttpStatusException e) {
+            if (e.getStatusCode() == 403) {
+                log.warn("Indeed: fetchSingleJob {} — 403 Forbidden (cookie likely invalid)", jobId);
+                throw new AuthFailure();
+            }
+            log.warn("Indeed: fetchSingleJob {} — HTTP {}: {}", jobId, e.getStatusCode(), url);
+            return null;
+        } catch (IOException e) {
+            log.warn("Indeed: fetchSingleJob {} — fetch failed: {}", jobId, e.getMessage());
+            return null;
+        }
+    }
+
+    /** Finds the {@code JobPosting} object among the page's JSON-LD script tags (Indeed embeds one on real detail pages, not on auth/challenge walls). */
+    private JsonNode findJobPostingLd(Document doc) {
+        for (Element script : doc.select("script[type=application/ld+json]")) {
+            try {
+                JsonNode root = MAPPER.readTree(script.data());
+                if (root.isArray()) {
+                    for (JsonNode node : root) {
+                        if ("JobPosting".equals(node.path("@type").asText())) return node;
+                    }
+                } else if ("JobPosting".equals(root.path("@type").asText())) {
+                    return root;
+                }
+            } catch (Exception ignored) {
+                // not valid/relevant JSON-LD — try the next script tag
+            }
+        }
+        return null;
+    }
+
+    private static String textOrNull(Element el) {
+        if (el == null) return null;
+        String text = el.text().trim();
+        return text.isEmpty() ? null : text;
+    }
 
     // ── Entry point ─────────────────────────────────────────────────────────
 

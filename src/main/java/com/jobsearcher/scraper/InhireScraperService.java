@@ -39,8 +39,9 @@ public class InhireScraperService implements JobScraper {
 
     private static final Logger log = LoggerFactory.getLogger(InhireScraperService.class);
 
-    private static final String API_URL   = "https://inhire.io/getAllOffersNonAuth";
-    private static final String PRACA_URL = "https://inhire.io/praca/";
+    private static final String API_URL     = "https://inhire.io/getAllOffersNonAuth";
+    private static final String DETAILS_URL = "https://inhire.io/getOfferDetails";
+    private static final String PRACA_URL   = "https://inhire.io/praca/";
     private static final String USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
@@ -77,11 +78,54 @@ public class InhireScraperService implements JobScraper {
                     .findFirst();
             if (found.isPresent()) {
                 log.info("InHire fetchSingleJob: found {} on page {}", jobId, page);
-                return found;
+                JobPosting job = found.get();
+                job.setDescription(fetchDescription(jobId, url));
+                return Optional.of(job);
             }
         }
         log.warn("InHire fetchSingleJob: {} not found in active listings", jobId);
         return Optional.empty();
+    }
+
+    /**
+     * The listing endpoint's {@code job_offer_text} is always empty; the full HTML description
+     * only comes back from this separate detail endpoint (mirrors the XHR the SPA detail page
+     * itself makes — the static HTML at {@code url} is a client-rendered shell with no description).
+     */
+    private String fetchDescription(String jobId, String url) {
+        try {
+            int rpId = Integer.parseInt(jobId.substring("inhire-".length()));
+
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.set("User-Agent", USER_AGENT);
+            headers.set("Referer", url);
+
+            Map<String, Object> body = Map.of("recruitment_process_id", rpId);
+
+            ResponseEntity<String> resp = restTemplate.postForEntity(
+                    DETAILS_URL,
+                    new HttpEntity<>(objectMapper.writeValueAsString(body), headers),
+                    String.class);
+
+            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
+                log.warn("InHire: getOfferDetails for {} returned HTTP {}", jobId, resp.getStatusCode());
+                return null;
+            }
+
+            JsonNode root = objectMapper.readTree(resp.getBody());
+            if (!"ok".equals(root.path("result").asText())) {
+                log.warn("InHire: getOfferDetails for {} returned result={}", jobId, root.path("result").asText());
+                return null;
+            }
+
+            String text = root.path("response").path("job_offer_text").asText(null);
+            return blankToNull(text);
+
+        } catch (Exception e) {
+            log.warn("InHire: getOfferDetails for {} failed: {}", jobId, e.getMessage());
+            return null;
+        }
     }
 
     @Override

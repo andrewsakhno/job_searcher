@@ -235,6 +235,9 @@ public class BulldogJobScraperService implements JobScraper {
         // Salary: BulldogJob uses employmentSalary / b2bSalary / otherSalary objects
         String salary = parseBulldogSalary(offer);
 
+        // Description: BulldogJob — offer.details (responsibilities, HTML) + offer.requirements (HTML)
+        String description = buildDescription(offer);
+
         log.debug("BulldogJob: fetchSingleJob {} — __NEXT_DATA__: title={}, company={}, locations={}, skills={}",
                   jobId, title, company, locations, skills);
 
@@ -248,7 +251,27 @@ public class BulldogJobScraperService implements JobScraper {
         job.setSalary(salary);
         job.setLocations(locations);
         if (!dedupedSkills.isEmpty()) job.setSkills(String.join(", ", dedupedSkills));
+        job.setDescription(description);
         return Optional.of(job);
+    }
+
+    /**
+     * Builds the vacancy description from BulldogJob's {@code details} (responsibilities) and
+     * {@code requirements} fields — both raw HTML strings, kept as-is like NoFluffJobsScraperService
+     * does, since the description is only ever consumed by CvMatchService's Gemini prompt, not rendered in the UI.
+     */
+    private String buildDescription(JsonNode offer) {
+        StringBuilder sb = new StringBuilder();
+        String details = jsonText(offer, "details");
+        if (details != null) sb.append(details);
+
+        String requirements = jsonText(offer, "requirements");
+        if (requirements != null) {
+            if (sb.length() > 0) sb.append("\n\n");
+            sb.append("<p><strong>Requirements</strong></p>").append(requirements);
+        }
+
+        return sb.length() > 0 ? sb.toString() : null;
     }
 
     /**

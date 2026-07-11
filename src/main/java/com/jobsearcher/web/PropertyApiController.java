@@ -47,7 +47,8 @@ public class PropertyApiController {
     }
 
     private static boolean isAllowedKvKey(String key) {
-        return key.startsWith("filter_popup_") || key.equals("search_divider_width");
+        return key.startsWith("filter_popup_") || key.equals("search_divider_width")
+                || key.equals("parse_score_enabled") || key.equals("hide_applied_deleted");
     }
 
     @GetMapping("/kv/{key}")

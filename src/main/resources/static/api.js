@@ -21,19 +21,73 @@ let lastRowContext = typeof window._columnVisibility !== 'undefined'
     : null;
 export function getLastRowContext() { return lastRowContext; }
 
-export async function triggerSearch() {
+function setSearching(isSearching) {
     const btn = document.getElementById('searchBtn');
     const spinner = document.getElementById('searchSpinner');
+    if (!btn || !spinner) return;
+    btn.disabled = isSearching;
+    spinner.classList.toggle('d-none', !isSearching);
+}
+
+// Polls GET /api/jobs/search-status until the server-side search finishes, then
+// reloads. Used both as a fallback when POST /api/jobs/search returns 409 (a
+// search is already running, e.g. started from another tab) and to restore the
+// spinner on page load if a search outlived a navigation away from /vacancies.
+function pollSearchStatus() {
+    const status = document.getElementById('searchStatus');
+    const interval = setInterval(async () => {
+        try {
+            const resp = await fetch('/api/jobs/search-status');
+            if (!resp.ok) return;
+            const data = await resp.json();
+            if (!data.running) {
+                clearInterval(interval);
+                if (status) {
+                    status.textContent = 'Search complete. Refreshing...';
+                    status.className = 'small text-secondary';
+                }
+                setTimeout(() => window.location.reload(), 500);
+            }
+        } catch (e) {
+            // transient network hiccup - keep polling
+        }
+    }, 2000);
+}
+
+export async function checkSearchStatusOnLoad() {
+    try {
+        const resp = await fetch('/api/jobs/search-status');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data.running) {
+            setSearching(true);
+            const status = document.getElementById('searchStatus');
+            if (status) {
+                status.textContent = 'Searching...';
+                status.className = 'small text-warning';
+            }
+            pollSearchStatus();
+        }
+    } catch (e) {
+        // status endpoint unreachable - leave the button in its default state
+    }
+}
+
+export async function triggerSearch() {
     const status = document.getElementById('searchStatus');
     const since = Date.now();
 
-    btn.disabled = true;
-    spinner.classList.remove('d-none');
+    setSearching(true);
     status.textContent = 'Searching...';
     status.className = 'small text-warning';
 
     try {
         const resp = await fetch('/api/jobs/search', {method: 'POST'});
+        if (resp.status === 409) {
+            // Already running (started elsewhere) - keep spinning and poll instead of erroring.
+            pollSearchStatus();
+            return;
+        }
         if (!resp.ok) throw new Error('Server error ' + resp.status);
         const data = await resp.json();
 
@@ -55,8 +109,7 @@ export async function triggerSearch() {
     } catch (e) {
         status.textContent = 'Error: ' + e.message;
         status.className = 'small text-danger';
-        btn.disabled = false;
-        spinner.classList.add('d-none');
+        setSearching(false);
     } finally {
         refreshUnprocessed();
     }
@@ -167,6 +220,12 @@ export async function getCvMatchQueue() {
 export async function clearCvMatch(jobId) {
     const resp = await fetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
     if (!resp.ok) throw new Error('Status ' + resp.status);
+}
+
+export async function getCvMatchRateLimitStatus() {
+    const resp = await fetch('/api/jobs/cv-match/rate-limit-status');
+    if (!resp.ok) return {exhausted: false, untilEpochMillis: 0};
+    return resp.json();
 }
 
 function showUnknownLocationsModal(locations, onOk) {

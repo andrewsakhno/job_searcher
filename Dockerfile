@@ -6,9 +6,13 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.m2 mvn clean package -DskipTests
 
 # Install Playwright Chromium in the build stage so it can be copied to the runtime image.
-# The browser is downloaded to /root/.cache/ms-playwright (not inside the Maven cache mount).
+# /root/.cache/ms-playwright is a BuildKit cache mount, so the download is reused across builds
+# instead of being re-fetched every time; it's then copied to /ms-playwright (a normal layer path)
+# since cache-mount contents don't persist into the image and can't be COPY'd --from=build directly.
 RUN --mount=type=cache,target=/root/.m2 \
-    mvn exec:java -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install chromium" -q
+    --mount=type=cache,target=/root/.cache/ms-playwright \
+    mvn exec:java -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install chromium" -q \
+    && cp -r /root/.cache/ms-playwright /ms-playwright
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Runtime image: Ubuntu 22.04 (Jammy) — uses glibc, required by Playwright Chromium.
@@ -26,7 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=build /app/target/job-searcher-*.jar app.jar
 # Copy the pre-installed Playwright Chromium browser from the build stage
-COPY --from=build /root/.cache/ms-playwright /root/.cache/ms-playwright
+COPY --from=build /ms-playwright /root/.cache/ms-playwright
 
 ENV SPRING_PROFILES_ACTIVE=prod
 EXPOSE 8080

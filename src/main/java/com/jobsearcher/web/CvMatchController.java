@@ -3,6 +3,7 @@ package com.jobsearcher.web;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.service.CvMatchService;
+import com.jobsearcher.service.RateLimiterService;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -16,10 +17,12 @@ public class CvMatchController {
 
     private final JobPostingManager jobPostingManager;
     private final CvMatchService cvMatchService;
+    private final RateLimiterService rateLimiterService;
 
-    public CvMatchController(JobPostingManager jobPostingManager, CvMatchService cvMatchService) {
+    public CvMatchController(JobPostingManager jobPostingManager, CvMatchService cvMatchService, RateLimiterService rateLimiterService) {
         this.jobPostingManager = jobPostingManager;
         this.cvMatchService = cvMatchService;
+        this.rateLimiterService = rateLimiterService;
     }
 
     @PostMapping
@@ -37,6 +40,19 @@ public class CvMatchController {
     @GetMapping("/queue")
     public List<CvMatchService.QueueItem> queueSnapshot() {
         return cvMatchService.queueSnapshot();
+    }
+
+    /**
+     * Polled by the `/vacancies` page (every 3s, alongside the queue summary) to show a red banner
+     * while every configured Gemini model is out of quota. {@code untilEpochMillis} is 0 when
+     * {@code exhausted} is false.
+     */
+    @GetMapping("/rate-limit-status")
+    public Map<String, Object> rateLimitStatus() {
+        return Map.of(
+                "exhausted", rateLimiterService.isQuotaExhausted(),
+                "untilEpochMillis", rateLimiterService.getQuotaExhaustedUntilMillis()
+        );
     }
 
     @PutMapping("/queue/paused")
@@ -60,6 +76,10 @@ public class CvMatchController {
         result.put("matches", job.getCvMatchMatches());
         result.put("differences", job.getCvMatchDifferences());
         result.put("queued", cvMatchService.isQueued(jobId));
+        // Reason the last computation attempt failed/was skipped (null if none, or it since succeeded) —
+        // lets the frontend show *why* a job left the queue without a score instead of silently
+        // reverting to "not scored yet" as if nothing had been attempted.
+        result.put("lastError", cvMatchService.getLastError(jobId));
         return result;
     }
 

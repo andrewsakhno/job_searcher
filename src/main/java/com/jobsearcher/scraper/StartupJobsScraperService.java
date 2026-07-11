@@ -20,6 +20,7 @@ import org.springframework.web.client.RestTemplate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -54,6 +55,120 @@ public class StartupJobsScraperService implements JobScraper {
         this.properties    = properties;
         this.restTemplate  = restTemplate;
         this.objectMapper  = objectMapper;
+    }
+
+    @Override
+    public String getName() {
+        return "Startup.jobs";
+    }
+
+    /**
+     * Pinned to the pre-existing value: the default derivation of {@link #getKey()} from
+     * {@link #getName()} would produce "startup_jobs" (the "." becomes "_"), which would orphan
+     * the already-existing {@code staging_jobs_startupjobs} table and create a second one.
+     */
+    @Override
+    public String getKey() {
+        return "startupjobs";
+    }
+
+    @Override
+    public boolean isRefreshAvailable() {
+        return true;
+    }
+
+    /**
+     * Detail pages embed a standard schema.org {@code JobPosting} JSON-LD block with the full
+     * HTML description — far more reliable than scraping the rendered DOM (which is deeply
+     * nested/empty-div-heavy from the page's JS framework).
+     */
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        try {
+            Document doc = Jsoup.connect(url)
+                    .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                    .timeout(30_000)
+                    .get();
+
+            JsonNode jobPosting = findJobPostingLd(doc);
+            if (jobPosting == null) {
+                log.warn("Startup.jobs: fetchSingleJob {} — no JobPosting JSON-LD found: {}", jobId, url);
+                return Optional.empty();
+            }
+
+            Element h1 = doc.selectFirst("h1");
+            String title = h1 != null ? h1.text().trim() : jobPosting.path("title").asText(null);
+            if (title == null || title.isEmpty()) {
+                log.warn("Startup.jobs: fetchSingleJob {} — no title found", jobId);
+                return Optional.empty();
+            }
+
+            String company = jobPosting.path("hiringOrganization").path("name").asText(null);
+            String description = jobPosting.path("description").asText(null);
+            List<String> locations = buildLocationsFromLd(jobPosting);
+            String salary = buildSalaryFromLd(jobPosting);
+
+            JobPosting job = new JobPosting();
+            job.setJobId(jobId);
+            job.setTitle(title);
+            job.setCompany(company);
+            job.setLocations(locations);
+            job.setUrl(url);
+            job.setSource("Startup.jobs");
+            job.setSalary(salary);
+            job.setDescription(description);
+            return Optional.of(job);
+
+        } catch (Exception e) {
+            log.warn("Startup.jobs: fetchSingleJob {} — fetch failed: {}", jobId, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** Finds the {@code JobPosting} object among the page's (possibly several/array-wrapped) JSON-LD script tags. */
+    private JsonNode findJobPostingLd(Document doc) {
+        for (Element script : doc.select("script[type=application/ld+json]")) {
+            try {
+                JsonNode root = objectMapper.readTree(script.data());
+                if (root.isArray()) {
+                    for (JsonNode node : root) {
+                        if ("JobPosting".equals(node.path("@type").asText())) return node;
+                    }
+                } else if ("JobPosting".equals(root.path("@type").asText())) {
+                    return root;
+                }
+            } catch (Exception ignored) {
+                // not valid/relevant JSON-LD — try the next script tag
+            }
+        }
+        return null;
+    }
+
+    private List<String> buildLocationsFromLd(JsonNode jobPosting) {
+        if ("TELECOMMUTE".equalsIgnoreCase(jobPosting.path("jobLocationType").asText(""))) {
+            return List.of("Remote");
+        }
+        JsonNode address = jobPosting.path("jobLocation").path("address");
+        String city    = address.path("addressLocality").asText("").trim();
+        String country = address.path("addressCountry").asText("").trim();
+        if (!city.isBlank() && !country.isBlank()) return List.of(city, country);
+        if (!city.isBlank()) return List.of(city);
+        if (!country.isBlank()) return List.of(country);
+        return List.of();
+    }
+
+    private String buildSalaryFromLd(JsonNode jobPosting) {
+        JsonNode baseSalary = jobPosting.path("baseSalary");
+        if (!baseSalary.isObject()) return null;
+        JsonNode value = baseSalary.path("value");
+        int min = value.path("minValue").asInt(0);
+        int max = value.path("maxValue").asInt(0);
+        if (min == 0 && max == 0) return null;
+        String cur  = baseSalary.path("currency").asText("USD");
+        String unit = value.path("unitText").asText("YEAR");
+        String salary = min + "–" + max + " " + cur;
+        if (!"YEAR".equalsIgnoreCase(unit)) salary += "/" + unit.toLowerCase();
+        return salary;
     }
 
     @Override

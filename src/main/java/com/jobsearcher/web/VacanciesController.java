@@ -40,6 +40,7 @@ public class VacanciesController {
     private static final Logger log = LoggerFactory.getLogger(VacanciesController.class);
 
     private static final String PROP_ACTIVE_FILTER = "active_vacancies_filter";
+    private static final String PROP_HIDE_APPLIED_DELETED = "hide_applied_deleted";
 
     private final JobPostingManager jobPostingManager;
     private final JsPropertyManager jsPropertyManager;
@@ -77,6 +78,17 @@ public class VacanciesController {
 
     private static List<String> resolveFilter(List<String> urlParam, List<String> dbValues) {
         return urlParam != null ? urlParam : dbValues;
+    }
+
+    private boolean isHideAppliedDeletedEnabled() {
+        return jsPropertyManager.findById(PROP_HIDE_APPLIED_DELETED)
+                .map(JsProperty::getValue)
+                .map(Boolean::parseBoolean)
+                .orElse(false);
+    }
+
+    private Specification<JobPosting> applyHideAppliedDeleted(Specification<JobPosting> spec, boolean hideAppliedDeleted) {
+        return hideAppliedDeleted ? spec.and(specService.hideAppliedAndDismissed()) : spec;
     }
 
     private record CvMatchQueueInfo(Set<String> queuedJobIds, Map<String, String> tooltips) {}
@@ -239,8 +251,9 @@ public class VacanciesController {
         ResolvedSpec rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
                 selectedTitleFilters, selectedSkills, selectedSources, selectedActions, all);
 
+        boolean hideAppliedDeleted = isHideAppliedDeletedEnabled();
         Pageable pageable = PageRequest.of(page, 20, rs.sort());
-        var jobPage = jobPostingManager.findAll(rs.spec(), pageable);
+        var jobPage = jobPostingManager.findAll(applyHideAppliedDeleted(rs.spec(), hideAppliedDeleted), pageable);
 
         log.debug("[vacancies] repo: page={}/{}", jobPage.getNumberOfElements(), jobPage.getTotalElements());
 
@@ -259,6 +272,7 @@ public class VacanciesController {
 
         model.addAttribute("jobs", jobPage);
         model.addAttribute("keyword", keyword);
+        model.addAttribute("hideAppliedDeleted", hideAppliedDeleted);
         model.addAttribute("currentPage", page);
         model.addAttribute("totalPages", jobPage.getTotalPages());
         model.addAttribute("allLocations", allLocations);
@@ -335,11 +349,12 @@ public class VacanciesController {
             keyword = jsPropertyManager.findById(PROP_ACTIVE_FILTER).map(JsProperty::getValue).orElse("");
         }
 
+        boolean hideAppliedDeleted = isHideAppliedDeletedEnabled();
         Page<JobPosting> jobPage;
         ResolvedSpec rs = null;
         if (noFilters) {
             Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
-            jobPage = jobPostingManager.findAll(specService.build(keyword), pageable);
+            jobPage = jobPostingManager.findAll(applyHideAppliedDeleted(specService.build(keyword), hideAppliedDeleted), pageable);
         } else {
             FilterStateManager.AllFilterStates all = filterStateManager.loadAll();
             List<String> selectedLocations    = resolveFilter(locations, all.locationsValues());
@@ -354,7 +369,7 @@ public class VacanciesController {
             rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
                     selectedTitleFilters, selectedSkills, selectedSources, selectedActions, all);
             Pageable pageable = PageRequest.of(page, 20, rs.sort());
-            jobPage = jobPostingManager.findAll(rs.spec(), pageable);
+            jobPage = jobPostingManager.findAll(applyHideAppliedDeleted(rs.spec(), hideAppliedDeleted), pageable);
         }
 
         Set<String> preferredHighlightJobIds = (rs != null)

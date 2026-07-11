@@ -37,6 +37,8 @@
 
 <div class="container-fluid">
 
+    <div id="geminiQuotaExhaustedBanner" class="alert alert-danger d-none mb-3" role="alert"></div>
+
     <div class="d-flex gap-3">
 
         <!-- Main content -->
@@ -48,19 +50,29 @@
                 <span>Сохранённые фильтры скрывают все вакансии.</span>
             </div>
 
-            <!-- Temporary filters toggle (Vue managed) -->
-            <div id="tempFiltersControl" class="mb-3 d-flex align-items-center gap-2">
+            <div class="mb-3 d-flex align-items-center gap-4">
+                <!-- Temporary filters toggle (Vue managed) -->
+                <div id="tempFiltersControl" class="d-flex align-items-center gap-2">
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="tempFiltersToggle" v-model="tempFiltersEnabled" :disabled="isLoading">
+                        <label class="form-check-label small text-muted" for="tempFiltersToggle">
+                            <span v-if="isLoading" class="spinner-border spinner-border-sm me-1"></span>
+                            Temporary filters off
+                        </label>
+                    </div>
+                    <span id="tempFiltersStatus" class="small text-warning" style="display: none;">
+                        (showing all + unmatched greyed out)
+                    </span>
+                    <span id="cvMatchQueueSummary" class="small text-secondary d-none"></span>
+                </div>
+
+                <!-- Hide applied & deleted toggle -->
                 <div class="form-check form-switch">
-                    <input class="form-check-input" type="checkbox" id="tempFiltersToggle" v-model="tempFiltersEnabled" :disabled="isLoading">
-                    <label class="form-check-label small text-muted" for="tempFiltersToggle">
-                        <span v-if="isLoading" class="spinner-border spinner-border-sm me-1"></span>
-                        Temporary filters off
+                    <input class="form-check-input" type="checkbox" id="hideAppliedDeletedToggle" th:checked="${hideAppliedDeleted}">
+                    <label class="form-check-label small text-muted" for="hideAppliedDeletedToggle">
+                        Hide applied &amp; deleted
                     </label>
                 </div>
-                <span id="tempFiltersStatus" class="small text-warning" style="display: none;">
-                    (showing all + unmatched greyed out)
-                </span>
-                <span id="cvMatchQueueSummary" class="small text-secondary d-none"></span>
             </div>
 
             <!-- Filter buttons — click to open draggable popup with pills -->

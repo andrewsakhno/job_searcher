@@ -39,6 +39,17 @@ public class VacancySpecService {
         return build(keyword, null, null, null, null, null, null);
     }
 
+    /**
+     * Independent of the {@code selectedActions} filter (which is opt-in per-column and defaults to
+     * showing everything) — this is a standalone AND-only predicate for the "Hide applied & deleted"
+     * toggle, which must never be loosened by the Actions column filter's own selection.
+     */
+    public Specification<JobPosting> hideAppliedAndDismissed() {
+        return (root, query, cb) -> cb.and(
+                cb.isNull(root.get("appliedAt")),
+                cb.or(cb.isNull(root.get("dismissed")), cb.isFalse(root.get("dismissed"))));
+    }
+
     public Specification<JobPosting> build(String keyword,
                                            Collection<String> selectedLocations,
                                            Collection<String> selectedCompanies,

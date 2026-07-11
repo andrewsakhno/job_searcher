@@ -18,10 +18,13 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -31,8 +34,13 @@ import java.util.regex.Pattern;
  * Gemini. Requests are queued in the {@code cv_match_queue} DB table (persisted so the queue
  * survives a restart) and drained one at a time by a dedicated daemon worker thread, mirroring
  * {@link RateLimiterService}'s own worker pattern but polling the DB instead of an in-memory
- * queue. The actual Gemini call is still routed through {@link RateLimiterService} so it shares
- * the single global inter-call delay with translate/verify requests.
+ * queue — and, like that worker, pausing (leaving queued rows untouched) while
+ * {@link RateLimiterService#isQuotaExhausted()}. The actual Gemini call is routed through
+ * {@link RateLimiterService#submit(List, RateLimiterService.ModelAwareTask)}, which serializes it
+ * on its own dedicated lane (independent of translate/verify's rate limiting) and, on sustained
+ * quota-exceeded, steps down through {@link #configuredModels()} heaviest-to-lightest rather than
+ * failing the job outright — see that method and {@code RateLimiterService}'s Javadoc for the
+ * cascade/exhaustion semantics.
  */
 @Service
 public class CvMatchService {
@@ -45,7 +53,7 @@ public class CvMatchService {
     public static final String THRESHOLD_YELLOW_LOW_KEY = "cv_match_threshold_yellow_low";
     public static final String THRESHOLD_YELLOW_HIGH_KEY = "cv_match_threshold_yellow_high";
     public static final String GEMINI_API_KEY_KEY = "gemini_api_key";
-    public static final String GEMINI_MODEL_KEY = "gemini_model";
+    public static final String GEMINI_MODELS_KEY = "gemini_models";
 
     public static final String DEFAULT_PROMPT =
         "You are evaluating how well a candidate's CV matches a job vacancy. "
@@ -70,6 +78,18 @@ public class CvMatchService {
     private final Thread worker;
     private volatile boolean running = true;
     private final AtomicBoolean paused = new AtomicBoolean(false);
+
+    /**
+     * Last failure/skip reason per jobId, so the `/vacancies` score button can show *why* a job
+     * left the queue without a score instead of silently reverting to "not scored yet" (which used
+     * to look identical to "never attempted" and led users to repeatedly re-click a request that
+     * kept failing the same way — e.g. Gemini returning a transient 503). In-memory only, not
+     * persisted (same tradeoff as {@link RateLimiterService}'s result cache): losing it on restart
+     * just means the button goes back to its default unscored look, no worse than before this
+     * existed. Cleared on a successful score ({@link #computeAndSave}) or an explicit
+     * {@link #clear(String)}.
+     */
+    private final Map<String, String> lastErrors = new ConcurrentHashMap<>();
 
     public CvMatchService(JobPostingManager jobPostingManager,
                            CvMatchQueueManager queueManager,
@@ -110,7 +130,19 @@ public class CvMatchService {
             .orElse(defaultValue);
     }
 
+    /**
+     * No-ops while {@link RateLimiterService#isQuotaExhausted()} — every configured model is known
+     * to be out of quota until the recorded cooldown passes, so a new row would just sit there
+     * (the worker leaves queued rows untouched during this window too, see {@link #pollLoop}) or,
+     * once picked up, fail the same cascade again. The `/vacancies` page's red banner is the
+     * user-facing signal for this state; this is the enforcement side of it.
+     */
     public void enqueue(String jobId) {
+        if (rateLimiterService.isQuotaExhausted()) {
+            log.info("CV-match enqueue skipped for jobId={}: Gemini quota exhausted until {}",
+                    jobId, Instant.ofEpochMilli(rateLimiterService.getQuotaExhaustedUntilMillis()));
+            return;
+        }
         queueManager.enqueue(jobId);
     }
 
@@ -139,8 +171,14 @@ public class CvMatchService {
         return result;
     }
 
+    /** The reason the last computation attempt for this jobId failed or was skipped, or {@code null} if there wasn't one (or it since succeeded). */
+    public String getLastError(String jobId) {
+        return lastErrors.get(jobId);
+    }
+
     public void clear(String jobId) {
         queueManager.remove(jobId);
+        lastErrors.remove(jobId);
         jobPostingManager.findByJobId(jobId).ifPresent(job -> {
             job.setCvMatchScore(null);
             job.setCvMatchMatchesRaw(null);
@@ -167,7 +205,7 @@ public class CvMatchService {
     private void pollLoop() {
         while (running) {
             try {
-                if (paused.get()) {
+                if (paused.get() || rateLimiterService.isQuotaExhausted()) {
                     Thread.sleep(POLL_INTERVAL_MS);
                     continue;
                 }
@@ -178,9 +216,14 @@ public class CvMatchService {
                 }
                 String jobId = queued.get(0).getJobId();
                 try {
-                    computeAndSave(jobId);
+                    if (computeAndSave(jobId)) {
+                        lastErrors.remove(jobId);
+                    }
                 } catch (Exception e) {
-                    log.warn("CV-match computation failed for jobId={}: {}", jobId, e.getMessage());
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    String message = RateLimiterService.responseBodyOrMessage(cause);
+                    log.warn("CV-match computation failed for jobId={}: {}", jobId, message);
+                    lastErrors.put(jobId, message);
                 } finally {
                     queueManager.remove(jobId);
                 }
@@ -193,30 +236,28 @@ public class CvMatchService {
         }
     }
 
-    private void computeAndSave(String jobId) throws Exception {
+    /** @return {@code true} if a Gemini call was actually made and its result (score or unparseable raw text) was saved; {@code false} if scoring was skipped (job gone, no description, no key/model configured) — the caller keeps whatever {@link #lastErrors} entry was set as the reason. */
+    private boolean computeAndSave(String jobId) throws Exception {
         JobPosting job = jobPostingManager.findByJobId(jobId).orElse(null);
-        if (job == null) return;
+        if (job == null) return false;
 
         job = refreshBeforeScore(job);
 
         String description = job.getDescription();
         if (description == null || description.isBlank()) {
             log.warn("CV-match skipped for jobId={}: no description available", jobId);
-            return;
+            lastErrors.put(jobId, "No vacancy description available to score");
+            return false;
         }
 
         String cvKeyPoints = jsPropertyManager.findById(CV_KEY_POINTS_KEY).map(JsProperty::getValue).orElse("");
         String promptTemplate = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue).orElse(DEFAULT_PROMPT);
-        String apiKey = jsPropertyManager.findById(GEMINI_API_KEY_KEY).map(JsProperty::getValue).orElse("");
-        // The model dropdown on /gemini-config is populated from Gemini's models.list response, whose
-        // `name` field is already prefixed ("models/gemini-2.5-flash") — strip it before rebuilding the URL.
-        String model = jsPropertyManager.findById(GEMINI_MODEL_KEY).map(JsProperty::getValue)
-            .map(m -> m.startsWith("models/") ? m.substring("models/".length()) : m)
-            .orElse("");
+        List<String> models = configuredModels();
 
-        if (apiKey.isBlank() || model.isBlank()) {
+        if (currentApiKey().isBlank() || models.isEmpty()) {
             log.warn("CV-match skipped for jobId={}: Gemini API key/model not configured", jobId);
-            return;
+            lastErrors.put(jobId, "Gemini API key or model not configured");
+            return false;
         }
 
         String fullPrompt = promptTemplate
@@ -224,8 +265,6 @@ public class CvMatchService {
             + "\n\nVacancy title: " + job.getTitle()
             + "\nVacancy description:\n" + description;
 
-        String url = "https://generativelanguage.googleapis.com/v1beta/models/"
-            + model + ":generateContent?key=" + apiKey;
         Map<String, Object> requestBody = Map.of(
             "contents", List.of(Map.of("parts", List.of(Map.of("text", fullPrompt))))
         );
@@ -234,11 +273,39 @@ public class CvMatchService {
 
         log.info("CV-match: computing score for jobId={}", jobId);
         @SuppressWarnings("unchecked")
-        Map<String, Object> response = rateLimiterService.submit(() -> restTemplate.postForObject(
-            url, new HttpEntity<>(requestBody, headers), Map.class)).get();
+        Map<String, Object> response = rateLimiterService.submit(models, (model) -> {
+            // Re-read on every attempt (not just once before submit) so a key rotated on
+            // /gemini-config mid-retry takes effect on this task's very next attempt, rather than
+            // only once the whole quota-backoff cascade for this job finishes or fails.
+            String url = "https://generativelanguage.googleapis.com/v1beta/models/"
+                + model + ":generateContent?key=" + currentApiKey();
+            return restTemplate.postForObject(url, new HttpEntity<>(requestBody, headers), Map.class);
+        }).get();
         String text = extractText(response);
 
         applyResult(job, text);
+        return true;
+    }
+
+    /** Reads the current Gemini API key fresh from `js_properties` — never cached, so a key rotated on `/gemini-config` applies to the very next Gemini call, including a retry mid quota-backoff. */
+    private String currentApiKey() {
+        return jsPropertyManager.findById(GEMINI_API_KEY_KEY).map(JsProperty::getValue).orElse("");
+    }
+
+    /**
+     * The model cascade chosen on `/gemini-config` (`js_properties` key {@code gemini_models},
+     * comma-separated, in the order the user checked them there — that order is heaviest model
+     * first, lightest last; {@link RateLimiterService} steps down this list on sustained
+     * quota-exceeded). The models.list response's `name` field is already prefixed
+     * ("models/gemini-2.5-flash") — strip it before rebuilding the generateContent URL.
+     */
+    private List<String> configuredModels() {
+        return jsPropertyManager.findById(GEMINI_MODELS_KEY).map(JsProperty::getValue).stream()
+            .flatMap(csv -> Arrays.stream(csv.split(",")))
+            .map(String::trim)
+            .filter(m -> !m.isEmpty())
+            .map(m -> m.startsWith("models/") ? m.substring("models/".length()) : m)
+            .toList();
     }
 
     /**

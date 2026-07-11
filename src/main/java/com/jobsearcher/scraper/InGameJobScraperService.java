@@ -16,6 +16,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -52,6 +53,96 @@ public class InGameJobScraperService implements JobScraper {
     @Override
     public String getName() {
         return "InGameJob";
+    }
+
+    @Override
+    public boolean isRefreshAvailable() {
+        return true;
+    }
+
+    /**
+     * Listing pages (fetchJobs/parseCard) don't carry the job description, only card
+     * summaries — description is fetched lazily here, on refresh/CV-match-scoring.
+     */
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        try {
+            Document doc = Jsoup.connect(url)
+                    .userAgent(USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .timeout(TIMEOUT_MS)
+                    .get();
+
+            Element titleEl = doc.selectFirst("h1.text-success");
+            if (titleEl == null) {
+                log.warn("InGameJob refresh: no title found at {}", url);
+                return Optional.empty();
+            }
+            String title = titleEl.text().trim();
+
+            Element companyEl = doc.selectFirst("a.job-view-lead-position-box");
+            String company = companyEl != null ? companyEl.text().trim() : null;
+
+            String locationText = iconParentOwnText(doc, "la-map-marker");
+            List<String> locations = locationText != null ? LocationParser.parse(locationText) : List.of();
+
+            String salary = iconParentOwnText(doc, "la-money");
+            if ("Negotiable".equalsIgnoreCase(salary)) salary = null;
+
+            String level   = iconParentOwnText(doc, "la-area-chart");
+            String empType = iconParentOwnText(doc, "la-briefcase");
+            List<String> skillParts = new ArrayList<>();
+            if (level   != null) skillParts.add(level);
+            if (empType != null) skillParts.add(empType);
+            String skills = skillParts.isEmpty() ? null : String.join(", ", skillParts);
+
+            JobPosting job = new JobPosting();
+            job.setJobId(jobId);
+            job.setTitle(title);
+            job.setCompany(company != null && !company.isEmpty() ? company : null);
+            job.setLocations(locations);
+            job.setUrl(url);
+            job.setSource("InGameJob");
+            job.setSalary(salary);
+            job.setSkills(skills);
+            job.setDescription(extractDescription(doc));
+            job.setDiscoveredAt(LocalDateTime.now());
+            job.setNotified(false);
+            return Optional.of(job);
+
+        } catch (HttpStatusException e) {
+            log.warn("InGameJob refresh: HTTP {} for {}", e.getStatusCode(), url);
+            return Optional.empty();
+        } catch (IOException e) {
+            log.warn("InGameJob refresh: fetch failed for {}: {}", url, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Concatenates every "job-view-single-section" block (About the Role, What are you
+     * working on?, What kind of professional are we looking for?, etc.) into one
+     * newline-separated description, keeping each section's heading if it has one.
+     */
+    private String extractDescription(Document doc) {
+        Element container = doc.selectFirst("div.job-view-container");
+        if (container == null) return null;
+
+        List<String> parts = new ArrayList<>();
+        for (Element section : container.select(".job-view-single-section")) {
+            Element heading = section.selectFirst("h5");
+            StringBuilder sb = new StringBuilder();
+            if (heading != null) sb.append(heading.text().trim()).append('\n');
+            for (Element child : section.children()) {
+                if (child == heading) continue;
+                String text = child.text().trim();
+                if (!text.isEmpty()) sb.append(text).append('\n');
+            }
+            String part = sb.toString().trim();
+            if (!part.isEmpty()) parts.add(part);
+        }
+        return parts.isEmpty() ? null : String.join("\n\n", parts);
     }
 
     @Override

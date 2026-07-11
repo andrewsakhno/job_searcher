@@ -7,7 +7,7 @@ const verifyBtn = document.getElementById('verifyBtn');
 const verifySpinner = document.getElementById('verifySpinner');
 const verifyError = document.getElementById('verifyError');
 const modelSelectWrap = document.getElementById('modelSelectWrap');
-const modelSelect = document.getElementById('geminiModel');
+const modelCheckboxList = document.getElementById('modelCheckboxList');
 const saveConfigBtn = document.getElementById('saveConfigBtn');
 const saveConfigSpinner = document.getElementById('saveConfigSpinner');
 const saveConfigMsg = document.getElementById('saveConfigMsg');
@@ -16,20 +16,36 @@ const queueSizeEl = document.getElementById('queueSize');
 const cvMatchQueueBody = document.getElementById('cvMatchQueueBody');
 const cvMatchQueueTotalEl = document.getElementById('cvMatchQueueTotal');
 const rateLimitIntervalInput = document.getElementById('rateLimitIntervalSecs');
+const quotaMaxAttemptsInput = document.getElementById('quotaMaxAttempts');
+const allModelsExhaustedWaitHoursInput = document.getElementById('allModelsExhaustedWaitHours');
 const saveRateLimitBtn = document.getElementById('saveRateLimitBtn');
 const saveRateLimitSpinner = document.getElementById('saveRateLimitSpinner');
 const saveRateLimitMsg = document.getElementById('saveRateLimitMsg');
 const effectiveIntervalEl = document.getElementById('effectiveIntervalSecs');
+const quotaExhaustedNoticeEl = document.getElementById('quotaExhaustedNotice');
 const cvMatchPauseBtn = document.getElementById('cvMatchPauseBtn');
 const cvMatchStopClearBtn = document.getElementById('cvMatchStopClearBtn');
 
 let cvMatchQueuePaused = false;
+
+// Cascade order (heaviest first, lightest last) = the order models were checked in, tracked separately from DOM order.
+let selectedModelOrder = [];
 
 function formatEta(seconds) {
     if (seconds <= 0) return 'now';
     const m = Math.floor(seconds / 60);
     const s = seconds % 60;
     return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
+function renderQuotaExhausted(data) {
+    if (!data.quotaExhausted) {
+        quotaExhaustedNoticeEl.classList.add('d-none');
+        return;
+    }
+    const until = new Date(data.quotaExhaustedUntilMillis).toLocaleString();
+    quotaExhaustedNoticeEl.textContent = `Все модели исчерпаны — новые CV-match задачи заблокированы до ${until}.`;
+    quotaExhaustedNoticeEl.classList.remove('d-none');
 }
 
 function renderCvMatchQueue(data) {
@@ -48,11 +64,15 @@ async function loadCurrentConfig() {
     const resp = await fetch('/api/gemini-config');
     const data = await resp.json();
     if (data.hasApiKey) {
-        currentConfigInfo.textContent = `Current: ${data.apiKeyMasked} — model: ${data.model || '—'}`;
+        const models = data.models && data.models.length ? data.models.join(' → ') : '—';
+        currentConfigInfo.textContent = `Current: ${data.apiKeyMasked} — models (heaviest → lightest): ${models}`;
     }
     rateLimitIntervalInput.value = data.rateLimitIntervalSecs || 60;
+    quotaMaxAttemptsInput.value = data.quotaMaxAttempts || 10;
+    allModelsExhaustedWaitHoursInput.value = data.allModelsExhaustedWaitHours || 6;
     queueSizeEl.textContent = data.queueSize ?? 0;
     effectiveIntervalEl.textContent = data.effectiveIntervalSecs ?? '—';
+    renderQuotaExhausted(data);
     renderCvMatchQueue(data);
 }
 
@@ -62,6 +82,7 @@ async function refreshQueueSize() {
         const data = await resp.json();
         queueSizeEl.textContent = data.queueSize ?? 0;
         effectiveIntervalEl.textContent = data.effectiveIntervalSecs ?? '—';
+        renderQuotaExhausted(data);
         renderCvMatchQueue(data);
     } catch (err) {
         // ignore transient polling failures
@@ -71,8 +92,46 @@ async function refreshQueueSize() {
 setInterval(refreshQueueSize, 3000);
 
 function resetModelSelection() {
-    modelSelect.innerHTML = '';
+    modelCheckboxList.innerHTML = '';
     modelSelectWrap.classList.add('d-none');
+    selectedModelOrder = [];
+    saveConfigBtn.disabled = true;
+}
+
+function updateOrderBadges() {
+    modelCheckboxList.querySelectorAll('[data-model]').forEach(row => {
+        const model = row.dataset.model;
+        const badge = row.querySelector('.model-order-badge');
+        const position = selectedModelOrder.indexOf(model);
+        badge.textContent = position === -1 ? '' : String(position + 1);
+        badge.classList.toggle('d-none', position === -1);
+    });
+    saveConfigBtn.disabled = selectedModelOrder.length === 0;
+}
+
+function renderModelCheckboxes(modelNames) {
+    selectedModelOrder = [];
+    modelCheckboxList.innerHTML = modelNames.map(m => `
+        <label class="d-flex align-items-center gap-2 border rounded px-2 py-1" data-model="${m}">
+            <input type="checkbox" class="form-check-input model-checkbox" value="${m}">
+            <span class="badge bg-primary model-order-badge d-none"></span>
+            <span>${m}</span>
+        </label>
+    `).join('');
+
+    modelCheckboxList.querySelectorAll('.model-checkbox').forEach(cb => {
+        cb.addEventListener('change', () => {
+            const model = cb.value;
+            if (cb.checked) {
+                if (!selectedModelOrder.includes(model)) selectedModelOrder.push(model);
+            } else {
+                selectedModelOrder = selectedModelOrder.filter(m => m !== model);
+            }
+            updateOrderBadges();
+        });
+    });
+
+    modelSelectWrap.classList.remove('d-none');
     saveConfigBtn.disabled = true;
 }
 
@@ -107,9 +166,7 @@ verifyBtn.addEventListener('click', async () => {
             return;
         }
 
-        modelSelect.innerHTML = data.models.map(m => `<option value="${m}">${m}</option>`).join('');
-        modelSelectWrap.classList.remove('d-none');
-        saveConfigBtn.disabled = false;
+        renderModelCheckboxes(data.models);
     } catch (err) {
         verifyError.textContent = err.message;
     } finally {
@@ -120,8 +177,7 @@ verifyBtn.addEventListener('click', async () => {
 
 saveConfigBtn.addEventListener('click', async () => {
     const apiKey = apiKeyInput.value.trim();
-    const model = modelSelect.value;
-    if (!apiKey || !model) return;
+    if (!apiKey || selectedModelOrder.length === 0) return;
 
     saveConfigBtn.disabled = true;
     saveConfigSpinner.classList.remove('d-none');
@@ -131,7 +187,7 @@ saveConfigBtn.addEventListener('click', async () => {
         const resp = await fetch('/api/gemini-config', {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({apiKey, model})
+            body: JSON.stringify({apiKey, models: selectedModelOrder})
         });
         if (!resp.ok) throw new Error('Status ' + resp.status);
         saveConfigMsg.className = 'small mt-2 text-success';
@@ -150,10 +206,22 @@ saveConfigBtn.addEventListener('click', async () => {
 
 saveRateLimitBtn.addEventListener('click', async () => {
     const intervalSecs = parseInt(rateLimitIntervalInput.value, 10);
+    const quotaMaxAttempts = parseInt(quotaMaxAttemptsInput.value, 10);
+    const allModelsExhaustedWaitHours = parseInt(allModelsExhaustedWaitHoursInput.value, 10);
     saveRateLimitMsg.textContent = '';
     if (!Number.isInteger(intervalSecs) || intervalSecs <= 0) {
         saveRateLimitMsg.className = 'small text-danger';
         saveRateLimitMsg.textContent = 'Enter a positive number of seconds';
+        return;
+    }
+    if (!Number.isInteger(quotaMaxAttempts) || quotaMaxAttempts <= 0) {
+        saveRateLimitMsg.className = 'small text-danger';
+        saveRateLimitMsg.textContent = 'Enter a positive number of attempts';
+        return;
+    }
+    if (!Number.isInteger(allModelsExhaustedWaitHours) || allModelsExhaustedWaitHours <= 0) {
+        saveRateLimitMsg.className = 'small text-danger';
+        saveRateLimitMsg.textContent = 'Enter a positive number of hours';
         return;
     }
 
@@ -164,7 +232,7 @@ saveRateLimitBtn.addEventListener('click', async () => {
         const resp = await fetch('/api/gemini-config/rate-limit', {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({intervalSecs})
+            body: JSON.stringify({intervalSecs, quotaMaxAttempts, allModelsExhaustedWaitHours})
         });
         const data = resp.status === 204 ? {} : await resp.json();
         if (!resp.ok) throw new Error(data.error || 'Status ' + resp.status);

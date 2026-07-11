@@ -1,6 +1,6 @@
 // Main initialization and event handlers
 
-import { triggerSearch, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies } from './api.js';
+import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies } from './api.js';
 import { adaptPagination, renderJobRow } from './utils.js';
 import { initNotes } from './notes.js';
 import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initColumnFilters, initFilterPopups } from './filters.js';
@@ -173,6 +173,22 @@ async function initParseScoreToggle() {
     });
 }
 
+const HIDE_APPLIED_DELETED_KEY = 'hide_applied_deleted';
+
+function initHideAppliedDeletedToggle() {
+    const toggle = document.getElementById('hideAppliedDeletedToggle');
+    if (!toggle) return;
+
+    toggle.addEventListener('change', async () => {
+        await fetch('/api/properties/kv/' + HIDE_APPLIED_DELETED_KEY, {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({value: String(toggle.checked)})
+        }).catch(() => {});
+        document.dispatchEvent(new CustomEvent('filterChanged'));
+    });
+}
+
 function initKeywordInput() {
     const input = document.querySelector('#keywordForm input[name="keyword"]');
     const form = document.getElementById('keywordForm');
@@ -311,6 +327,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     refreshNewIndicator();
     refreshUnprocessed();
+    checkSearchStatusOnLoad();
 
     adaptPagination();
     window.addEventListener('resize', adaptPagination);
@@ -325,6 +342,7 @@ document.addEventListener('DOMContentLoaded', function () {
     initSearchDivider();
     initKeywordInput();
     initParseScoreToggle();
+    initHideAppliedDeletedToggle();
 });
 
 // Make triggerSearch globally accessible for inline onclick handler

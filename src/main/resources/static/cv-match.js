@@ -1,10 +1,11 @@
 // CV match score button: click to score, click again to view matches/differences
 
 import { escapeHtml, cvMatchScoreClass } from './utils.js';
-import { requestCvMatch, getCvMatchStatus, getCvMatchQueue, clearCvMatch } from './api.js';
+import { requestCvMatch, getCvMatchStatus, getCvMatchQueue, clearCvMatch, getCvMatchRateLimitStatus } from './api.js';
 
-function setButtonState(btn, { queued, score }) {
-    btn.classList.remove('waiting', 'score-green', 'score-yellow', 'score-red');
+function setButtonState(btn, { queued, score, lastError }) {
+    btn.classList.remove('waiting', 'score-green', 'score-yellow', 'score-red', 'score-error');
+    btn.title = '';
     if (queued) {
         btn.classList.add('waiting');
         btn.innerHTML = '<i class="bi bi-hourglass-split"></i>';
@@ -13,6 +14,12 @@ function setButtonState(btn, { queued, score }) {
     if (score !== null && score !== undefined) {
         btn.classList.add(cvMatchScoreClass(score));
         btn.innerHTML = `<span>${score}%</span>`;
+        return;
+    }
+    if (lastError) {
+        btn.classList.add('score-error');
+        btn.innerHTML = '<i class="bi bi-exclamation-triangle"></i>';
+        btn.title = lastError;
         return;
     }
     btn.innerHTML = '<i class="bi bi-percent"></i>';
@@ -122,6 +129,30 @@ function updateQueueSummary(queueItems) {
     el.classList.remove('d-none');
 }
 
+function formatUntil(untilEpochMillis) {
+    const remainingMs = untilEpochMillis - Date.now();
+    if (remainingMs <= 0) return 'скоро';
+    const h = Math.floor(remainingMs / 3600000);
+    const m = Math.floor((remainingMs % 3600000) / 60000);
+    return h > 0 ? `~${h}ч ${m}м` : `~${m}м`;
+}
+
+async function pollRateLimitStatus() {
+    const banner = document.getElementById('geminiQuotaExhaustedBanner');
+    if (!banner) return;
+    try {
+        const {exhausted, untilEpochMillis} = await getCvMatchRateLimitStatus();
+        if (exhausted) {
+            banner.textContent = `Gemini: лимит запросов исчерпан по всем моделям. CV-match приостановлен, повтор через ${formatUntil(untilEpochMillis)}.`;
+            banner.classList.remove('d-none');
+        } else {
+            banner.classList.add('d-none');
+        }
+    } catch (e) {
+        // ignore transient polling failures
+    }
+}
+
 async function pollQueue() {
     try {
         const queueItems = await getCvMatchQueue();
@@ -153,5 +184,7 @@ async function pollQueue() {
 document.addEventListener('DOMContentLoaded', () => {
     initCvMatchButtons();
     pollQueue();
+    pollRateLimitStatus();
     setInterval(pollQueue, 3000);
+    setInterval(pollRateLimitStatus, 3000);
 });

@@ -14,6 +14,7 @@ import com.jobsearcher.service.PreferredMatchService;
 import com.jobsearcher.service.VacancySpecService;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -22,6 +23,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 
 @RestController
@@ -41,6 +43,7 @@ public class JobApiController {
     private final PreferredMatchService preferredMatchService;
     private final CvMatchService cvMatchService;
     private final List<JobScraper> scrapers;
+    private final AtomicBoolean searchInProgress = new AtomicBoolean(false);
 
     public JobApiController(JobSearchAgentService agentService,
                             JobPostingManager jobPostingManager,
@@ -65,14 +68,29 @@ public class JobApiController {
     }
 
     @PostMapping("/search")
-    public Map<String, Object> triggerSearch() {
-        var result = agentService.runSearch(true);
-        autoEnqueueMatchingScore(result.newlySavedJobs());
-        return Map.of(
-                "newJobs", result.newJobs(),
-                "deletedJobs", result.deletedJobs(),
-                "unknownLocations", result.unknownLocations()
-        );
+    public ResponseEntity<Map<String, Object>> triggerSearch() {
+        if (!searchInProgress.compareAndSet(false, true)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("error", "Search already in progress"));
+        }
+        try {
+            var result = agentService.runSearch(true);
+            autoEnqueueMatchingScore(result.newlySavedJobs());
+            return ResponseEntity.ok(Map.of(
+                    "newJobs", result.newJobs(),
+                    "deletedJobs", result.deletedJobs(),
+                    "unknownLocations", result.unknownLocations()
+            ));
+        } finally {
+            searchInProgress.set(false);
+        }
+    }
+
+    // Lets /vacancies restore the searchBtn spinner on page load if a search
+    // started before a navigation (or in another tab) is still running server-side.
+    @GetMapping("/search-status")
+    public Map<String, Object> searchStatus() {
+        return Map.of("running", searchInProgress.get());
     }
 
     // If "parse score" is enabled, auto-queue CV-match scoring for every newly discovered

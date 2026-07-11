@@ -25,6 +25,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -71,6 +72,58 @@ public class ItdsPolskaScraperService implements JobScraper {
     @Override
     public String getName() {
         return "ITDS Polska";
+    }
+
+    @Override
+    public boolean isRefreshAvailable() {
+        return true;
+    }
+
+    @Override
+    public Optional<JobPosting> fetchSingleJob(String jobId, String url) {
+        try {
+            Document doc = Jsoup.connect(url)
+                    .userAgent(USER_AGENT)
+                    .timeout(30_000)
+                    .get();
+
+            // Scope to the job's own <main> — the "Similar offers" sidebar sits outside it and
+            // reuses the same salary/skill/location markup, which would otherwise get scraped too.
+            Element main = doc.selectFirst("main.grid.grid-cols-1.gap-y-30");
+            if (main == null) {
+                log.warn("ITDS Polska: fetchSingleJob {} — no <main> content found: {}", jobId, url);
+                return Optional.empty();
+            }
+
+            Element h1 = main.selectFirst("h1");
+            String title = h1 != null ? h1.text().trim() : null;
+            if (title == null || title.isEmpty()) {
+                log.warn("ITDS Polska: fetchSingleJob {} — no <h1> title found", jobId);
+                return Optional.empty();
+            }
+
+            String salary = buildSalary(main);
+            String skills = buildSkills(main);
+            List<String> locations = buildLocations(main);
+
+            Element descriptionEl = main.selectFirst("div.cms-job");
+            String description = descriptionEl != null ? descriptionEl.html() : null;
+
+            JobPosting job = new JobPosting();
+            job.setJobId(jobId);
+            job.setTitle(title);
+            job.setCompany("ITDS");
+            job.setLocations(locations);
+            job.setUrl(url);
+            job.setSource("ITDS Polska");
+            job.setSalary(salary);
+            job.setSkills(skills);
+            job.setDescription(description);
+            return Optional.of(job);
+        } catch (Exception e) {
+            log.warn("ITDS Polska: fetchSingleJob {} — fetch failed: {}", jobId, e.getMessage());
+            return Optional.empty();
+        }
     }
 
     @Override

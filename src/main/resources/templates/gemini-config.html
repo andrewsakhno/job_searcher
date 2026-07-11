@@ -35,8 +35,12 @@
             </div>
 
             <div id="modelSelectWrap" class="mb-3 d-none">
-                <label for="geminiModel" class="form-label">Model</label>
-                <select id="geminiModel" class="form-select"></select>
+                <label class="form-label">Models (клик — добавить/убрать; число — порядок от самой тяжёлой к самой лёгкой)</label>
+                <div id="modelCheckboxList" class="d-flex flex-column gap-1"></div>
+                <div id="modelSelectHint" class="text-muted small mt-1">
+                    CV-match всегда начинает с #1 (самой тяжёлой). При quota exceeded — спускается к более лёгкой.
+                    Когда исчерпана и самая лёгкая — одна финальная попытка на #1; если снова 429 — новые задачи блокируются на N часов (настройка ниже).
+                </div>
             </div>
 
             <button id="saveConfigBtn" class="btn btn-success" disabled>
@@ -54,18 +58,31 @@
             <p class="text-muted small">
                 Queue size: <span id="queueSize">—</span> pending request(s)
             </p>
+            <div id="quotaExhaustedNotice" class="alert alert-danger py-2 small d-none"></div>
 
             <div class="mb-3">
                 <label for="rateLimitIntervalSecs" class="form-label">Seconds between requests to Gemini</label>
                 <div class="d-flex align-items-center flex-wrap gap-2">
                     <div class="input-group" style="max-width: 260px;">
                         <input type="number" id="rateLimitIntervalSecs" class="form-control" min="1" step="1" value="60">
-                        <button id="saveRateLimitBtn" class="btn btn-success">
-                            <span id="saveRateLimitSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
-                            Сохранить
-                        </button>
                     </div>
                     <span class="text-muted small">Текущий таймаут (с учётом backoff): <strong id="effectiveIntervalSecs">—</strong> с.</span>
+                </div>
+            </div>
+            <div class="mb-3">
+                <label for="quotaMaxAttempts" class="form-label">Макс. попыток на модель при quota exceeded (затем спуск к более лёгкой)</label>
+                <div class="input-group" style="max-width: 260px;">
+                    <input type="number" id="quotaMaxAttempts" class="form-control" min="1" step="1" value="10">
+                </div>
+            </div>
+            <div class="mb-3">
+                <label for="allModelsExhaustedWaitHours" class="form-label">Часов блокировки, если исчерпаны ВСЕ модели (default 6)</label>
+                <div class="input-group" style="max-width: 260px;">
+                    <input type="number" id="allModelsExhaustedWaitHours" class="form-control" min="1" step="1" value="6">
+                    <button id="saveRateLimitBtn" class="btn btn-success">
+                        <span id="saveRateLimitSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                        Сохранить
+                    </button>
                 </div>
             </div>
             <div id="saveRateLimitMsg" class="small"></div>
