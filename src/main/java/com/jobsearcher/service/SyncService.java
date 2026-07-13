@@ -47,6 +47,7 @@ public class SyncService {
         return new SyncResponse(
             formatDateTime(syncedAt),
             buildVacancyDelta(lastSyncAt),
+            buildRemovedJobIds(lastSyncAt),
             buildFilterEntries(),
             buildNotes(),
             thresholds.green(),
@@ -143,6 +144,15 @@ public class SyncService {
             ? jobPostingManager.findAll()
             : jobPostingManager.findSyncDelta(since);
         return jobs.stream().map(this::toVacancyDto).collect(Collectors.toList());
+    }
+
+    /**
+     * jobIds compacted into {@code archived_vacancies} (via "Compact Vacancies") since the
+     * device's last sync — Android deletes these from its local mirror. Null on first sync
+     * (nothing local yet to prune).
+     */
+    private List<String> buildRemovedJobIds(LocalDateTime since) {
+        return since == null ? List.of() : jobPostingManager.findArchivedJobIdsSince(since);
     }
 
     private List<FilterEntryDto> buildFilterEntries() {

@@ -90,6 +90,11 @@ public class JobPostingManager {
         return archivedRepository.findExistingIds(ids);
     }
 
+    /** jobIds compacted (moved to {@code archived_vacancies}) since {@code since} — used by Android sync to prune them locally. */
+    public List<String> findArchivedJobIdsSince(java.time.LocalDateTime since) {
+        return archivedRepository.findJobIdsArchivedSince(since);
+    }
+
     public List<String> findDistinctLocations(String keyword) {
         return repository.findDistinctLocations(keyword);
     }

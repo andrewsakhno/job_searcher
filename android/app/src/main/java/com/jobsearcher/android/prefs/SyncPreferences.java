@@ -12,6 +12,7 @@ public class SyncPreferences {
     private static final String KEY_CV_MATCH_THRESHOLD_GREEN = "cv_match_threshold_green";
     private static final String KEY_CV_MATCH_THRESHOLD_YELLOW_LOW = "cv_match_threshold_yellow_low";
     private static final String KEY_CV_MATCH_THRESHOLD_YELLOW_HIGH = "cv_match_threshold_yellow_high";
+    private static final String KEY_HIDE_APPLIED_DELETED = "hide_applied_deleted";
     private static final int DEFAULT_THRESHOLD_GREEN = 80;
     private static final int DEFAULT_THRESHOLD_YELLOW_LOW = 40;
     private static final int DEFAULT_THRESHOLD_YELLOW_HIGH = 60;
@@ -67,6 +68,15 @@ public class SyncPreferences {
             .putInt(KEY_CV_MATCH_THRESHOLD_YELLOW_LOW, yellowLow)
             .putInt(KEY_CV_MATCH_THRESHOLD_YELLOW_HIGH, yellowHigh)
             .apply();
+    }
+
+    /** "Hide applied & deleted" toggle on the Vacancies tab — local-only, mirrors the webapp's own toggle behavior. */
+    public boolean isHideAppliedDeleted() {
+        return prefs.getBoolean(KEY_HIDE_APPLIED_DELETED, false);
+    }
+
+    public void setHideAppliedDeleted(boolean value) {
+        prefs.edit().putBoolean(KEY_HIDE_APPLIED_DELETED, value).apply();
     }
 
     public String buildBaseUrl(String host) {

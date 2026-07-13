@@ -90,9 +90,13 @@ public class ArchivedJobPosting {
     @Column(name = "posted_at_label")
     private String postedAtLabel;
 
+    @Column(name = "archived_at")
+    private LocalDateTime archivedAt;
+
     public ArchivedJobPosting() {}
 
     public ArchivedJobPosting(JobPosting source) {
+        this.archivedAt = LocalDateTime.now();
         this.jobId = source.getJobId();
         this.title = source.getTitle();
         this.company = source.getCompany();
@@ -218,4 +222,7 @@ public class ArchivedJobPosting {
 
     public String getPostedAtLabel() { return postedAtLabel; }
     public void setPostedAtLabel(String postedAtLabel) { this.postedAtLabel = postedAtLabel; }
+
+    public LocalDateTime getArchivedAt() { return archivedAt; }
+    public void setArchivedAt(LocalDateTime archivedAt) { this.archivedAt = archivedAt; }
 }

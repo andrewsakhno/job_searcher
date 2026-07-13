@@ -56,4 +56,7 @@ public interface VacancyDao {
 
     @Query("DELETE FROM vacancies")
     void deleteAll();
+
+    @Query("DELETE FROM vacancies WHERE job_id IN (:jobIds)")
+    void deleteByJobIds(List<String> jobIds);
 }

@@ -6,6 +6,7 @@ import java.util.List;
 public class SyncResponse {
     @SerializedName("syncedAt")      public String syncedAt;
     @SerializedName("vacancies")     public List<VacancyDto> vacancies;
+    @SerializedName("removedJobIds") public List<String> removedJobIds;
     @SerializedName("filterEntries") public List<FilterEntryDto> filterEntries;
     @SerializedName("notes")         public List<NoteDto> notes;
     @SerializedName("cvMatchThresholdGreen")     public int cvMatchThresholdGreen;

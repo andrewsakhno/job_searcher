@@ -6,6 +6,7 @@ import android.text.TextWatcher;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.TextView;
@@ -21,6 +22,7 @@ import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
+import com.jobsearcher.android.prefs.SyncPreferences;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,8 +32,10 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
 
     private VacancyAdapter adapter;
     private AppDatabase db;
+    private SyncPreferences prefs;
     private EditText etSearch;
     private TextView tvBanner;
+    private CheckBox cbHideAppliedDeleted;
 
     private List<VacancyEntity> rawVacancies = new ArrayList<>();
     private List<FilterEntryEntity> filterEntries = new ArrayList<>();
@@ -48,6 +52,7 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         super.onViewCreated(view, savedInstanceState);
 
         db = AppDatabase.get(requireContext());
+        prefs = new SyncPreferences(requireContext());
         adapter = new VacancyAdapter();
         adapter.setActionListener(this);
 
@@ -56,6 +61,13 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         rv.setAdapter(adapter);
 
         tvBanner = view.findViewById(R.id.tv_new_vacancies_banner);
+
+        cbHideAppliedDeleted = view.findViewById(R.id.cb_hide_applied_deleted);
+        cbHideAppliedDeleted.setChecked(prefs.isHideAppliedDeleted());
+        cbHideAppliedDeleted.setOnCheckedChangeListener((btn, checked) -> {
+            prefs.setHideAppliedDeleted(checked);
+            recompute();
+        });
 
         // Pull-down: reload from DB + hide banner — deliberately does NOT trigger a sync.
         SwipeRefreshLayout swipeRefresh = view.findViewById(R.id.swipe_refresh);
@@ -111,7 +123,7 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
 
     private void recompute() {
         VacancyAdapter.FilterContext ctx = VacancyAdapter.FilterContext.from(filterEntries);
-        adapter.setItems(VacancyFilter.apply(rawVacancies, ctx));
+        adapter.setItems(VacancyFilter.apply(rawVacancies, ctx, cbHideAppliedDeleted.isChecked()));
     }
 
     @Override

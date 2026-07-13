@@ -13,6 +13,7 @@ import com.jobsearcher.android.network.model.SyncRequest;
 import com.jobsearcher.android.network.model.SyncResponse;
 import com.jobsearcher.android.network.model.VacancyDto;
 import com.jobsearcher.android.network.model.VacancyStatusUpdateDto;
+import com.jobsearcher.android.notifications.NotificationHelper;
 import com.jobsearcher.android.prefs.SyncPreferences;
 
 import java.util.ArrayList;
@@ -212,6 +213,11 @@ public class SyncManager {
             db.vacancyDao().upsertAll(entities);
         }
 
+        // Vacancies compacted on the webapp ("Compact Vacancies") since last sync — prune locally too.
+        if (resp.removedJobIds != null && !resp.removedJobIds.isEmpty()) {
+            db.vacancyDao().deleteByJobIds(resp.removedJobIds);
+        }
+
         // Clear pending vacancy flags
         for (VacancyEntity v : db.vacancyDao().findPendingStatusUpdates()) {
             db.vacancyDao().clearPending(v.jobId);
@@ -270,6 +276,7 @@ public class SyncManager {
         if (newVacanciesCount > 0) {
             final int finalCount = newVacanciesCount;
             if (listener != null) listener.onNewVacanciesFound(finalCount);
+            NotificationHelper.notifyNewVacancies(context, finalCount);
         }
     }
 

@@ -363,7 +363,8 @@
       "PowerShell(wsl -e bash -lc \"cd /mnt/e/projects/IdeaProjects/job_searcher && docker run --rm -v \\\\$\\(pwd\\):/app -v job_searcher_m2:/root/.m2 -w /app maven:3.9.5-eclipse-temurin-21 mvn -q -o compile 2>&1 | tail -150\")",
       "PowerShell(wsl -e bash -lc 'cd /mnt/e/projects/IdeaProjects/job_searcher && docker run --rm -v $\\(pwd\\):/app -v job_searcher_m2:/root/.m2 -w /app maven:3.9.5-eclipse-temurin-21 mvn -q -o compile 2>&1 | tail -150')",
       "PowerShell(wsl -e bash -lc 'cd /mnt/e/projects/IdeaProjects/job_searcher && docker run --rm -v $\\(pwd\\):/app -v job_searcher_m2:/root/.m2 -w /app maven:3.9.5-eclipse-temurin-21 mvn -q compile 2>&1 | tail -200')",
-      "Read(//e//**)"
+      "Read(//e//**)",
+      "Bash(./gradlew.bat compileDebugJavaWithJavac -q)"
     ]
   },
   "enabledMcpjsonServers": [

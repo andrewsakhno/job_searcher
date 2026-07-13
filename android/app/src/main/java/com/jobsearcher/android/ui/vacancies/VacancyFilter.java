@@ -36,7 +36,8 @@ final class VacancyFilter {
 
     private VacancyFilter() {}
 
-    static List<VacancyEntity> apply(List<VacancyEntity> vacancies, VacancyAdapter.FilterContext f) {
+    static List<VacancyEntity> apply(List<VacancyEntity> vacancies, VacancyAdapter.FilterContext f,
+                                     boolean hideAppliedDeleted) {
         List<VacancyEntity> out = new ArrayList<>();
         if (vacancies == null) return out;
 
@@ -45,6 +46,7 @@ final class VacancyFilter {
         boolean showDismissed = actions.contains("delete");
 
         for (VacancyEntity v : vacancies) {
+            if (hideAppliedDeleted && (v.appliedAt != null || Boolean.TRUE.equals(v.dismissed))) continue;
             if (isExcluded(v, f, showApplied, showDismissed)) continue;
             out.add(v);
         }
