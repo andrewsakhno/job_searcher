@@ -8,6 +8,7 @@ public class SyncPreferences {
     private static final String PREFS_NAME = "sync_prefs";
     private static final String KEY_LAST_SYNC_AT = "last_sync_at";
     private static final String KEY_WEBAPP_HOST = "webapp_host";
+    private static final String KEY_TAILSCALE_HOST = "tailscale_host";
     private static final String KEY_FAILURE_STREAK = "failure_streak";
     private static final String KEY_CV_MATCH_THRESHOLD_GREEN = "cv_match_threshold_green";
     private static final String KEY_CV_MATCH_THRESHOLD_YELLOW_LOW = "cv_match_threshold_yellow_low";
@@ -38,6 +39,19 @@ public class SyncPreferences {
 
     public void setWebappHost(String host) {
         prefs.edit().putString(KEY_WEBAPP_HOST, host).apply();
+    }
+
+    /**
+     * User-configured fallback address (Tailscale IP or MagicDNS hostname) used when the LAN
+     * subnet scan can't find the webapp — e.g. the phone is away from home on mobile data.
+     * Unlike {@link #getWebappHost()}, this is never cleared automatically on sync failure.
+     */
+    public String getTailscaleHost() {
+        return prefs.getString(KEY_TAILSCALE_HOST, null);
+    }
+
+    public void setTailscaleHost(String host) {
+        prefs.edit().putString(KEY_TAILSCALE_HOST, host).apply();
     }
 
     /** Consecutive sync-tick failures (WiFi present but webapp unreachable); drives the backoff. */

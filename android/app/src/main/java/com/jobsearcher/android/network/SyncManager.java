@@ -15,6 +15,7 @@ import com.jobsearcher.android.network.model.VacancyDto;
 import com.jobsearcher.android.network.model.VacancyStatusUpdateDto;
 import com.jobsearcher.android.notifications.NotificationHelper;
 import com.jobsearcher.android.prefs.SyncPreferences;
+import com.jobsearcher.android.ui.vacancies.VacancyFilter;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -69,6 +70,15 @@ public class SyncManager {
         String host = prefs.getWebappHost();
         if (host == null || !verifyHost(host)) {
             host = scanner.findWebapp();
+        }
+
+        // Not found on the LAN (e.g. away from home on mobile data) — try the user-configured
+        // Tailscale address before giving up.
+        if (host == null) {
+            String tailscaleHost = prefs.getTailscaleHost();
+            if (tailscaleHost != null && verifyHost(tailscaleHost)) {
+                host = tailscaleHost;
+            }
         }
 
         if (host == null) {
@@ -173,6 +183,12 @@ public class SyncManager {
         prefs.setCvMatchThresholds(
             resp.cvMatchThresholdGreen, resp.cvMatchThresholdYellowLow, resp.cvMatchThresholdYellowHigh);
 
+        // Parsed ahead of the vacancies block so the "new vacancies" count below can be checked
+        // against the freshest filter state (also reused further down to replace the DB rows).
+        List<FilterEntryEntity> filterEntities = resp.filterEntries != null
+            ? toFilterEntities(resp.filterEntries)
+            : db.filterEntryDao().all();
+
         // Apply vacancies
         int newVacanciesCount = 0;
         if (resp.vacancies != null && !resp.vacancies.isEmpty()) {
@@ -206,8 +222,17 @@ public class SyncManager {
             if (existingCountBeforeSync > 0) {
                 List<String> incomingIds = new ArrayList<>();
                 for (VacancyDto dto : resp.vacancies) incomingIds.add(dto.jobId);
-                int alreadyInDb = db.vacancyDao().countExistingByJobIds(incomingIds);
-                newVacanciesCount = incomingIds.size() - alreadyInDb;
+                Set<String> alreadyInDb = new HashSet<>(db.vacancyDao().findExistingJobIds(incomingIds));
+
+                List<VacancyEntity> newEntities = new ArrayList<>();
+                for (VacancyEntity e : entities) {
+                    if (!alreadyInDb.contains(e.jobId)) newEntities.add(e);
+                }
+                // Count only vacancies that would actually show up under the current filters
+                // (excluded companies/locations/titles/skills, source include-list, hide
+                // applied/deleted) — matches what VacanciesFragment renders, not the raw delta.
+                newVacanciesCount = VacancyFilter.countVisible(
+                    newEntities, filterEntities, prefs.isHideAppliedDeleted());
             }
 
             db.vacancyDao().upsertAll(entities);
@@ -228,18 +253,9 @@ public class SyncManager {
         // (i.e. they were added after buildRequest() ran). Without this, a concurrent periodic
         // sync would wipe a filter the user just added, requiring them to add it again.
         if (resp.filterEntries != null) {
-            List<FilterEntryEntity> entries = new ArrayList<>();
             Set<String> responseKeys = new HashSet<>();
-            for (FilterEntryDto dto : resp.filterEntries) {
-                FilterEntryEntity e = new FilterEntryEntity();
-                e.filterType = dto.filterType;
-                e.value = dto.value;
-                e.preferred = dto.preferred;
-                e.addedAt = dto.addedAt;
-                e.pendingAdd = false;
-                e.pendingRemove = false;
-                entries.add(e);
-                responseKeys.add(dto.filterType + "|" + dto.value);
+            for (FilterEntryEntity e : filterEntities) {
+                responseKeys.add(e.filterType + "|" + e.value);
             }
             db.runInTransaction(() -> {
                 List<FilterEntryEntity> orphaned = new ArrayList<>();
@@ -250,7 +266,7 @@ public class SyncManager {
                     }
                 }
                 db.filterEntryDao().deleteAll();
-                db.filterEntryDao().upsertAll(entries);
+                db.filterEntryDao().upsertAll(filterEntities);
                 if (!orphaned.isEmpty()) db.filterEntryDao().upsertAll(orphaned);
             });
         }
@@ -278,6 +294,21 @@ public class SyncManager {
             if (listener != null) listener.onNewVacanciesFound(finalCount);
             NotificationHelper.notifyNewVacancies(context, finalCount);
         }
+    }
+
+    private static List<FilterEntryEntity> toFilterEntities(List<FilterEntryDto> dtos) {
+        List<FilterEntryEntity> out = new ArrayList<>();
+        for (FilterEntryDto dto : dtos) {
+            FilterEntryEntity e = new FilterEntryEntity();
+            e.filterType = dto.filterType;
+            e.value = dto.value;
+            e.preferred = dto.preferred;
+            e.addedAt = dto.addedAt;
+            e.pendingAdd = false;
+            e.pendingRemove = false;
+            out.add(e);
+        }
+        return out;
     }
 
     private SyncApiService buildApi(String host) {

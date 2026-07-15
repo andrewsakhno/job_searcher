@@ -8,14 +8,17 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.MenuItem;
 import android.view.View;
+import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.graphics.Insets;
@@ -27,6 +30,7 @@ import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.google.android.material.navigation.NavigationBarView;
 import com.jobsearcher.android.network.SyncManager;
 import com.jobsearcher.android.network.SyncScheduler;
+import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.ui.filters.FiltersFragment;
 import com.jobsearcher.android.ui.notes.NotesFragment;
 import com.jobsearcher.android.ui.vacancies.VacanciesFragment;
@@ -83,6 +87,38 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             Toast.makeText(this, "Starting sync…", Toast.LENGTH_SHORT).show();
             requestSync();
         });
+
+        // Long-press the sync status to configure a Tailscale fallback host, used when the
+        // subnet scan can't find the webapp (e.g. away from home on mobile data).
+        tvSyncStatus.setOnLongClickListener(v -> {
+            showTailscaleHostDialog();
+            return true;
+        });
+    }
+
+    private void showTailscaleHostDialog() {
+        SyncPreferences prefs = new SyncPreferences(this);
+
+        EditText input = new EditText(this);
+        input.setHint("e.g. 100.x.y.z or host.tailnet.ts.net");
+        String current = prefs.getTailscaleHost();
+        if (current != null) input.setText(current);
+
+        int pad = Math.round(16 * getResources().getDisplayMetrics().density);
+        input.setPadding(pad, pad, pad, pad);
+
+        new AlertDialog.Builder(this)
+            .setTitle("Tailscale fallback host")
+            .setMessage("Used to reach the webapp when it's not found on the local network "
+                + "(e.g. this phone is on mobile data, away from home).")
+            .setView(input)
+            .setPositiveButton("Save", (dialog, which) -> {
+                String value = input.getText().toString().trim();
+                prefs.setTailscaleHost(TextUtils.isEmpty(value) ? null : value);
+            })
+            .setNeutralButton("Clear", (dialog, which) -> prefs.setTailscaleHost(null))
+            .setNegativeButton("Cancel", null)
+            .show();
     }
 
     /**

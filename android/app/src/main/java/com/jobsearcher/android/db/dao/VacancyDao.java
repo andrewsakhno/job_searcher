@@ -35,8 +35,8 @@ public interface VacancyDao {
     @Query("SELECT COUNT(*) FROM vacancies")
     int countAll();
 
-    @Query("SELECT COUNT(*) FROM vacancies WHERE job_id IN (:jobIds)")
-    int countExistingByJobIds(List<String> jobIds);
+    @Query("SELECT job_id FROM vacancies WHERE job_id IN (:jobIds)")
+    List<String> findExistingJobIds(List<String> jobIds);
 
     @Query("SELECT * FROM vacancies WHERE job_id = :jobId LIMIT 1")
     VacancyEntity findByJobId(String jobId);

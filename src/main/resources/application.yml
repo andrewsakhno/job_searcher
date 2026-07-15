@@ -121,7 +121,7 @@ job-searcher:
     retention-days: 30  # physically delete job_postings older than this many days on manual search
 
   schedule:
-    enabled: false
+    enabled: true
     # Delay between search cycles in milliseconds (default: 1 hour)
     fixed-delay: 3600000
     # Automatic check interval in milliseconds (default: 30 minutes)

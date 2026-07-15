@@ -16,8 +16,10 @@ import com.jobsearcher.android.prefs.SyncPreferences;
  * One tick of the adaptive background sync loop. Each run reschedules the next tick itself
  * (see {@link SyncScheduler}), so the loop survives the app being backgrounded or restarted.
  *
- * <p>If the phone is not on WiFi (mobile data or offline), the tick is skipped without
- * touching the failure streak, and the next tick is scheduled at the base cadence.
+ * <p>If the phone is not on WiFi (mobile data or offline) and no Tailscale fallback host is
+ * configured ({@link SyncPreferences#getTailscaleHost()}), the tick is skipped without touching
+ * the failure streak, and the next tick is scheduled at the base cadence. With a Tailscale host
+ * configured, ticks proceed on mobile data too — the webapp may be reachable away from home.
  */
 public class SyncWorker extends Worker {
 
@@ -31,14 +33,14 @@ public class SyncWorker extends Worker {
     @Override
     public Result doWork() {
         Context ctx = getApplicationContext();
+        SyncPreferences prefs = new SyncPreferences(ctx);
 
-        if (!isOnWifi(ctx)) {
-            Log.d(TAG, "Not on WiFi — skipping sync tick");
+        if (!isOnWifi(ctx) && prefs.getTailscaleHost() == null) {
+            Log.d(TAG, "Not on WiFi and no Tailscale host configured — skipping sync tick");
             SyncScheduler.scheduleNext(ctx, SyncScheduler.BASE_MINUTES);
             return Result.success();
         }
 
-        SyncPreferences prefs = new SyncPreferences(ctx);
         boolean ok = new SyncManager(ctx).syncNow();
         int streak = ok ? 0 : prefs.getFailureStreak() + 1;
         prefs.setFailureStreak(streak);

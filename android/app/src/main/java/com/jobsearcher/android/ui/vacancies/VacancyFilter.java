@@ -1,5 +1,6 @@
 package com.jobsearcher.android.ui.vacancies;
 
+import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 
 import java.time.LocalDate;
@@ -29,12 +30,23 @@ import java.util.List;
  * Sort mirrors {@code vacancies-sort.yml} (fresh-age-days=2 + the five blocks). When no
  * preferred filter exists, the webapp uses a plain {@code discoveredAt DESC}; we do the same.
  */
-final class VacancyFilter {
+public final class VacancyFilter {
 
     /** Mirrors {@code vacancies-sort.yml} {@code sort.fresh-age-days}. */
     private static final int FRESH_AGE_DAYS = 2;
 
     private VacancyFilter() {}
+
+    /**
+     * How many of the given vacancies would actually be visible on the Vacancies tab under the
+     * current filters — used by {@code SyncManager} so the "N new vacancies found" notification
+     * reflects what the user will actually see, not the raw count of newly-synced rows.
+     */
+    public static int countVisible(List<VacancyEntity> vacancies, List<FilterEntryEntity> filterEntries,
+                                    boolean hideAppliedDeleted) {
+        VacancyAdapter.FilterContext context = VacancyAdapter.FilterContext.from(filterEntries);
+        return apply(vacancies, context, hideAppliedDeleted).size();
+    }
 
     static List<VacancyEntity> apply(List<VacancyEntity> vacancies, VacancyAdapter.FilterContext f,
                                      boolean hideAppliedDeleted) {
