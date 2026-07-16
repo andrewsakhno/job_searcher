@@ -41,6 +41,7 @@ public class SyncService {
         applyVacancyStatusUpdates(request.getVacancyStatusUpdates());
         applyFilterChanges(request.getFilterAdds(), request.getFilterRemoves());
         applyNoteChanges(request.getNoteUpserts(), request.getNoteDeletes());
+        applyMarkedChanges(request.getMarkedUpdates());
 
         LocalDateTime syncedAt = LocalDateTime.now();
         CvMatchService.Thresholds thresholds = cvMatchService.getThresholds();
@@ -139,6 +140,27 @@ public class SyncService {
         }
     }
 
+    /**
+     * Unlike {@code applyVacancyStatusUpdates} (monotonic, first-write-wins — appliedAt/dismissed
+     * only ever flip unset→set), {@code marked} must be freely toggleable both ways from either
+     * side, so it needs real timestamp-based conflict resolution — mirrors {@code applyNoteChanges}'s
+     * "newer wins" compare against the incoming {@code markedAt}.
+     */
+    private void applyMarkedChanges(List<MarkedUpdateDto> updates) {
+        if (updates == null || updates.isEmpty()) return;
+        for (MarkedUpdateDto u : updates) {
+            jobPostingManager.findByJobId(u.getJobId()).ifPresent(job -> {
+                LocalDateTime incoming = parseDateTime(u.getMarkedAt());
+                if (incoming != null && (job.getMarkedAt() == null || incoming.isAfter(job.getMarkedAt()))) {
+                    job.setMarked(u.getMarked());
+                    job.setMarkedAt(incoming);
+                    job.setLastModifiedAt(LocalDateTime.now());
+                    jobPostingManager.save(job);
+                }
+            });
+        }
+    }
+
     private List<VacancyDto> buildVacancyDelta(LocalDateTime since) {
         List<JobPosting> jobs = since == null
             ? jobPostingManager.findAll()
@@ -192,6 +214,8 @@ public class SyncService {
         dto.setCvMatchMatches(j.getCvMatchMatches());
         dto.setCvMatchDifferences(j.getCvMatchDifferences());
         dto.setCvMatchComputedAt(j.getCvMatchComputedAt() != null ? formatDateTime(j.getCvMatchComputedAt()) : null);
+        dto.setMarked(j.isMarked());
+        dto.setMarkedAt(j.getMarkedAt() != null ? formatDateTime(j.getMarkedAt()) : null);
         return dto;
     }
 

@@ -10,4 +10,5 @@ public class SyncRequest {
     @SerializedName("filterRemoves")         public List<FilterEntryDto> filterRemoves;
     @SerializedName("noteUpserts")           public List<NoteDto> noteUpserts;
     @SerializedName("noteDeletes")           public List<Long> noteDeletes;
+    @SerializedName("markedUpdates")         public List<MarkedUpdateDto> markedUpdates;
 }

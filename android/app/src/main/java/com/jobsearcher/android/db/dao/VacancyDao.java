@@ -54,6 +54,15 @@ public interface VacancyDao {
     @Query("UPDATE vacancies SET pending_applied_at = NULL, pending_dismiss = NULL, pending_recruiter = NULL WHERE job_id = :jobId")
     void clearPending(String jobId);
 
+    @Query("SELECT * FROM vacancies WHERE pending_marked_at IS NOT NULL")
+    List<VacancyEntity> findPendingMarkedUpdates();
+
+    @Query("UPDATE vacancies SET marked = :marked, marked_at = :markedAt, pending_marked_at = :markedAt WHERE job_id = :jobId")
+    void setMarked(String jobId, boolean marked, String markedAt);
+
+    @Query("UPDATE vacancies SET pending_marked_at = NULL WHERE job_id = :jobId")
+    void clearMarkedPending(String jobId);
+
     @Query("DELETE FROM vacancies")
     void deleteAll();
 

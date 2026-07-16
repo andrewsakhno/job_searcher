@@ -34,6 +34,10 @@ public class JobPostingManager {
         return repository.findByJobId(jobId);
     }
 
+    public boolean existsMarked() {
+        return repository.existsByMarkedTrue();
+    }
+
     public JobPosting save(JobPosting job) {
         return repository.save(job);
     }

@@ -189,6 +189,11 @@ export async function dismissJob(jobId) {
     return resp;
 }
 
+export async function setMarked(jobId, marked) {
+    const resp = await fetch('/api/jobs/marked?jobId=' + encodeURIComponent(jobId) + '&marked=' + marked, {method: 'PATCH'});
+    return resp;
+}
+
 export async function refreshSingleJob(jobId, url) {
     const resp = await fetch(
         '/api/jobs/refresh?jobId=' + encodeURIComponent(jobId) + '&url=' + encodeURIComponent(url),
@@ -226,6 +231,21 @@ export async function getCvMatchRateLimitStatus() {
     const resp = await fetch('/api/jobs/cv-match/rate-limit-status');
     if (!resp.ok) return {exhausted: false, untilEpochMillis: 0};
     return resp.json();
+}
+
+export async function getActiveLlmProvider() {
+    const resp = await fetch('/api/llm-config/status');
+    if (!resp.ok) return 'GEMINI';
+    const data = await resp.json();
+    return data.activeProvider || 'GEMINI';
+}
+
+export async function setActiveLlmProvider(provider) {
+    return fetch('/api/llm-config/active', {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({provider})
+    });
 }
 
 function showUnknownLocationsModal(locations, onOk) {

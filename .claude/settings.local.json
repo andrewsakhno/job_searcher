@@ -366,7 +366,10 @@
       "Read(//e//**)",
       "Bash(./gradlew.bat compileDebugJavaWithJavac -q)",
       "Bash(echo \"exit=$?\")",
-      "Bash(./gradlew.bat compileDebugJavaWithJavac)"
+      "Bash(./gradlew.bat compileDebugJavaWithJavac)",
+      "Bash(echo \"PUT status: $?\")",
+      "Bash(./gradlew :app:compileDebugJavaWithJavac --console=plain -q)",
+      "WebFetch(domain:freehire.dev)"
     ]
   },
   "enabledMcpjsonServers": [

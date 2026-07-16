@@ -7,6 +7,8 @@ td.age-2      { background-color: #fef9c3; }
 td.age-3      { background-color: #fde047; }
 td.age-4plus  { background-color: #fbcfe8; }
 tr.row-applied { background-color: #d1e7dd !important; }
+tr.row-marked,
+tr.row-marked > td { background-color: #ffe69c !important; }
 tr.row-dismissed td { color: #adb5bd !important; }
 tr.row-dismissed a { color: #adb5bd !important; pointer-events: none; }
 tr.row-dismissed .badge { opacity: 0.4; }

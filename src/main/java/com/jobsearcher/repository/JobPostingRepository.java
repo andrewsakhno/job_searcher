@@ -18,6 +18,8 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
 
     Optional<JobPosting> findByJobId(String jobId);
 
+    boolean existsByMarkedTrue();
+
     Page<JobPosting> findByTitleContainingIgnoreCase(String title, Pageable pageable);
 
     @Modifying

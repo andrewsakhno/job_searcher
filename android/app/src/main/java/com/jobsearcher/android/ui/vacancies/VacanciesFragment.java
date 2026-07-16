@@ -3,12 +3,12 @@ package com.jobsearcher.android.ui.vacancies;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
 import android.widget.EditText;
-import android.widget.HorizontalScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -24,11 +24,15 @@ import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.prefs.SyncPreferences;
 
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
 
 public class VacanciesFragment extends Fragment implements VacancyAdapter.ActionListener {
+
+    private static final int PULL_TO_REFRESH_TRIGGER_DISTANCE_DP = 150;
 
     private VacancyAdapter adapter;
     private AppDatabase db;
@@ -77,12 +81,10 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
             swipeRefresh.setRefreshing(false);
         });
         swipeRefresh.setOnChildScrollUpCallback((parent, child) -> rv.canScrollVertically(-1));
-
-        HorizontalScrollView scrollHeader = view.findViewById(R.id.scroll_header);
-        HorizontalScrollView scrollBody = view.findViewById(R.id.scroll_body);
-        scrollBody.setOnScrollChangeListener(
-                (v, scrollX, scrollY, oldScrollX, oldScrollY) -> scrollHeader.scrollTo(scrollX, 0));
-        scrollHeader.setOnTouchListener((v, event) -> true);
+        // Default trigger distance fires on a small accidental downward drag while scrolling the
+        // list; require a longer deliberate pull before the refresh actually kicks in.
+        swipeRefresh.setDistanceToTriggerSync((int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, PULL_TO_REFRESH_TRIGGER_DISTANCE_DP, getResources().getDisplayMetrics()));
 
         etSearch = view.findViewById(R.id.et_search);
         etSearch.addTextChangedListener(new TextWatcher() {
@@ -127,10 +129,42 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     }
 
     @Override
+    public void onApply(VacancyEntity vacancy) {
+        String keyword = etSearch.getText().toString().trim();
+        String nowIso = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        Executors.newSingleThreadExecutor().execute(() -> {
+            db.vacancyDao().applyVacancy(vacancy.jobId, nowIso);
+            List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);
+            if (getActivity() != null) {
+                getActivity().runOnUiThread(() -> {
+                    rawVacancies = updated != null ? updated : new ArrayList<>();
+                    recompute();
+                });
+            }
+        });
+    }
+
+    @Override
     public void onDismiss(VacancyEntity vacancy) {
         String keyword = etSearch.getText().toString().trim();
         Executors.newSingleThreadExecutor().execute(() -> {
             db.vacancyDao().dismissVacancy(vacancy.jobId);
+            List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);
+            if (getActivity() != null) {
+                getActivity().runOnUiThread(() -> {
+                    rawVacancies = updated != null ? updated : new ArrayList<>();
+                    recompute();
+                });
+            }
+        });
+    }
+
+    @Override
+    public void onMark(VacancyEntity vacancy, boolean marked) {
+        String keyword = etSearch.getText().toString().trim();
+        String nowIso = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        Executors.newSingleThreadExecutor().execute(() -> {
+            db.vacancyDao().setMarked(vacancy.jobId, marked, nowIso);
             List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);
             if (getActivity() != null) {
                 getActivity().runOnUiThread(() -> {

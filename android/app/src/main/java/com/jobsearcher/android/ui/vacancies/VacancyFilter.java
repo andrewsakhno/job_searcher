@@ -63,7 +63,8 @@ public final class VacancyFilter {
             out.add(v);
         }
 
-        boolean hasBoost = !f.prefCompanies.isEmpty() || !f.prefLocations.isEmpty()
+        boolean anyMarked = out.stream().anyMatch(v -> Boolean.TRUE.equals(v.marked));
+        boolean hasBoost = anyMarked || !f.prefCompanies.isEmpty() || !f.prefLocations.isEmpty()
                 || !f.prefTitles.isEmpty() || !f.prefSkills.isEmpty();
 
         LocalDateTime now = LocalDateTime.now();
@@ -120,17 +121,18 @@ public final class VacancyFilter {
         return false;
     }
 
-    /** 0=fresh+preferred, 1=fresh, 2=preferred, 3=active, 4=applied/dismissed. */
+    /** 0=marked, 1=fresh+preferred, 2=fresh, 3=preferred, 4=active, 5=applied/dismissed. */
     private static int sortBlock(VacancyEntity v, VacancyAdapter.FilterContext f, LocalDateTime now) {
+        if (Boolean.TRUE.equals(v.marked)) return 0;
         boolean active = v.appliedAt == null && !Boolean.TRUE.equals(v.dismissed);
-        if (!active) return 4;
+        if (!active) return 5;
         LocalDateTime dt = parseDt(v.discoveredAt);
         boolean fresh = dt != null && !dt.isBefore(now.minusDays(FRESH_AGE_DAYS));
         boolean preferred = isPreferredMatch(v, f);
-        if (fresh && preferred) return 0;
-        if (fresh) return 1;
-        if (preferred) return 2;
-        return 3;
+        if (fresh && preferred) return 1;
+        if (fresh) return 2;
+        if (preferred) return 3;
+        return 4;
     }
 
     private static boolean isPreferredMatch(VacancyEntity v, VacancyAdapter.FilterContext f) {

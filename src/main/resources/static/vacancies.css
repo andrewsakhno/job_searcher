@@ -27,6 +27,10 @@ tr.row-dismissed a { color: #adb5bd !important; pointer-events: none; }
 tr.row-dismissed .badge { opacity: 0.4; }
 tr.row-dismissed a.badge.bg-warning { color: #000 !important; }
 
+tr.row-marked,
+tr.row-marked > td { background-color: #ffe69c !important; }
+tr.row-marked .recruiter-input { background-color: #ffe69c; }
+
 /* Sticky header */
 .table-responsive { max-height: calc(100vh - 290px); overflow-y: auto; }
 thead th { position: sticky; top: 0; z-index: 2; }
@@ -37,8 +41,10 @@ th.sticky-r  { background: #212529; z-index: 3; }
 td.sticky-r  { background: #fff; }
 tr.row-applied   td.sticky-r { background: #cfe2ff !important; }
 tr.row-dismissed td.sticky-r { background: #fff; }
+tr.row-marked    td.sticky-r { background: #ffe69c !important; }
 .table-hover tbody tr:hover td.sticky-r { background: #f0f0f0; }
 .table-hover tbody tr.row-applied:hover td.sticky-r { background: #cfe2ff !important; }
+.table-hover tbody tr.row-marked:hover td.sticky-r { background: #ffe69c !important; }
 .sticky-r-actions   { right: 0;      min-width: 145px; }
 .sticky-r-discovered{ right: 145px;  min-width: 130px; border-left: 1px solid #dee2e6; }
 

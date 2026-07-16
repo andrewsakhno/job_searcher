@@ -176,6 +176,17 @@ public class JobApiController {
         jobPostingManager.save(job);
     }
 
+    @PatchMapping("/marked")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void setMarked(@RequestParam String jobId, @RequestParam boolean marked) {
+        JobPosting job = jobPostingManager.findByJobId(jobId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        job.setMarked(marked);
+        job.setMarkedAt(LocalDateTime.now());
+        job.setLastModifiedAt(LocalDateTime.now());
+        jobPostingManager.save(job);
+    }
+
     @PostMapping("/compact")
     public Map<String, Object> compact(@RequestParam int days) {
         if (days < 1) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "days must be >= 1");

@@ -1,41 +1,90 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout
+<com.google.android.material.card.MaterialCardView
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:layout_width="wrap_content"
+    android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:orientation="horizontal"
-    android:padding="2dp">
+    android:layout_marginHorizontal="6dp"
+    android:layout_marginVertical="4dp"
+    app:cardCornerRadius="12dp"
+    app:cardElevation="1dp">
 
-    <!-- Each cell is a fixed-width container (widths must match the header row in
-         fragment_vacancies.xml). Pill cells use FlexboxLayout so colored pills wrap
-         onto multiple lines, mirroring the webapp table. -->
+    <!-- Full-width card, one per vacancy. Pill rows (title/score, company/source,
+         location, skills, salary) each use FlexboxLayout so pills wrap onto as many
+         lines as the screen width needs, mirroring the webapp's pill styling. -->
 
-    <com.google.android.flexbox.FlexboxLayout
-        android:id="@+id/fl_title"      android:layout_width="260dp" android:layout_height="wrap_content"
-        android:padding="2dp" app:flexWrap="wrap" app:alignItems="flex_start"/>
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="10dp">
 
-    <com.google.android.flexbox.FlexboxLayout
-        android:id="@+id/fl_company"    android:layout_width="160dp" android:layout_height="wrap_content"
-        android:padding="2dp" app:flexWrap="wrap" app:alignItems="flex_start"/>
+        <com.google.android.flexbox.FlexboxLayout
+            android:id="@+id/fl_title"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            app:flexWrap="wrap" app:alignItems="flex_start"/>
 
-    <com.google.android.flexbox.FlexboxLayout
-        android:id="@+id/fl_location"   android:layout_width="160dp" android:layout_height="wrap_content"
-        android:padding="2dp" app:flexWrap="wrap" app:alignItems="flex_start"/>
+        <com.google.android.flexbox.FlexboxLayout
+            android:id="@+id/fl_company_source"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            app:flexWrap="wrap" app:alignItems="flex_start"/>
 
-    <com.google.android.flexbox.FlexboxLayout
-        android:id="@+id/fl_salary"     android:layout_width="160dp" android:layout_height="wrap_content"
-        android:padding="2dp" app:flexWrap="wrap" app:alignItems="flex_start"/>
+        <com.google.android.flexbox.FlexboxLayout
+            android:id="@+id/fl_location"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            app:flexWrap="wrap" app:alignItems="flex_start"/>
 
-    <com.google.android.flexbox.FlexboxLayout
-        android:id="@+id/fl_source"     android:layout_width="110dp" android:layout_height="wrap_content"
-        android:padding="2dp" app:flexWrap="wrap" app:alignItems="flex_start"/>
+        <com.google.android.flexbox.FlexboxLayout
+            android:id="@+id/fl_skills"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            app:flexWrap="wrap" app:alignItems="flex_start"/>
 
-    <com.google.android.flexbox.FlexboxLayout
-        android:id="@+id/fl_skills"     android:layout_width="220dp" android:layout_height="wrap_content"
-        android:padding="2dp" app:flexWrap="wrap" app:alignItems="flex_start"/>
+        <com.google.android.flexbox.FlexboxLayout
+            android:id="@+id/fl_salary"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            app:flexWrap="wrap" app:alignItems="flex_start"/>
 
-    <TextView android:id="@+id/tv_discovered" android:layout_width="110dp" android:layout_height="wrap_content" android:padding="4dp" android:maxLines="1"/>
-    <TextView android:id="@+id/tv_actions"    android:layout_width="140dp" android:layout_height="wrap_content" android:padding="4dp" android:maxLines="1" android:textColor="@color/link_blue"/>
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingTop="4dp">
 
-</LinearLayout>
+            <TextView android:id="@+id/tv_discovered"
+                android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:textSize="11sp"
+                android:gravity="center_vertical"/>
+
+            <TextView android:id="@+id/tv_status"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:textSize="12sp" android:textColor="@color/link_blue"
+                android:gravity="center_vertical"
+                android:visibility="gone"/>
+
+            <LinearLayout android:id="@+id/ll_actions"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView android:id="@+id/tv_apply"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="Apply"
+                    android:padding="4dp"
+                    android:textSize="12sp" android:textColor="@color/link_blue"/>
+
+                <TextView
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text=" | "
+                    android:textSize="12sp" android:textColor="@color/link_blue"/>
+
+                <TextView android:id="@+id/tv_dismiss"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="Dismiss"
+                    android:padding="4dp"
+                    android:textSize="12sp" android:textColor="@color/link_blue"/>
+            </LinearLayout>
+        </LinearLayout>
+
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

@@ -16,6 +16,7 @@ import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.flexbox.FlexboxLayout;
+import com.google.android.material.card.MaterialCardView;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
@@ -35,7 +36,9 @@ import java.util.regex.Pattern;
 public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyViewHolder> {
 
     public interface ActionListener {
+        void onApply(VacancyEntity vacancy);
         void onDismiss(VacancyEntity vacancy);
+        void onMark(VacancyEntity vacancy, boolean marked);
     }
 
     // Pill colors mirror the webapp (vacancies.css).
@@ -151,19 +154,24 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
     }
 
     class VacancyViewHolder extends RecyclerView.ViewHolder {
-        final FlexboxLayout flTitle, flCompany, flLocation, flSalary, flSource, flSkills;
-        final TextView tvDiscovered, tvActions;
+        final FlexboxLayout flTitle, flCompanySource, flLocation, flSalary, flSkills;
+        final TextView tvDiscovered, tvStatus, tvApply, tvDismiss;
+        final View llActions;
+        final int defaultCardBg;
 
         VacancyViewHolder(View itemView) {
             super(itemView);
-            flTitle     = itemView.findViewById(R.id.fl_title);
-            flCompany   = itemView.findViewById(R.id.fl_company);
-            flLocation  = itemView.findViewById(R.id.fl_location);
-            flSalary    = itemView.findViewById(R.id.fl_salary);
-            flSource    = itemView.findViewById(R.id.fl_source);
-            flSkills    = itemView.findViewById(R.id.fl_skills);
-            tvDiscovered = itemView.findViewById(R.id.tv_discovered);
-            tvActions   = itemView.findViewById(R.id.tv_actions);
+            flTitle         = itemView.findViewById(R.id.fl_title);
+            flCompanySource = itemView.findViewById(R.id.fl_company_source);
+            flLocation      = itemView.findViewById(R.id.fl_location);
+            flSalary        = itemView.findViewById(R.id.fl_salary);
+            flSkills        = itemView.findViewById(R.id.fl_skills);
+            tvDiscovered    = itemView.findViewById(R.id.tv_discovered);
+            tvStatus        = itemView.findViewById(R.id.tv_status);
+            llActions       = itemView.findViewById(R.id.ll_actions);
+            tvApply         = itemView.findViewById(R.id.tv_apply);
+            tvDismiss       = itemView.findViewById(R.id.tv_dismiss);
+            defaultCardBg   = ((MaterialCardView) itemView).getCardBackgroundColor().getDefaultColor();
         }
 
         void bind(VacancyEntity v, FilterContext f) {
@@ -176,7 +184,7 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             if (matchesAny(titleLower, f.prefTitles)) { titleBg = PREF_BG; titleText = Color.BLACK; }
             else if (matchesAny(titleLower, f.excTitles)) { titleBg = TITLE_EXC_BG; titleText = EXC_TEXT; }
             TextView titlePill = makePill(ctx, v.title != null ? v.title : "", titleBg, 0, 0, titleText, 12);
-            titlePill.setMaxWidth(dp(ctx, 244));
+            titlePill.setMaxWidth(cardContentWidthPx(ctx));
             titlePill.setSingleLine(false);
             if (v.url != null && !v.url.isEmpty()) {
                 titlePill.setOnClickListener(v2 ->
@@ -203,17 +211,20 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                 flTitle.addView(scorePill);
             }
 
-            // Company pill
-            flCompany.removeAllViews();
+            // Company + source pills (same line, wraps together)
+            flCompanySource.removeAllViews();
             if (v.company != null && !v.company.isEmpty()) {
                 boolean pref = f.prefCompanies.contains(v.company);
                 TextView pill = makePill(ctx, v.company,
                         pref ? PREF_BG : NEUTRAL_BG, pref ? PREF_BORDER : BORDER_DEFAULT, 1,
                         pref ? PREF_TEXT : SKILL_TEXT, 12);
-                pill.setMaxWidth(dp(ctx, 150));
+                pill.setMaxWidth(cardContentWidthPx(ctx));
                 pill.setSingleLine(false);
                 attachFilterLongPress(pill, "companies", v.company);
-                flCompany.addView(pill);
+                flCompanySource.addView(pill);
+            }
+            if (v.source != null && !v.source.isEmpty()) {
+                flCompanySource.addView(makePill(ctx, v.source, SOURCE_BG, 0, 0, Color.WHITE, 4));
             }
 
             // Location pills (one per token)
@@ -231,17 +242,11 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             flSalary.removeAllViews();
             if (v.salary != null && !v.salary.isEmpty()) {
                 TextView salaryPill = makePill(ctx, v.salary, SALARY_BG, 0, 0, Color.WHITE, 4);
-                salaryPill.setMaxWidth(dp(ctx, 150));
+                salaryPill.setMaxWidth(cardContentWidthPx(ctx));
                 salaryPill.setSingleLine(false);
                 flSalary.addView(salaryPill);
             } else {
                 flSalary.addView(makeDash(ctx));
-            }
-
-            // Source pill
-            flSource.removeAllViews();
-            if (v.source != null && !v.source.isEmpty()) {
-                flSource.addView(makePill(ctx, v.source, SOURCE_BG, 0, 0, Color.WHITE, 4));
             }
 
             // Skill pills (one per token, colored by type/filter — mirrors utils.js)
@@ -260,17 +265,36 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             // Discovered + Actions (plain text, row background)
             tvDiscovered.setText(formatDiscovered(v.discoveredAt));
 
+            boolean marked = Boolean.TRUE.equals(v.marked);
             boolean applied = v.appliedAt != null;
             boolean dismissed = Boolean.TRUE.equals(v.dismissed);
-            if (applied) {
-                tvActions.setText("Applied");
-                itemView.setBackgroundColor(Color.parseColor("#cfe2ff"));
+            MaterialCardView card = (MaterialCardView) itemView;
+            if (marked) {
+                card.setCardBackgroundColor(Color.parseColor("#ffe69c"));
+            } else if (applied) {
+                card.setCardBackgroundColor(Color.parseColor("#cfe2ff"));
             } else if (dismissed) {
-                tvActions.setText("Dismissed");
-                itemView.setBackgroundColor(Color.parseColor("#e9ecef"));
+                card.setCardBackgroundColor(Color.parseColor("#e9ecef"));
             } else {
-                tvActions.setText("Apply | Dismiss");
-                itemView.setBackgroundColor(Color.TRANSPARENT);
+                card.setCardBackgroundColor(defaultCardBg);
+            }
+            if (applied) {
+                tvStatus.setText("Applied");
+                tvStatus.setVisibility(View.VISIBLE);
+                llActions.setVisibility(View.GONE);
+            } else if (dismissed) {
+                tvStatus.setText("Dismissed");
+                tvStatus.setVisibility(View.VISIBLE);
+                llActions.setVisibility(View.GONE);
+            } else {
+                tvStatus.setVisibility(View.GONE);
+                llActions.setVisibility(View.VISIBLE);
+                tvApply.setOnClickListener(v2 -> {
+                    if (actionListener != null) actionListener.onApply(v);
+                });
+                tvDismiss.setOnClickListener(v2 -> {
+                    if (actionListener != null) actionListener.onDismiss(v);
+                });
             }
 
             itemView.setOnLongClickListener(v2 -> {
@@ -305,13 +329,17 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         private void showContextMenu(VacancyEntity v) {
             if (actionListener == null) return;
             Context ctx = itemView.getContext();
-            String[] options = {"Dismiss", "Open URL"};
+            boolean marked = Boolean.TRUE.equals(v.marked);
+            String[] options = {"Apply", "Dismiss", "Open URL", marked ? "Unmark" : "Mark"};
             new android.app.AlertDialog.Builder(ctx)
                 .setTitle(v.title)
                 .setItems(options, (dialog, which) -> {
-                    if (which == 0) actionListener.onDismiss(v);
-                    else if (which == 1 && v.url != null) {
+                    if (which == 0) actionListener.onApply(v);
+                    else if (which == 1) actionListener.onDismiss(v);
+                    else if (which == 2 && v.url != null) {
                         ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(v.url)));
+                    } else if (which == 3) {
+                        actionListener.onMark(v, !marked);
                     }
                 })
                 .show();
@@ -456,5 +484,11 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
 
     private static int dp(Context ctx, int dp) {
         return Math.round(dp * ctx.getResources().getDisplayMetrics().density);
+    }
+
+    /** Screen width minus card margins/padding, so pills wrap within the full-width card. */
+    private static int cardContentWidthPx(Context ctx) {
+        int screenWidthPx = ctx.getResources().getDisplayMetrics().widthPixels;
+        return screenWidthPx - dp(ctx, 6 * 2 + 10 * 2); // card margin + inner padding, both sides
     }
 }

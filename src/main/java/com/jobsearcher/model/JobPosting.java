@@ -108,6 +108,12 @@ public class JobPosting {
     @Column(name = "cv_match_computed_at")
     private LocalDateTime cvMatchComputedAt;
 
+    @Column(columnDefinition = "boolean")
+    private Boolean marked;
+
+    @Column(name = "marked_at")
+    private LocalDateTime markedAt;
+
     public JobPosting() {}
 
     public Long getId() { return id; }
@@ -186,6 +192,12 @@ public class JobPosting {
 
     public boolean isDismissed() { return Boolean.TRUE.equals(dismissed); }
     public void setDismissed(Boolean dismissed) { this.dismissed = dismissed; }
+
+    public boolean isMarked() { return Boolean.TRUE.equals(marked); }
+    public void setMarked(Boolean marked) { this.marked = marked; }
+
+    public LocalDateTime getMarkedAt() { return markedAt; }
+    public void setMarkedAt(LocalDateTime markedAt) { this.markedAt = markedAt; }
 
     public String getDuplicateOf() { return duplicateOf; }
     public void setDuplicateOf(String duplicateOf) { this.duplicateOf = duplicateOf; }

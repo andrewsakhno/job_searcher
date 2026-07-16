@@ -6,6 +6,8 @@ import com.jobsearcher.manager.GeminiRequestQueueManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.GeminiRequestQueueEntry;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.service.llm.LLMAbstractEngine;
+import com.jobsearcher.service.llm.LlmProvider;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,7 +16,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpStatusCodeException;
 
-import java.time.Instant;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,7 +24,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,72 +31,41 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Serializes outgoing Gemini API calls through two independent FIFO {@link Lane}s, each enforcing
- * its own minimum delay between consecutive calls so the app never exceeds Gemini's per-minute
- * rate limit regardless of how many requests arrive concurrently. The delay is read fresh from
- * `js_properties` before each wait, so a change saved on the Gemini config page takes effect on
- * the next queued call in either lane without a restart.
- *
- * <p>The two lanes exist so that one lane's Gemini call stuck retrying through a long
- * quota-exceeded backoff (see below) never blocks the other: {@link #cvMatchLane} carries only
- * CV-match scoring (via {@link #submit}), while {@link #configLane} carries translate and
- * verify-key requests (via {@link #enqueuePersisted}) — the interactive calls made from the
- * `/gemini-config` page, which a stuck CV-match backlog should not stall for hours. Each lane
- * tracks its own {@code lastRunAt} and effective interval independently; both still read the same
- * configured base interval from `js_properties`, so a single 429 on one lane doesn't imply the
- * other is actually safe from the same underlying quota — just that it isn't artificially blocked
- * behind the other's retry loop.
+ * Serializes outgoing Gemini translate/verify-key calls through a single FIFO {@link Lane}
+ * ({@link #configLane}), enforcing a minimum delay between consecutive calls so the app never
+ * exceeds Gemini's per-minute rate limit regardless of how many requests arrive concurrently. The
+ * delay is read fresh from `js_properties` before each wait, so a change saved on `/llm-config`
+ * takes effect on the next queued call without a restart.
  *
  * <p>Translate and verify-key requests go through the <em>persisted</em> path
  * ({@link #enqueuePersisted}): each is durably recorded in the {@code gemini_request_queue}
  * table so pending requests aren't silently dropped by a restart, and re-hydrated into
  * {@link #configLane} on startup (see {@link #rehydrateOnStartup}). A row is only removed once the
- * request finally finishes — success, a non-quota failure, or (see below) after quota-backoff
- * retries have exhausted — mirroring {@code cv_match_queue}'s own remove-in-a-finally-block
- * lifecycle, so a request stuck retrying through a long quota backoff is still recovered if the
- * app restarts mid-retry. The eventual result/error is kept in a short-lived in-memory cache for
- * the originating HTTP request to poll (that cache does not need to survive a restart: a browser
- * tab that was waiting on it is gone too). CV-match scoring keeps using the older ephemeral
- * {@link #submit(List, ModelAwareTask)} path directly, since it already has its own durable queue
- * one layer up ({@code cv_match_queue} / {@link CvMatchService}) that survives restarts on its own.
+ * request finally finishes — success, a non-quota failure, or after quota-backoff retries have
+ * exhausted. The eventual result/error is kept in a short-lived in-memory cache for the originating
+ * HTTP request to poll (that cache does not need to survive a restart: a browser tab that was
+ * waiting on it is gone too).
  *
  * <p><b>Retryable-failure backoff (persisted path):</b> every Gemini call made through
  * {@link #enqueuePersisted} is wrapped by {@link Lane#callWithQuotaBackoff}. On a retryable failure
  * — {@link Lane#isRetryableGeminiError}: an HTTP 429 ("quota exceeded"), an HTTP 503 ("model
- * currently experiencing high demand"), or a connect/read timeout — the call is retried in place —
- * not abandoned, not handed to the next item queued on {@link #configLane} — after doubling that
- * lane's effective inter-call interval (capped at {@link #MAX_BACKOFF_SECS}, 5 hours), and this
- * elevated interval also governs the wait before every subsequent call on that lane until it
- * recovers. Retries are not unbounded: once a call has been attempted
- * {@link #getQuotaMaxAttempts} times (initial call included, default
+ * currently experiencing high demand"), or a connect/read timeout — the call is retried in place
+ * after doubling {@link #configLane}'s effective inter-call interval (capped at
+ * {@link #MAX_BACKOFF_SECS}, 5 hours), and this elevated interval also governs the wait before
+ * every subsequent call on that lane until it recovers. Retries are not unbounded: once a call has
+ * been attempted {@link #getQuotaMaxAttempts} times (initial call included, default
  * {@link #DEFAULT_QUOTA_MAX_ATTEMPTS}) and still fails the same way, the exception propagates
- * instead of backing off again — the request is marked FAILED rather than retrying forever against
- * a quota (or an outage) that may never recover. Any other exception is not retried.
+ * instead of backing off again. Any other exception is not retried.
  *
- * <p><b>Retryable-failure backoff + heavy→light cascade (CV-match path):</b>
- * {@link #submit(List, ModelAwareTask)} is wrapped by {@link Lane#callWithQuotaBackoffCascade}
- * instead: CV-match is configured with an ordered list of models, heaviest first (`js_properties`
- * key {@code gemini_models}, order set by check order on `/gemini-config`), and
- * {@link #getQuotaMaxAttempts} bounds attempts <em>per model</em> rather than the whole task — once
- * the current model hits that limit on the same retryable-failure set as above, the call steps down
- * to the next (lighter) model (a fresh quota/availability bucket, so the backoff interval resets to
- * the configured base) and keeps going. Once the *lightest* model's budget is also exhausted, one
- * final probe attempt is made back on the heaviest model; if that also fails: for a genuine 429
- * (quota), the whole set is considered exhausted for {@link #getAllModelsExhaustedWaitHours} hours
- * — {@link #isQuotaExhausted()} holds until then (persisted, so it survives a restart); for a
- * 503/timeout, that cooldown is deliberately not recorded (see {@link Lane#callWithQuotaBackoffCascade}
- * for why) — only this one job fails. Either way, unlike a mid-cascade retry, this final-probe
- * failure *does* propagate: the call fails and its `cv_match_queue` row is dropped like any other
- * failure. While
- * {@link #isQuotaExhausted()}, {@code CvMatchService} refuses new `enqueue` calls and leaves
- * already-queued rows untouched rather than attempting them (both would just hit the same
- * exhausted set again), and {@link Lane#callWithQuotaBackoffCascade} itself fails fast without
- * attempting a call at all. On any call that finally succeeds (either path), the effective interval
- * is shrunk by 1.5x (repeatedly, one success at a time) back down toward the configured base,
- * floored at that base. Every lane's effective interval is in-memory only and is <em>not</em>
- * persisted — a restart always comes back up at the configured base, per {@link #getIntervalSecs}.
- * {@link #getEffectiveIntervalSecs} exposes {@link #configLane}'s live value for display on the
- * `/gemini-config` page.
+ * <p><b>CV-match scoring</b> no longer runs through this class's lane at all — each provider is its
+ * own {@link LLMAbstractEngine} (see {@code com.jobsearcher.service.llm}), with its own lane, rate
+ * settings, and heavy&rarr;light model cascade tailored to that provider (a real Gemini quota vs. a
+ * locally-running Ollama instance behave very differently on failure). {@link #getEngine()} is a
+ * factory method that returns whichever engine is active — persisted `js_properties` key
+ * {@code llm_active_provider}, switched from the dropdown on `/vacancies` — and
+ * {@link com.jobsearcher.service.CvMatchService} calls {@link LLMAbstractEngine#submit} on it
+ * directly. {@link #isQuotaExhausted()}/{@link #getQuotaExhaustedUntilMillis()} simply delegate to
+ * the active engine, since only {@code LLMGeminiEngine} currently implements a real cooldown.
  */
 @Service
 public class RateLimiterService {
@@ -108,29 +78,21 @@ public class RateLimiterService {
     public static final String QUOTA_MAX_ATTEMPTS_KEY = "gemini_quota_max_attempts";
     public static final long DEFAULT_QUOTA_MAX_ATTEMPTS = 10L;
 
-    public static final String ALL_MODELS_EXHAUSTED_WAIT_HOURS_KEY = "gemini_all_models_exhausted_wait_hours";
-    public static final long DEFAULT_ALL_MODELS_EXHAUSTED_WAIT_HOURS = 6L;
-
-    /** Persisted state (not a user-editable setting): epoch millis until which new CV-match work is blocked. */
-    public static final String QUOTA_EXHAUSTED_UNTIL_KEY = "gemini_quota_exhausted_until_millis";
-
     /** How long a finished result stays available for polling before being evicted. */
     private static final long RESULT_TTL_MS = 10 * 60 * 1000L;
 
     /** Ceiling for the quota-exceeded backoff: doubling never pushes a lane's effective interval past this. */
     private static final long MAX_BACKOFF_SECS = 5 * 3600L;
 
+    /** `js_properties` key holding which {@link LlmProvider} {@link #getEngine()} returns — switched from the dropdown on `/vacancies`. */
+    public static final String ACTIVE_PROVIDER_KEY = "llm_active_provider";
+    public static final LlmProvider DEFAULT_ACTIVE_PROVIDER = LlmProvider.GEMINI;
+
     public enum RequestType { TRANSLATE, VERIFY_KEY }
 
     @FunctionalInterface
     public interface RequestHandler {
         Map<String, Object> handle(Map<String, String> payload) throws Exception;
-    }
-
-    /** A Gemini call parameterized by which model to hit — the model varies attempt to attempt as the cascade steps down. */
-    @FunctionalInterface
-    public interface ModelAwareTask<T> {
-        T call(String model) throws Exception;
     }
 
     public record PersistedResult(String status, Map<String, Object> result, String error) {
@@ -145,36 +107,48 @@ public class RateLimiterService {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Map<RequestType, RequestHandler> handlers = new ConcurrentHashMap<>();
     private final Map<String, CachedResult> resultCache = new ConcurrentHashMap<>();
+    private final Map<LlmProvider, LLMAbstractEngine> engines;
 
-    /** Carries only CV-match scoring calls ({@link #submit}), independent of {@link #configLane}. */
-    private final Lane cvMatchLane = new Lane("gemini-rate-limiter-cvmatch");
-
-    /** Carries translate and verify-key calls ({@link #enqueuePersisted}), independent of {@link #cvMatchLane}. */
+    /** Carries translate and verify-key calls ({@link #enqueuePersisted}). */
     private final Lane configLane = new Lane("gemini-rate-limiter-config");
 
-    public RateLimiterService(JsPropertyManager jsPropertyManager, GeminiRequestQueueManager requestQueueManager) {
+    public RateLimiterService(JsPropertyManager jsPropertyManager, GeminiRequestQueueManager requestQueueManager,
+                               List<LLMAbstractEngine> llmEngines) {
         this.jsPropertyManager = jsPropertyManager;
         this.requestQueueManager = requestQueueManager;
+        this.engines = new EnumMap<>(LlmProvider.class);
+        llmEngines.forEach(engine -> engines.put(engine.getProviderId(), engine));
     }
 
     /**
-     * Enqueues a Gemini call on {@link #cvMatchLane} for FIFO execution and returns a future
-     * completed once the task has actually run (after waiting out any remaining rate-limit
-     * interval). Used by CV-match, which already durably tracks its own pending work in
-     * {@code cv_match_queue}. {@code modelsHeaviestFirst} is stepped through heaviest-to-lightest
-     * on quota-exceeded: see {@link Lane#callWithQuotaBackoffCascade} for the full algorithm. If
-     * {@link #isQuotaExhausted()}, fails fast without attempting any Gemini call at all.
+     * The {@link LLMAbstractEngine} currently selected for CV-match scoring — persisted
+     * `js_properties` key {@link #ACTIVE_PROVIDER_KEY}, switched from the dropdown on `/vacancies`.
+     * Falls back to {@link #DEFAULT_ACTIVE_PROVIDER} if unset or unrecognized.
      */
-    public <T> CompletableFuture<T> submit(List<String> modelsHeaviestFirst, ModelAwareTask<T> task) {
-        CompletableFuture<T> future = new CompletableFuture<>();
-        cvMatchLane.add(() -> {
-            try {
-                future.complete(cvMatchLane.callWithQuotaBackoffCascade(modelsHeaviestFirst, task));
-            } catch (Exception e) {
-                future.completeExceptionally(e);
-            }
-        });
-        return future;
+    public LLMAbstractEngine getEngine() {
+        return engines.get(getActiveProvider());
+    }
+
+    /** A specific engine regardless of which one is currently active — used by `/llm-config` to display/edit every provider's own settings. */
+    public LLMAbstractEngine getEngine(LlmProvider provider) {
+        return engines.get(provider);
+    }
+
+    public LlmProvider getActiveProvider() {
+        return jsPropertyManager.findById(ACTIVE_PROVIDER_KEY)
+                .map(JsProperty::getValue)
+                .map(value -> {
+                    try {
+                        return LlmProvider.valueOf(value.trim());
+                    } catch (IllegalArgumentException e) {
+                        return DEFAULT_ACTIVE_PROVIDER;
+                    }
+                })
+                .orElse(DEFAULT_ACTIVE_PROVIDER);
+    }
+
+    public void setActiveProvider(LlmProvider provider) {
+        jsPropertyManager.save(new JsProperty(ACTIVE_PROVIDER_KEY, provider.name()));
     }
 
     /** Registers the executor for a given persisted request type. Must be called before any {@link #enqueuePersisted} for that type. */
@@ -237,21 +211,21 @@ public class RateLimiterService {
     }
 
     /**
-     * Everything {@link Lane#callWithQuotaBackoff}/{@link Lane#callWithQuotaBackoffCascade} retry
-     * in place instead of failing the call outright: a 429 quota error, a 503 ("high demand,
-     * try again later"), or a connect/read timeout — all of these are typically transient and
-     * clear up within seconds to minutes, unlike a genuinely exhausted quota.
+     * Everything {@link Lane#callWithQuotaBackoff} retries in place instead of failing the call
+     * outright: a 429 quota error, a 503 ("high demand, try again later"), or a connect/read
+     * timeout — all of these are typically transient and clear up within seconds to minutes, unlike
+     * a genuinely exhausted quota.
      */
     private boolean isRetryableGeminiError(Throwable e) {
         return isQuotaExceeded(e) || isServiceUnavailable(e) || isTimeout(e);
     }
 
-    /** The raw Gemini error body for an HTTP error response, or the exception message for anything else. */
-    static String responseBodyOrMessage(Throwable e) {
+    /** The raw Gemini error body for an HTTP error response, or the exception message for anything else. Also used by {@link LLMAbstractEngine} subclasses for retry/exhaustion logging. */
+    public static String responseBodyOrMessage(Throwable e) {
         return e instanceof HttpStatusCodeException httpEx ? httpEx.getResponseBodyAsString() : e.getMessage();
     }
 
-    /** Current effective inter-call delay on {@link #configLane}, in seconds, for display (e.g. on `/gemini-config`). */
+    /** Current effective inter-call delay on {@link #configLane}, in seconds, for display (e.g. on `/llm-config`). */
     public long getEffectiveIntervalSecs() {
         return configLane.getEffectiveIntervalSecs();
     }
@@ -321,70 +295,30 @@ public class RateLimiterService {
     }
 
     /**
-     * Reads the configured pause (in hours) from `js_properties`, defaulting to
-     * {@link #DEFAULT_ALL_MODELS_EXHAUSTED_WAIT_HOURS}. Applied by
-     * {@link Lane#callWithQuotaBackoffRoundRobin} once every model in a round-robin list has
-     * separately hit {@link #getQuotaMaxAttempts} on the same lap, before that lap restarts from
-     * the first model.
-     */
-    public long getAllModelsExhaustedWaitHours() {
-        return jsPropertyManager.findById(ALL_MODELS_EXHAUSTED_WAIT_HOURS_KEY)
-                .map(JsProperty::getValue)
-                .map(value -> {
-                    try {
-                        long parsed = Long.parseLong(value.trim());
-                        return parsed > 0 ? parsed : DEFAULT_ALL_MODELS_EXHAUSTED_WAIT_HOURS;
-                    } catch (NumberFormatException e) {
-                        return DEFAULT_ALL_MODELS_EXHAUSTED_WAIT_HOURS;
-                    }
-                })
-                .orElse(DEFAULT_ALL_MODELS_EXHAUSTED_WAIT_HOURS);
-    }
-
-    /**
-     * {@code true} while CV-match is in the post-exhaustion cooldown window set by
-     * {@link Lane#callWithQuotaBackoffCascade} (persisted so it survives a restart). While this is
-     * {@code true}, {@code CvMatchService.enqueue} refuses new work and its worker leaves
-     * already-queued rows untouched rather than attempting them (they'll all just fail the same
-     * cascade again). The `/vacancies` page polls this (via `CvMatchController`) to show a red
-     * banner with the remaining time.
+     * {@code true} while the active engine is in a post-exhaustion cooldown (only
+     * {@code LLMGeminiEngine} currently records one, on a genuine quota error surviving its full
+     * heavy&rarr;light cascade). While {@code true}, {@code CvMatchService.enqueue} refuses new work
+     * and its worker leaves already-queued rows untouched. The `/vacancies` page polls this (via
+     * `CvMatchController`) to show a red banner with the remaining time.
      */
     public boolean isQuotaExhausted() {
-        return System.currentTimeMillis() < getQuotaExhaustedUntilMillis();
+        return getEngine().isQuotaExhausted();
     }
 
-    /** Epoch millis until which {@link #isQuotaExhausted()} holds; 0 (the default) means "never recorded". */
+    /** Epoch millis until which {@link #isQuotaExhausted()} holds; 0 means "not applicable/never recorded". */
     public long getQuotaExhaustedUntilMillis() {
-        return jsPropertyManager.findById(QUOTA_EXHAUSTED_UNTIL_KEY)
-                .map(JsProperty::getValue)
-                .map(value -> {
-                    try {
-                        return Long.parseLong(value.trim());
-                    } catch (NumberFormatException e) {
-                        return 0L;
-                    }
-                })
-                .orElse(0L);
-    }
-
-    /** Records "fully exhausted now" — {@link #isQuotaExhausted()} holds for the next {@link #getAllModelsExhaustedWaitHours()} hours. */
-    private void recordQuotaExhausted() {
-        long until = System.currentTimeMillis() + getAllModelsExhaustedWaitHours() * 3600_000L;
-        jsPropertyManager.save(new JsProperty(QUOTA_EXHAUSTED_UNTIL_KEY, String.valueOf(until)));
+        return getEngine().getQuotaExhaustedUntilMillis();
     }
 
     @PreDestroy
     public void shutdown() {
-        cvMatchLane.shutdown();
         configLane.shutdown();
     }
 
     /**
      * A single FIFO worker over its own queue, with its own rate-limit state
-     * ({@code lastRunAt}/{@code effectiveIntervalSecs}) fully independent of any other lane. Both
-     * lanes still read the same configured base interval ({@link #getIntervalSecs}) since it's one
-     * `js_properties` setting shared across the whole Gemini key, but each backs off and recovers
-     * on its own — a quota-exceeded retry loop on one lane never delays the other's queued calls.
+     * ({@code lastRunAt}/{@code effectiveIntervalSecs}), carrying only translate/verify-key calls.
+     * CV-match's own lane now lives in each {@code LLMAbstractEngine} instead (see that class).
      */
     private final class Lane {
         private final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
@@ -454,94 +388,6 @@ public class RateLimiterService {
                     log.warn("Gemini call failed (attempt {}/{}); backing off {}s before retry. Response: {}",
                             attempt, maxAttempts, waitSecs, responseBodyOrMessage(e));
                     attempt++;
-                }
-            }
-        }
-
-        /**
-         * Like {@link #callWithQuotaBackoff}, but steps down through {@code modelsHeaviestFirst} on
-         * sustained failure instead of retrying a single fixed call. Retries on the same
-         * {@link #isRetryableGeminiError} set as {@link #callWithQuotaBackoff} — quota-exceeded
-         * (429), 503 ("high demand"), or a connect/read timeout — since a specific model being
-         * temporarily overloaded (503) benefits from the same heavy→light step-down as a quota
-         * error. Always starts at the heaviest model ({@code modelsHeaviestFirst.get(0)}); applies
-         * the same per-model exponential backoff up to {@link #getQuotaMaxAttempts} attempts before
-         * stepping down one level to the next (lighter) model, resetting the attempt counter and
-         * this lane's effective interval back to the configured base (a lighter model has its own
-         * independent quota/availability, so carrying over the heavier model's elevated backoff
-         * wouldn't make sense). If the failure persists once the *lightest* model's budget is also
-         * exhausted, makes exactly one probe attempt back on the heaviest model as a final check.
-         * If that also fails: for a genuine 429 (quota), the whole configured set is considered
-         * quota-exhausted — {@link #recordQuotaExhausted()} persists a cooldown
-         * ({@link #getAllModelsExhaustedWaitHours()} hours out) so {@code CvMatchService} stops
-         * attempting new work until it passes; for a 503/timeout, that cooldown is deliberately
-         * <em>not</em> recorded (it isn't a quota problem, and the `/vacancies` banner specifically
-         * reads as "quota exhausted" — misapplying it to a transient outage would be misleading),
-         * this single job's call just fails and its `cv_match_queue` row is dropped like any other
-         * failure. Either way, the exception propagates after the final probe — unlike
-         * {@link #callWithQuotaBackoff}, that only happens after the full heavy→light→heavy sweep,
-         * not after a single model's budget. Fails fast, without attempting any call, if
-         * {@link #isQuotaExhausted()} already holds when this is invoked (e.g. a second queued job
-         * picked up during an existing cooldown). Any non-retryable exception is not retried and
-         * propagates immediately, same as {@link #callWithQuotaBackoff}.
-         */
-        <T> T callWithQuotaBackoffCascade(List<String> modelsHeaviestFirst, ModelAwareTask<T> task) throws Exception {
-            if (isQuotaExhausted()) {
-                throw new IllegalStateException("Gemini quota exhausted until "
-                        + Instant.ofEpochMilli(getQuotaExhaustedUntilMillis()) + "; not attempting a call");
-            }
-
-            int level = 0;
-            int attemptsOnCurrentModel = 0;
-            boolean triedFallbackProbe = false;
-            while (true) {
-                String model = modelsHeaviestFirst.get(level);
-                waitForNextSlot();
-                try {
-                    T result = task.call(model);
-                    onGeminiCallSucceeded();
-                    return result;
-                } catch (Exception e) {
-                    if (!isRetryableGeminiError(e)) throw e;
-
-                    if (triedFallbackProbe) {
-                        if (isQuotaExceeded(e)) {
-                            long waitHours = getAllModelsExhaustedWaitHours();
-                            log.warn("Gemini quota exceeded on all {} configured model(s) (final probe on heaviest model {} also failed); "
-                                            + "blocking new CV-match work for {}h. Response: {}",
-                                    modelsHeaviestFirst.size(), model, waitHours, responseBodyOrMessage(e));
-                            recordQuotaExhausted();
-                        } else {
-                            log.warn("Gemini call still failing on all {} configured model(s) after retries (final probe on heaviest "
-                                            + "model {} also failed) — giving up on this job without blocking new CV-match work "
-                                            + "(not a quota error). Response: {}",
-                                    modelsHeaviestFirst.size(), model, responseBodyOrMessage(e));
-                        }
-                        throw e;
-                    }
-
-                    attemptsOnCurrentModel++;
-                    long maxAttempts = getQuotaMaxAttempts();
-                    if (attemptsOnCurrentModel < maxAttempts) {
-                        long waitSecs = onQuotaExceeded();
-                        log.warn("Gemini call failed on model {} (attempt {}/{}); backing off {}s before retry. Response: {}",
-                                model, attemptsOnCurrentModel, maxAttempts, waitSecs, responseBodyOrMessage(e));
-                        continue;
-                    }
-
-                    attemptsOnCurrentModel = 0;
-                    effectiveIntervalSecs.set(getIntervalSecs());
-                    if (level < modelsHeaviestFirst.size() - 1) {
-                        level++;
-                        log.warn("Gemini call failed on model {} after {} attempt(s); stepping down to lighter model {}.",
-                                model, maxAttempts, modelsHeaviestFirst.get(level));
-                        continue;
-                    }
-
-                    log.warn("Gemini call failed on lightest model {} after {} attempt(s); probing heaviest model {} once before giving up.",
-                            model, maxAttempts, modelsHeaviestFirst.get(0));
-                    level = 0;
-                    triedFallbackProbe = true;
                 }
             }
         }

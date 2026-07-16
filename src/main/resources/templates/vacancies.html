@@ -64,6 +64,10 @@
                         (showing all + unmatched greyed out)
                     </span>
                     <span id="cvMatchQueueSummary" class="small text-secondary d-none"></span>
+                    <select id="llmProviderSelect" class="form-select form-select-sm" style="width: auto;" title="Модель для CV-match">
+                        <option value="GEMINI">Gemini</option>
+                        <option value="OLLAMA">Ollama (local)</option>
+                    </select>
                 </div>
 
                 <!-- Hide applied & deleted toggle -->
@@ -98,7 +102,7 @@
                             data-filter="locations" data-popup="locationsFilterPopup">Locations: +0 | -0</button>
                     <a href="/analytics" class="btn btn-sm btn-outline-secondary">Analytics</a>
                     <a href="/cv" class="btn btn-sm btn-outline-secondary">Key points from CV</a>
-                    <a href="/gemini-config" class="btn btn-sm btn-outline-secondary">Gemini config</a>
+                    <a href="/llm-config" class="btn btn-sm btn-outline-secondary">LLM config</a>
                 </div>
             </div>
 
@@ -227,7 +231,7 @@
                     </thead>
                     <tbody>
                     <tr th:each="job : ${jobs}" th:id="|row-${job.jobId}|"
-                        th:classappend="${job.applied} ? 'row-applied' : (${job.dismissed} ? 'row-dismissed' : '')"
+                        th:classappend="${job.marked} ? 'row-marked' : (${job.applied} ? 'row-applied' : (${job.dismissed} ? 'row-dismissed' : ''))"
                         th:attr="data-url=${job.url}">
                         <td class="text-muted small"
                             th:with="ageDays=${job.discoveredAt == null ? null : T(java.time.temporal.ChronoUnit).DAYS.between(job.discoveredAt.toLocalDate(), T(java.time.LocalDate).now())}"
@@ -321,6 +325,9 @@
                             <button class="btn btn-sm btn-outline-danger me-1 delete-btn"
                                     th:attr="data-id=${job.jobId}"
                                     th:disabled="${job.applied or job.dismissed}">Delete</button>
+                            <button class="btn btn-sm btn-outline-warning me-1 mark-btn"
+                                    th:attr="data-id=${job.jobId}"
+                                    th:text="${job.marked} ? 'Unmark' : 'Mark'"></button>
                             <button th:if="${refreshableSources.contains(job.source)}"
                                     class="btn btn-sm btn-outline-secondary refresh-btn"
                                     th:attr="data-id=${job.jobId}, data-url=${job.url}"

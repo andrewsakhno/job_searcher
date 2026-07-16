@@ -148,6 +148,11 @@ public class JobSearcherProperties {
 
         public ScraperConfig getJobboardspace() { return jobboardspace; }
         public void setJobboardspace(ScraperConfig jobboardspace) { this.jobboardspace = jobboardspace; }
+
+        private ScraperConfig freehire = new ScraperConfig();
+
+        public ScraperConfig getFreehire() { return freehire; }
+        public void setFreehire(ScraperConfig freehire) { this.freehire = freehire; }
     }
 
     public static class ScraperConfig {
@@ -155,6 +160,7 @@ public class JobSearcherProperties {
         private List<String> urls = new ArrayList<>();
         private int maxAgeDays = 0;
         private String cookie = "";
+        private String apiKey = "";
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -167,6 +173,9 @@ public class JobSearcherProperties {
 
         public String getCookie() { return cookie; }
         public void setCookie(String cookie) { this.cookie = cookie; }
+
+        public String getApiKey() { return apiKey; }
+        public void setApiKey(String apiKey) { this.apiKey = apiKey; }
     }
 
     public static class Translate {

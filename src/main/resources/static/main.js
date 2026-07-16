@@ -1,6 +1,6 @@
 // Main initialization and event handlers
 
-import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies } from './api.js';
+import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, setMarked, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies } from './api.js';
 import { adaptPagination, renderJobRow } from './utils.js';
 import { initNotes } from './notes.js';
 import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initColumnFilters, initFilterPopups } from './filters.js';
@@ -89,6 +89,27 @@ function initDeleteButtons() {
             row.querySelector('.apply-btn').disabled = true;
         } catch (e) {
             alert('Failed to dismiss: ' + e.message);
+        }
+    });
+}
+
+function initMarkButtons() {
+    document.addEventListener('click', async (e) => {
+        const btn = e.target.closest('.mark-btn');
+        if (!btn) return;
+
+        const jobId = btn.dataset.id;
+        const row = document.getElementById('row-' + jobId);
+        const newMarked = btn.textContent.trim() === 'Mark';
+        try {
+            const resp = await setMarked(jobId, newMarked);
+            if (!resp.ok) throw new Error('Status ' + resp.status);
+
+            row.classList.remove('row-marked');
+            if (newMarked) row.classList.add('row-marked');
+            btn.textContent = newMarked ? 'Unmark' : 'Mark';
+        } catch (e) {
+            alert('Failed to update marked state: ' + e.message);
         }
     });
 }
@@ -322,6 +343,7 @@ document.addEventListener('DOMContentLoaded', function () {
     initRecruiterInputs();
     initApplyButtons();
     initDeleteButtons();
+    initMarkButtons();
     initRefreshButtons();
     initCompactButton();
 

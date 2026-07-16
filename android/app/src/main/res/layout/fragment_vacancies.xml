@@ -37,48 +37,18 @@
         android:gravity="center"
         android:visibility="gone"/>
 
-    <!-- Header row (horizontal scroll syncs with list) -->
-    <HorizontalScrollView
-        android:id="@+id/scroll_header"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:scrollbars="none">
-
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:background="?attr/colorSecondaryContainer"
-            android:padding="4dp">
-
-            <TextView android:layout_width="260dp" android:layout_height="wrap_content" android:text="Title"      android:textStyle="bold" android:padding="4dp"/>
-            <TextView android:layout_width="160dp" android:layout_height="wrap_content" android:text="Company"    android:textStyle="bold" android:padding="4dp"/>
-            <TextView android:layout_width="160dp" android:layout_height="wrap_content" android:text="Location"   android:textStyle="bold" android:padding="4dp"/>
-            <TextView android:layout_width="160dp" android:layout_height="wrap_content" android:text="Salary"     android:textStyle="bold" android:padding="4dp"/>
-            <TextView android:layout_width="110dp" android:layout_height="wrap_content" android:text="Source"     android:textStyle="bold" android:padding="4dp"/>
-            <TextView android:layout_width="220dp" android:layout_height="wrap_content" android:text="Skills"     android:textStyle="bold" android:padding="4dp"/>
-            <TextView android:layout_width="110dp" android:layout_height="wrap_content" android:text="Discovered" android:textStyle="bold" android:padding="4dp"/>
-            <TextView android:layout_width="140dp" android:layout_height="wrap_content" android:text="Actions"    android:textStyle="bold" android:padding="4dp"/>
-        </LinearLayout>
-    </HorizontalScrollView>
-
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
         android:id="@+id/swipe_refresh"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <HorizontalScrollView
-            android:id="@+id/scroll_body"
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rv_vacancies"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:scrollbars="horizontal">
-
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/rv_vacancies"
-                android:layout_width="wrap_content"
-                android:layout_height="match_parent"/>
-        </HorizontalScrollView>
+            android:clipToPadding="false"
+            android:paddingVertical="4dp"/>
     </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
 </LinearLayout>

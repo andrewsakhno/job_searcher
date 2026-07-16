@@ -201,14 +201,16 @@ public class VacanciesController {
             }
         }
 
-        boolean hasBoost = !preferredSkillNames.isEmpty() || !preferredTitleNames.isEmpty()
+        boolean anyMarked = jobPostingManager.existsMarked();
+        boolean hasBoost = anyMarked || !preferredSkillNames.isEmpty() || !preferredTitleNames.isEmpty()
                 || !preferredCompanyNames.isEmpty() || !preferredLocationNames.isEmpty();
         Sort sort = hasBoost ? Sort.unsorted() : Sort.by("discoveredAt").descending();
         Specification<JobPosting> spec =
                 specService.build(keyword, regularLocations, regularCompanies, regularTitles,
                                   regularSkills, selectedSources, selectedActions)
                            .and(specService.buildPreferredBoost(preferredSkillNames, preferredTitleNames,
-                                                                preferredCompanyNames, preferredLocationNames));
+                                                                preferredCompanyNames, preferredLocationNames,
+                                                                anyMarked));
         return new ResolvedSpec(spec, sort, preferredSkillNames, preferredTitleNames,
                 preferredCompanyNames, preferredLocationNames, regularLocations);
     }

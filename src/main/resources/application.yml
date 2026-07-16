@@ -104,6 +104,16 @@ job-searcher:
         # Add ?category=IT or other query params supported by the site's filter UI if needed.
         - "https://jobboard.space/jobs"
 
+    freehire:
+      enabled: true
+      # https://freehire.dev — job-listing aggregator, generated at Settings → API keys ("job_search").
+      api-key: "fhk_ta_AQVbBppm7Na89R1NGS55ItTE2Gxg4ptWkwCMcWds"
+      urls:
+        # GET /api/v1/jobs/search — faceted search (plain /jobs ignores filters). limit/offset
+        # are appended automatically by the scraper. Facets repeat for OR, e.g. countries=PL&countries=DE;
+        # add "&skills=java" to narrow further, "_mode=and" / "_exclude" suffix a facet to change its logic.
+        - "https://freehire.dev/api/v1/jobs/search?is_tech=tech&countries=PL&sort=posted_at&order=desc"
+
   location-normalization:
     Remote:
       - "W całości"

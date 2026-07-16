@@ -10,6 +10,7 @@ public class SyncRequest {
     private List<FilterEntryDto> filterRemoves = new ArrayList<>();
     private List<NoteDto> noteUpserts = new ArrayList<>();
     private List<Long> noteDeletes = new ArrayList<>();
+    private List<MarkedUpdateDto> markedUpdates = new ArrayList<>();
 
     public String getLastSyncAt() { return lastSyncAt; }
     public void setLastSyncAt(String lastSyncAt) { this.lastSyncAt = lastSyncAt; }
@@ -23,4 +24,6 @@ public class SyncRequest {
     public void setNoteUpserts(List<NoteDto> noteUpserts) { this.noteUpserts = noteUpserts; }
     public List<Long> getNoteDeletes() { return noteDeletes; }
     public void setNoteDeletes(List<Long> noteDeletes) { this.noteDeletes = noteDeletes; }
+    public List<MarkedUpdateDto> getMarkedUpdates() { return markedUpdates; }
+    public void setMarkedUpdates(List<MarkedUpdateDto> markedUpdates) { this.markedUpdates = markedUpdates; }
 }

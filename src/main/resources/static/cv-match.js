@@ -1,7 +1,7 @@
 // CV match score button: click to score, click again to view matches/differences
 
 import { escapeHtml, cvMatchScoreClass } from './utils.js';
-import { requestCvMatch, getCvMatchStatus, getCvMatchQueue, clearCvMatch, getCvMatchRateLimitStatus } from './api.js';
+import { requestCvMatch, getCvMatchStatus, getCvMatchQueue, clearCvMatch, getCvMatchRateLimitStatus, getActiveLlmProvider, setActiveLlmProvider } from './api.js';
 
 function setButtonState(btn, { queued, score, lastError }) {
     btn.classList.remove('waiting', 'score-green', 'score-yellow', 'score-red', 'score-error');
@@ -143,7 +143,7 @@ async function pollRateLimitStatus() {
     try {
         const {exhausted, untilEpochMillis} = await getCvMatchRateLimitStatus();
         if (exhausted) {
-            banner.textContent = `Gemini: лимит запросов исчерпан по всем моделям. CV-match приостановлен, повтор через ${formatUntil(untilEpochMillis)}.`;
+            banner.textContent = `Лимит запросов исчерпан по всем моделям. CV-match приостановлен, повтор через ${formatUntil(untilEpochMillis)}.`;
             banner.classList.remove('d-none');
         } else {
             banner.classList.add('d-none');
@@ -181,8 +181,26 @@ async function pollQueue() {
     }
 }
 
+async function initLlmProviderSelect() {
+    const select = document.getElementById('llmProviderSelect');
+    if (!select) return;
+    select.value = await getActiveLlmProvider();
+    select.addEventListener('change', async () => {
+        select.disabled = true;
+        try {
+            const resp = await setActiveLlmProvider(select.value);
+            if (!resp.ok) throw new Error('Status ' + resp.status);
+        } catch (err) {
+            alert('Failed to switch LLM provider: ' + err.message);
+        } finally {
+            select.disabled = false;
+        }
+    });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     initCvMatchButtons();
+    initLlmProviderSelect();
     pollQueue();
     pollRateLimitStatus();
     setInterval(pollQueue, 3000);

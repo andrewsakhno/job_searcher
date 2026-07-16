@@ -9,18 +9,14 @@ import com.jobsearcher.model.CvMatchQueueEntry;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.scraper.JobScraper;
+import com.jobsearcher.service.llm.LLMAbstractEngine;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -30,17 +26,17 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Computes a CV-match score for a vacancy against the candidate's "Key Points from CV" text via
- * Gemini. Requests are queued in the {@code cv_match_queue} DB table (persisted so the queue
- * survives a restart) and drained one at a time by a dedicated daemon worker thread, mirroring
- * {@link RateLimiterService}'s own worker pattern but polling the DB instead of an in-memory
- * queue — and, like that worker, pausing (leaving queued rows untouched) while
- * {@link RateLimiterService#isQuotaExhausted()}. The actual Gemini call is routed through
- * {@link RateLimiterService#submit(List, RateLimiterService.ModelAwareTask)}, which serializes it
- * on its own dedicated lane (independent of translate/verify's rate limiting) and, on sustained
- * quota-exceeded, steps down through {@link #configuredModels()} heaviest-to-lightest rather than
- * failing the job outright — see that method and {@code RateLimiterService}'s Javadoc for the
- * cascade/exhaustion semantics.
+ * Computes a CV-match score for a vacancy against the candidate's "Key Points from CV" text, via
+ * whichever LLM provider is currently active ({@link RateLimiterService#getEngine()} — Gemini or a
+ * locally-running Ollama instance, see {@code com.jobsearcher.service.llm}). Requests are queued in
+ * the {@code cv_match_queue} DB table (persisted so the queue survives a restart) and drained one at
+ * a time by a dedicated daemon worker thread, pausing (leaving queued rows untouched) while
+ * {@link RateLimiterService#isQuotaExhausted()} — which delegates to the active engine, so this only
+ * ever holds for a real Gemini quota exhaustion, not for Ollama. The actual call is made through
+ * {@link com.jobsearcher.service.llm.LLMAbstractEngine#submit}, which serializes it on that engine's
+ * own lane and, on a retryable failure, steps down through its configured models heaviest-to-lightest
+ * rather than failing the job outright — see that class's Javadoc for the cascade/exhaustion
+ * semantics.
  */
 @Service
 public class CvMatchService {
@@ -52,15 +48,13 @@ public class CvMatchService {
     public static final String THRESHOLD_GREEN_KEY = "cv_match_threshold_green";
     public static final String THRESHOLD_YELLOW_LOW_KEY = "cv_match_threshold_yellow_low";
     public static final String THRESHOLD_YELLOW_HIGH_KEY = "cv_match_threshold_yellow_high";
-    public static final String GEMINI_API_KEY_KEY = "gemini_api_key";
-    public static final String GEMINI_MODELS_KEY = "gemini_models";
 
     public static final String DEFAULT_PROMPT =
         "You are evaluating how well a candidate's CV matches a job vacancy. "
         + "Given the candidate's key CV points and the vacancy description below, respond with "
         + "ONLY a JSON object (no markdown, no extra text) matching this schema: "
         + "{\"score\": <integer 0-100 percentage match>, \"matches\": [<short strings, one per matching point>], "
-        + "\"differences\": [<short strings, one per gap or mismatch>]}.";
+        + "\"differences\": [<short strings, one per gap or mismatch>]}. Respond in English.";
     public static final int DEFAULT_THRESHOLD_GREEN = 80;
     public static final int DEFAULT_THRESHOLD_YELLOW_LOW = 40;
     public static final int DEFAULT_THRESHOLD_YELLOW_HIGH = 60;
@@ -72,7 +66,6 @@ public class CvMatchService {
     private final CvMatchQueueManager queueManager;
     private final JsPropertyManager jsPropertyManager;
     private final RateLimiterService rateLimiterService;
-    private final RestTemplate restTemplate;
     private final List<JobScraper> scrapers;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Thread worker;
@@ -95,13 +88,11 @@ public class CvMatchService {
                            CvMatchQueueManager queueManager,
                            JsPropertyManager jsPropertyManager,
                            RateLimiterService rateLimiterService,
-                           RestTemplate restTemplate,
                            List<JobScraper> scrapers) {
         this.jobPostingManager = jobPostingManager;
         this.queueManager = queueManager;
         this.jsPropertyManager = jsPropertyManager;
         this.rateLimiterService = rateLimiterService;
-        this.restTemplate = restTemplate;
         this.scrapers = scrapers;
         this.worker = new Thread(this::pollLoop, "cv-match-queue-worker");
         this.worker.setDaemon(true);
@@ -158,12 +149,13 @@ public class CvMatchService {
 
     /**
      * All currently-queued CV-match requests, oldest (next to run) first, each annotated with its
-     * queue position and an approximate "seconds until invoked" — position times the configured
-     * rate-limit interval. Approximate only: doesn't account for in-flight Gemini call latency.
+     * queue position and an approximate "seconds until invoked" — position times the active
+     * engine's configured rate-limit interval. Approximate only: doesn't account for in-flight call
+     * latency.
      */
     public List<QueueItem> queueSnapshot() {
         List<CvMatchQueueEntry> ordered = queueManager.findAllOrdered();
-        long intervalSecs = rateLimiterService.getIntervalSecs();
+        long intervalSecs = rateLimiterService.getEngine().getIntervalSecs();
         List<QueueItem> result = new ArrayList<>();
         for (int i = 0; i < ordered.size(); i++) {
             result.add(new QueueItem(ordered.get(i).getJobId(), i, i * intervalSecs));
@@ -236,7 +228,7 @@ public class CvMatchService {
         }
     }
 
-    /** @return {@code true} if a Gemini call was actually made and its result (score or unparseable raw text) was saved; {@code false} if scoring was skipped (job gone, no description, no key/model configured) — the caller keeps whatever {@link #lastErrors} entry was set as the reason. */
+    /** @return {@code true} if a call to the active engine was actually made and its result (score or unparseable raw text) was saved; {@code false} if scoring was skipped (job gone, no description, engine not configured) — the caller keeps whatever {@link #lastErrors} entry was set as the reason. */
     private boolean computeAndSave(String jobId) throws Exception {
         JobPosting job = jobPostingManager.findByJobId(jobId).orElse(null);
         if (job == null) return false;
@@ -252,11 +244,11 @@ public class CvMatchService {
 
         String cvKeyPoints = jsPropertyManager.findById(CV_KEY_POINTS_KEY).map(JsProperty::getValue).orElse("");
         String promptTemplate = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue).orElse(DEFAULT_PROMPT);
-        List<String> models = configuredModels();
+        LLMAbstractEngine engine = rateLimiterService.getEngine();
 
-        if (currentApiKey().isBlank() || models.isEmpty()) {
-            log.warn("CV-match skipped for jobId={}: Gemini API key/model not configured", jobId);
-            lastErrors.put(jobId, "Gemini API key or model not configured");
+        if (!engine.isConfigured()) {
+            log.warn("CV-match skipped for jobId={}: {} not configured", jobId, engine.getProviderId());
+            lastErrors.put(jobId, engine.getProviderId() + " is not configured on /llm-config");
             return false;
         }
 
@@ -265,47 +257,11 @@ public class CvMatchService {
             + "\n\nVacancy title: " + job.getTitle()
             + "\nVacancy description:\n" + description;
 
-        Map<String, Object> requestBody = Map.of(
-            "contents", List.of(Map.of("parts", List.of(Map.of("text", fullPrompt))))
-        );
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-
-        log.info("CV-match: computing score for jobId={}", jobId);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> response = rateLimiterService.submit(models, (model) -> {
-            // Re-read on every attempt (not just once before submit) so a key rotated on
-            // /gemini-config mid-retry takes effect on this task's very next attempt, rather than
-            // only once the whole quota-backoff cascade for this job finishes or fails.
-            String url = "https://generativelanguage.googleapis.com/v1beta/models/"
-                + model + ":generateContent?key=" + currentApiKey();
-            return restTemplate.postForObject(url, new HttpEntity<>(requestBody, headers), Map.class);
-        }).get();
-        String text = extractText(response);
+        log.info("CV-match: computing score for jobId={} via {}", jobId, engine.getProviderId());
+        String text = engine.submit(fullPrompt);
 
         applyResult(job, text);
         return true;
-    }
-
-    /** Reads the current Gemini API key fresh from `js_properties` — never cached, so a key rotated on `/gemini-config` applies to the very next Gemini call, including a retry mid quota-backoff. */
-    private String currentApiKey() {
-        return jsPropertyManager.findById(GEMINI_API_KEY_KEY).map(JsProperty::getValue).orElse("");
-    }
-
-    /**
-     * The model cascade chosen on `/gemini-config` (`js_properties` key {@code gemini_models},
-     * comma-separated, in the order the user checked them there — that order is heaviest model
-     * first, lightest last; {@link RateLimiterService} steps down this list on sustained
-     * quota-exceeded). The models.list response's `name` field is already prefixed
-     * ("models/gemini-2.5-flash") — strip it before rebuilding the generateContent URL.
-     */
-    private List<String> configuredModels() {
-        return jsPropertyManager.findById(GEMINI_MODELS_KEY).map(JsProperty::getValue).stream()
-            .flatMap(csv -> Arrays.stream(csv.split(",")))
-            .map(String::trim)
-            .filter(m -> !m.isEmpty())
-            .map(m -> m.startsWith("models/") ? m.substring("models/".length()) : m)
-            .toList();
     }
 
     /**
@@ -334,14 +290,6 @@ public class CvMatchService {
         return job;
     }
 
-    @SuppressWarnings("unchecked")
-    private String extractText(Map<String, Object> response) {
-        var candidates = (List<Map<String, Object>>) response.get("candidates");
-        var content = (Map<String, Object>) candidates.get(0).get("content");
-        var parts = (List<Map<String, Object>>) content.get("parts");
-        return (String) parts.get(0).get("text");
-    }
-
     private void applyResult(JobPosting job, String rawText) {
         String jsonText = rawText == null ? "" : rawText.trim();
         Matcher fence = CODE_FENCE.matcher(jsonText);
@@ -360,7 +308,7 @@ public class CvMatchService {
             jobPostingManager.save(job);
             log.info("CV-match: jobId={} score={}", job.getJobId(), score);
         } catch (Exception e) {
-            log.warn("CV-match: could not parse Gemini response for jobId={}, storing raw text: {}",
+            log.warn("CV-match: could not parse LLM response for jobId={}, storing raw text: {}",
                 job.getJobId(), e.getMessage());
             job.setCvMatchScore(null);
             job.setCvMatchMatchesRaw(null);

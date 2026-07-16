@@ -77,6 +77,24 @@ document.addEventListener('click', async (e) => {
 });
 
 document.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.mark-btn');
+    if (!btn) return;
+
+    const jobId = btn.dataset.id;
+    const row = document.getElementById('row-' + jobId);
+    const newMarked = btn.textContent.trim() === 'Mark';
+    try {
+        const resp = await fetch('/api/jobs/marked?jobId=' + encodeURIComponent(jobId) + '&marked=' + newMarked, {method: 'PATCH'});
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        row.classList.remove('row-marked');
+        if (newMarked) row.classList.add('row-marked');
+        btn.textContent = newMarked ? 'Unmark' : 'Mark';
+    } catch (e) {
+        alert('Failed to update marked state: ' + e.message);
+    }
+});
+
+document.addEventListener('click', async (e) => {
     const btn = e.target.closest('.refresh-btn');
     if (!btn) return;
 

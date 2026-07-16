@@ -18,6 +18,7 @@ public class VacanciesSortConfig {
 
     private static final int DEFAULT_FRESH_AGE_DAYS = 2;
     private static final List<SortBlock> DEFAULT_BLOCKS = List.of(
+            new SortBlock("marked",          List.of("marked")),
             new SortBlock("fresh-preferred", List.of("active", "fresh", "preferred")),
             new SortBlock("fresh",           List.of("active", "fresh")),
             new SortBlock("old-preferred",   List.of("active", "preferred")),

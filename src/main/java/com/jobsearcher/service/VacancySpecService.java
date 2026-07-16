@@ -187,13 +187,14 @@ public class VacancySpecService {
             List<String> preferredSkills,
             List<String> preferredTitles,
             List<String> preferredCompanies,
-            List<String> preferredLocations) {
+            List<String> preferredLocations,
+            boolean anyMarked) {
 
         boolean hasAny = (preferredSkills != null && !preferredSkills.isEmpty())
                 || (preferredTitles != null && !preferredTitles.isEmpty())
                 || (preferredCompanies != null && !preferredCompanies.isEmpty())
                 || (preferredLocations != null && !preferredLocations.isEmpty());
-        if (!hasAny) return Specification.where(null);
+        if (!hasAny && !anyMarked) return Specification.where(null);
 
         return (root, query, cb) -> {
             if (Long.class.equals(query.getResultType())) return null;
@@ -233,13 +234,14 @@ public class VacancySpecService {
             Predicate fresh = cb.greaterThanOrEqualTo(root.get("discoveredAt"),
                     LocalDateTime.now().minusDays(sortConfig.getFreshAgeDays()));
             Predicate active = cb.and(notApplied, notDismissed);
+            Predicate marked = cb.isTrue(root.get("marked"));
 
             List<VacanciesSortConfig.SortBlock> blocks = sortConfig.getBlocks();
             var caseExpr = cb.<Integer>selectCase();
             for (int i = 0; i < blocks.size() - 1; i++) {
                 List<String> require = blocks.get(i).getRequire();
                 if (require == null || require.isEmpty()) continue;
-                Predicate cond = buildBlockCondition(require, active, fresh, anyPreferred, cb);
+                Predicate cond = buildBlockCondition(require, active, fresh, anyPreferred, marked, cb);
                 caseExpr.when(cond, i);
             }
             Expression<Integer> boost = caseExpr.otherwise(blocks.size() - 1);
@@ -250,13 +252,15 @@ public class VacancySpecService {
     }
 
     private Predicate buildBlockCondition(List<String> require, Predicate active, Predicate fresh,
-                                          Predicate anyPreferred, jakarta.persistence.criteria.CriteriaBuilder cb) {
+                                          Predicate anyPreferred, Predicate marked,
+                                          jakarta.persistence.criteria.CriteriaBuilder cb) {
         List<Predicate> preds = new ArrayList<>();
         for (String cond : require) {
             switch (cond) {
                 case "active"    -> preds.add(active);
                 case "fresh"     -> preds.add(fresh);
                 case "preferred" -> preds.add(anyPreferred);
+                case "marked"    -> preds.add(marked);
                 default          -> log.warn("Unknown sort condition '{}' in vacancies-sort.yml, ignored", cond);
             }
         }

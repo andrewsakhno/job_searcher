@@ -8,6 +8,7 @@ import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.NoteEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.network.model.FilterEntryDto;
+import com.jobsearcher.android.network.model.MarkedUpdateDto;
 import com.jobsearcher.android.network.model.NoteDto;
 import com.jobsearcher.android.network.model.SyncRequest;
 import com.jobsearcher.android.network.model.SyncResponse;
@@ -174,6 +175,18 @@ public class SyncManager {
             }
         }
 
+        // Pending marked toggles — bidirectional (unlike apply/dismiss), so each carries its own
+        // timestamp for the server to compare against its own row's markedAt ("newer wins", same
+        // shape as note conflict resolution).
+        req.markedUpdates = new ArrayList<>();
+        for (VacancyEntity v : db.vacancyDao().findPendingMarkedUpdates()) {
+            MarkedUpdateDto dto = new MarkedUpdateDto();
+            dto.jobId = v.jobId;
+            dto.marked = v.marked;
+            dto.markedAt = v.pendingMarkedAt;
+            req.markedUpdates.add(dto);
+        }
+
         return req;
     }
 
@@ -216,6 +229,8 @@ public class SyncManager {
                 e.cvMatchMatches = dto.cvMatchMatches != null ? String.join("\n", dto.cvMatchMatches) : null;
                 e.cvMatchDifferences = dto.cvMatchDifferences != null ? String.join("\n", dto.cvMatchDifferences) : null;
                 e.cvMatchComputedAt = dto.cvMatchComputedAt;
+                e.marked = dto.marked;
+                e.markedAt = dto.markedAt;
                 entities.add(e);
             }
 
@@ -246,6 +261,9 @@ public class SyncManager {
         // Clear pending vacancy flags
         for (VacancyEntity v : db.vacancyDao().findPendingStatusUpdates()) {
             db.vacancyDao().clearPending(v.jobId);
+        }
+        for (VacancyEntity v : db.vacancyDao().findPendingMarkedUpdates()) {
+            db.vacancyDao().clearMarkedPending(v.jobId);
         }
 
         // Replace filter entries with webapp's authoritative state, but preserve any

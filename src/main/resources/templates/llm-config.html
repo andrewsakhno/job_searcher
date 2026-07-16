@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Gemini config</title>
+    <title>LLM config</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
 </head>
 <body>
@@ -16,12 +16,28 @@
 
 <div class="container-fluid" style="max-width: 960px;">
 
+    <ul class="nav nav-tabs mb-3" id="providerTabs">
+        <li class="nav-item">
+            <button class="nav-link active" id="tab-btn-GEMINI" data-provider="GEMINI">Gemini</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-OLLAMA" data-provider="OLLAMA">Ollama (local)</button>
+        </li>
+    </ul>
+
     <div class="card shadow-sm mb-4">
         <div class="card-body">
-            <h5 class="card-title">Gemini config</h5>
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <h5 class="card-title mb-0" id="providerTitle">Gemini config</h5>
+                <div>
+                    <span id="activeBadge" class="badge bg-success d-none">Active</span>
+                    <button id="makeActiveBtn" class="btn btn-sm btn-outline-primary ms-2">Сделать активной</button>
+                </div>
+            </div>
             <div id="currentConfigInfo" class="text-muted small mb-3"></div>
 
-            <div class="mb-3">
+            <!-- Gemini-only field -->
+            <div id="geminiApiKeyWrap" class="mb-3">
                 <label for="geminiApiKey" class="form-label">Gemini API key</label>
                 <div class="input-group">
                     <input type="password" id="geminiApiKey" class="form-control" autocomplete="off"
@@ -31,15 +47,29 @@
                         Verify
                     </button>
                 </div>
-                <div id="verifyError" class="text-danger small mt-1"></div>
             </div>
+
+            <!-- Ollama-only field -->
+            <div id="ollamaBaseUrlWrap" class="mb-3 d-none">
+                <label for="ollamaBaseUrl" class="form-label">Ollama base URL</label>
+                <div class="input-group">
+                    <input type="text" id="ollamaBaseUrl" class="form-control" autocomplete="off"
+                           placeholder="http://localhost:11434">
+                    <button id="verifyBtn2" class="btn btn-outline-primary">
+                        <span id="verifySpinner2" class="spinner-border spinner-border-sm d-none me-1"></span>
+                        Verify
+                    </button>
+                </div>
+                <div class="text-muted small mt-1">Локальный <code>ollama serve</code>. Если приложение работает в Docker-контейнере, попробуйте <code>http://host.docker.internal:11434</code>.</div>
+            </div>
+            <div id="verifyError" class="text-danger small mt-1"></div>
 
             <div id="modelSelectWrap" class="mb-3 d-none">
                 <label class="form-label">Models (клик — добавить/убрать; число — порядок от самой тяжёлой к самой лёгкой)</label>
                 <div id="modelCheckboxList" class="d-flex flex-column gap-1"></div>
                 <div id="modelSelectHint" class="text-muted small mt-1">
-                    CV-match всегда начинает с #1 (самой тяжёлой). При quota exceeded — спускается к более лёгкой.
-                    Когда исчерпана и самая лёгкая — одна финальная попытка на #1; если снова 429 — новые задачи блокируются на N часов (настройка ниже).
+                    CV-match всегда начинает с #1 (самой тяжёлой). При сбое — спускается к более лёгкой.
+                    Когда исчерпана и самая лёгкая — одна финальная попытка на #1.
                 </div>
             </div>
 
@@ -61,7 +91,7 @@
             <div id="quotaExhaustedNotice" class="alert alert-danger py-2 small d-none"></div>
 
             <div class="mb-3">
-                <label for="rateLimitIntervalSecs" class="form-label">Seconds between requests to Gemini</label>
+                <label for="rateLimitIntervalSecs" class="form-label">Seconds between requests</label>
                 <div class="d-flex align-items-center flex-wrap gap-2">
                     <div class="input-group" style="max-width: 260px;">
                         <input type="number" id="rateLimitIntervalSecs" class="form-control" min="1" step="1" value="60">
@@ -70,22 +100,28 @@
                 </div>
             </div>
             <div class="mb-3">
-                <label for="quotaMaxAttempts" class="form-label">Макс. попыток на модель при quota exceeded (затем спуск к более лёгкой)</label>
+                <label for="quotaMaxAttempts" class="form-label">Макс. попыток на модель перед спуском к более лёгкой</label>
                 <div class="input-group" style="max-width: 260px;">
                     <input type="number" id="quotaMaxAttempts" class="form-control" min="1" step="1" value="10">
                 </div>
             </div>
-            <div class="mb-3">
+            <div id="allModelsExhaustedWaitHoursWrap" class="mb-3">
                 <label for="allModelsExhaustedWaitHours" class="form-label">Часов блокировки, если исчерпаны ВСЕ модели (default 6)</label>
                 <div class="input-group" style="max-width: 260px;">
                     <input type="number" id="allModelsExhaustedWaitHours" class="form-control" min="1" step="1" value="6">
-                    <button id="saveRateLimitBtn" class="btn btn-success">
-                        <span id="saveRateLimitSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
-                        Сохранить
-                    </button>
                 </div>
             </div>
-            <div id="saveRateLimitMsg" class="small"></div>
+            <div id="ollamaTimeoutWrap" class="mb-3 d-none">
+                <label for="ollamaTimeoutSecs" class="form-label">Таймаут одного запроса к Ollama, сек (локальный вывод может быть медленным)</label>
+                <div class="input-group" style="max-width: 260px;">
+                    <input type="number" id="ollamaTimeoutSecs" class="form-control" min="1" step="1" value="120">
+                </div>
+            </div>
+            <button id="saveRateLimitBtn" class="btn btn-success">
+                <span id="saveRateLimitSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <div id="saveRateLimitMsg" class="small mt-2"></div>
         </div>
     </div>
 
@@ -114,6 +150,6 @@
 
 </div>
 
-<script type="module" src="gemini-config.js"></script>
+<script type="module" src="llm-config.js"></script>
 </body>
 </html>

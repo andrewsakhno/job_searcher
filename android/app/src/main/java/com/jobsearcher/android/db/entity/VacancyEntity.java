@@ -59,4 +59,12 @@ public class VacancyEntity {
 
     @ColumnInfo(name = "cv_match_computed_at")
     public String cvMatchComputedAt;
+
+    public Boolean marked;
+
+    @ColumnInfo(name = "marked_at")
+    public String markedAt;
+
+    @ColumnInfo(name = "pending_marked_at")
+    public String pendingMarkedAt;
 }
