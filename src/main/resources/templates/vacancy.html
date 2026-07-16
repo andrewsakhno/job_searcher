@@ -101,6 +101,28 @@
         </table>
     </div>
 
+    <div class="card shadow-sm mt-3 mb-3" id="cvGenCard" th:attr="data-job-id=${job.jobId}" style="max-width: 720px;">
+        <div class="card-body">
+            <h6 class="card-title">Tailored CV</h6>
+            <div class="d-flex align-items-center flex-wrap gap-2">
+                <select id="cvGenLanguage" class="form-select form-select-sm" style="width: auto;">
+                    <option value="English" selected>English</option>
+                    <option value="Polish">Polish</option>
+                    <option value="Russian">Russian</option>
+                    <option value="Ukrainian">Ukrainian</option>
+                </select>
+                <button id="cvGenBtn" class="btn btn-sm btn-primary">
+                    <span id="cvGenSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                    <span id="cvGenBtnLabel">Generate CV</span>
+                </button>
+                <a id="cvGenViewLink" class="btn btn-sm btn-outline-primary d-none" target="_blank" rel="noopener">View HTML</a>
+                <a id="cvGenPdfLink" class="btn btn-sm btn-outline-success d-none">Download PDF</a>
+                <button id="cvGenDeleteBtn" class="btn btn-sm btn-outline-danger d-none">Delete</button>
+            </div>
+            <div id="cvGenStatus" class="small text-muted mt-2"></div>
+        </div>
+    </div>
+
     <button onclick="history.back()" class="btn btn-secondary mt-1">← Вернуться</button>
 
 </div>

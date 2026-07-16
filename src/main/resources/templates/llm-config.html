@@ -128,23 +128,23 @@
     <div class="card shadow-sm mb-4">
         <div class="card-body">
             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
-                <h5 class="card-title mb-0">CV-match queue</h5>
+                <h5 class="card-title mb-0">LLM processing queue</h5>
                 <div class="d-flex gap-2">
-                    <button id="cvMatchPauseBtn" class="btn btn-sm btn-outline-warning">Приостановить</button>
-                    <button id="cvMatchStopClearBtn" class="btn btn-sm btn-outline-danger">Остановить и очистить</button>
+                    <button id="llmQueuePauseBtn" class="btn btn-sm btn-outline-warning">Приостановить</button>
+                    <button id="llmQueueStopClearBtn" class="btn btn-sm btn-outline-danger">Остановить и очистить</button>
                 </div>
             </div>
             <div style="max-height: 320px; overflow-y: auto;">
                 <table class="table table-sm mb-0">
                     <thead class="sticky-top bg-white">
-                        <tr><th>Job ID</th><th>Remaining</th></tr>
+                        <tr><th>Type</th><th>Job ID</th><th>Remaining</th></tr>
                     </thead>
-                    <tbody id="cvMatchQueueBody">
-                        <tr><td colspan="2" class="text-muted small">—</td></tr>
+                    <tbody id="llmQueueBody">
+                        <tr><td colspan="3" class="text-muted small">—</td></tr>
                     </tbody>
                 </table>
             </div>
-            <p class="text-muted small mb-0 mt-2">Total pending: <span id="cvMatchQueueTotal">0</span></p>
+            <p class="text-muted small mb-0 mt-2">Total pending: <span id="llmQueueTotal">0</span></p>
         </div>
     </div>
 

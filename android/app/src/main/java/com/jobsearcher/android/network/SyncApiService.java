@@ -9,7 +9,13 @@ import retrofit2.Call;
 import retrofit2.http.Body;
 import retrofit2.http.GET;
 import retrofit2.http.POST;
+import retrofit2.http.Query;
 
+/**
+ * All calls go to the webapp's sync port (8765), which serves the full REST API — reachable via
+ * LAN discovery or the Tailscale fallback host, so the direct CV/score calls below work even when
+ * the phone and the webapp are on different networks.
+ */
 public interface SyncApiService {
 
     @GET("api/sync/ping")
@@ -17,4 +23,16 @@ public interface SyncApiService {
 
     @POST("api/sync")
     Call<SyncResponse> sync(@Body SyncRequest request);
+
+    /** Stored generated-CV meta for a vacancy — 404 means not generated yet. */
+    @GET("api/cv-generate")
+    Call<Map<String, Object>> getGeneratedCv(@Query("jobId") String jobId);
+
+    /** Enqueues tailored-CV generation on the webapp (body: jobId + language) → 202 {id}. */
+    @POST("api/cv-generate")
+    Call<Map<String, Object>> requestCvGenerate(@Body Map<String, String> body);
+
+    /** Fire-and-forget CV-match scoring request; the score arrives with a later sync. */
+    @POST("api/jobs/cv-match")
+    Call<Map<String, Object>> requestCvMatch(@Query("jobId") String jobId);
 }

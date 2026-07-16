@@ -18,7 +18,7 @@ import com.jobsearcher.android.db.entity.VacancyEntity;
 
 @Database(
     entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class},
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -50,6 +50,13 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    static final Migration MIGRATION_4_5 = new Migration(4, 5) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE vacancies ADD COLUMN has_generated_cv INTEGER");
+        }
+    };
+
     public abstract VacancyDao vacancyDao();
     public abstract FilterEntryDao filterEntryDao();
     public abstract NoteDao noteDao();
@@ -62,7 +69,7 @@ public abstract class AppDatabase extends RoomDatabase {
                             context.getApplicationContext(),
                             AppDatabase.class,
                             "job_searcher.db")
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                         .build();
                 }
             }

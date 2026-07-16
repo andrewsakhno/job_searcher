@@ -2,9 +2,9 @@ package com.jobsearcher.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.jobsearcher.manager.GeminiRequestQueueManager;
+import com.jobsearcher.manager.LlmProcessingQueueManager;
 import com.jobsearcher.manager.JsPropertyManager;
-import com.jobsearcher.model.GeminiRequestQueueEntry;
+import com.jobsearcher.model.LlmProcessingQueueEntry;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LlmProvider;
@@ -16,6 +16,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpStatusCodeException;
 
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
@@ -28,44 +29,47 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Serializes outgoing Gemini translate/verify-key calls through a single FIFO {@link Lane}
- * ({@link #configLane}), enforcing a minimum delay between consecutive calls so the app never
- * exceeds Gemini's per-minute rate limit regardless of how many requests arrive concurrently. The
- * delay is read fresh from `js_properties` before each wait, so a change saved on `/llm-config`
- * takes effect on the next queued call without a restart.
+ * Serializes every outgoing user-triggered LLM request — CV-match scoring, CV generation,
+ * translate, and Gemini-key verification (see {@link RequestType}) — through a single FIFO
+ * {@link Lane} ({@link #queueLane}), enforcing a minimum delay between consecutive calls so the
+ * app never exceeds the active provider's rate limit regardless of how many requests arrive
+ * concurrently. The delay is read fresh from `js_properties` before each wait, so a change saved
+ * on `/llm-config` takes effect on the next queued call without a restart.
  *
- * <p>Translate and verify-key requests go through the <em>persisted</em> path
- * ({@link #enqueuePersisted}): each is durably recorded in the {@code gemini_request_queue}
- * table so pending requests aren't silently dropped by a restart, and re-hydrated into
- * {@link #configLane} on startup (see {@link #rehydrateOnStartup}). A row is only removed once the
- * request finally finishes — success, a non-quota failure, or after quota-backoff retries have
- * exhausted. The eventual result/error is kept in a short-lived in-memory cache for the originating
- * HTTP request to poll (that cache does not need to survive a restart: a browser tab that was
- * waiting on it is gone too).
+ * <p>Every request type goes through the <em>persisted</em> path ({@link #enqueuePersisted}):
+ * each is durably recorded in the {@code llm_processing_queue} table so pending requests aren't
+ * silently dropped by a restart, and re-hydrated into {@link #queueLane} on startup (see
+ * {@link #rehydrateOnStartup}). A row is only removed once the request finally finishes —
+ * success, a non-quota failure, or after quota-backoff retries have exhausted. The eventual
+ * result/error is kept in a short-lived in-memory cache for the originating HTTP request to poll
+ * (that cache does not need to survive a restart: a browser tab that was waiting on it is gone
+ * too). {@link #isPaused()}/{@link #setPaused} and {@link #clearQueue()} act queue-wide, across
+ * every request type — pausing (or clearing) processing for one kind of request necessarily
+ * blocks the others too, since they share this one lane and one active engine.
  *
- * <p><b>Retryable-failure backoff (persisted path):</b> every Gemini call made through
- * {@link #enqueuePersisted} is wrapped by {@link Lane#callWithQuotaBackoff}. On a retryable failure
- * — {@link Lane#isRetryableGeminiError}: an HTTP 429 ("quota exceeded"), an HTTP 503 ("model
+ * <p><b>Retryable-failure backoff (persisted path):</b> every call made through
+ * {@link #enqueuePersisted} is wrapped by {@link Lane#callWithQuotaBackoff}. On a retryable
+ * failure — {@link #isRetryableGeminiError}: an HTTP 429 ("quota exceeded"), an HTTP 503 ("model
  * currently experiencing high demand"), or a connect/read timeout — the call is retried in place
- * after doubling {@link #configLane}'s effective inter-call interval (capped at
+ * after doubling {@link #queueLane}'s effective inter-call interval (capped at
  * {@link #MAX_BACKOFF_SECS}, 5 hours), and this elevated interval also governs the wait before
  * every subsequent call on that lane until it recovers. Retries are not unbounded: once a call has
  * been attempted {@link #getQuotaMaxAttempts} times (initial call included, default
  * {@link #DEFAULT_QUOTA_MAX_ATTEMPTS}) and still fails the same way, the exception propagates
  * instead of backing off again. Any other exception is not retried.
  *
- * <p><b>CV-match scoring</b> no longer runs through this class's lane at all — each provider is its
- * own {@link LLMAbstractEngine} (see {@code com.jobsearcher.service.llm}), with its own lane, rate
- * settings, and heavy&rarr;light model cascade tailored to that provider (a real Gemini quota vs. a
- * locally-running Ollama instance behave very differently on failure). {@link #getEngine()} is a
- * factory method that returns whichever engine is active — persisted `js_properties` key
- * {@code llm_active_provider}, switched from the dropdown on `/vacancies` — and
- * {@link com.jobsearcher.service.CvMatchService} calls {@link LLMAbstractEngine#submit} on it
- * directly. {@link #isQuotaExhausted()}/{@link #getQuotaExhaustedUntilMillis()} simply delegate to
- * the active engine, since only {@code LLMGeminiEngine} currently implements a real cooldown.
+ * <p>The actual outbound call for every request type is made through
+ * {@link com.jobsearcher.service.llm.LLMAbstractEngine#submit}, on whichever provider is
+ * currently active ({@link #getEngine()} — Gemini or a locally-running Ollama instance), which
+ * serializes it again on that engine's own lane and, on a retryable failure, steps down through
+ * its configured models heaviest-to-lightest rather than failing the job outright — see that
+ * class's Javadoc for the cascade/exhaustion semantics. {@link #isQuotaExhausted()}/
+ * {@link #getQuotaExhaustedUntilMillis()} simply delegate to the active engine, since only
+ * {@code LLMGeminiEngine} currently implements a real cooldown.
  */
 @Service
 public class RateLimiterService {
@@ -88,7 +92,7 @@ public class RateLimiterService {
     public static final String ACTIVE_PROVIDER_KEY = "llm_active_provider";
     public static final LlmProvider DEFAULT_ACTIVE_PROVIDER = LlmProvider.GEMINI;
 
-    public enum RequestType { TRANSLATE, VERIFY_KEY }
+    public enum RequestType { CV_MATCH, TRANSLATE, VERIFY_KEY, CV_GENERATE }
 
     @FunctionalInterface
     public interface RequestHandler {
@@ -102,26 +106,34 @@ public class RateLimiterService {
 
     private record CachedResult(PersistedResult result, long completedAtMillis) {}
 
+    /**
+     * One currently-queued request, with its 0-indexed FIFO position across the <em>whole</em>
+     * queue (every request type) and a rough ETA based on that position — approximate only,
+     * doesn't account for in-flight call latency.
+     */
+    public record QueueItem(String id, RequestType type, String jobId, int position, long etaSeconds) {}
+
     private final JsPropertyManager jsPropertyManager;
-    private final GeminiRequestQueueManager requestQueueManager;
+    private final LlmProcessingQueueManager queueManager;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Map<RequestType, RequestHandler> handlers = new ConcurrentHashMap<>();
     private final Map<String, CachedResult> resultCache = new ConcurrentHashMap<>();
     private final Map<LlmProvider, LLMAbstractEngine> engines;
+    private final AtomicBoolean paused = new AtomicBoolean(false);
 
-    /** Carries translate and verify-key calls ({@link #enqueuePersisted}). */
-    private final Lane configLane = new Lane("gemini-rate-limiter-config");
+    /** Carries every persisted request type ({@link #enqueuePersisted}). */
+    private final Lane queueLane = new Lane("llm-processing-queue-worker");
 
-    public RateLimiterService(JsPropertyManager jsPropertyManager, GeminiRequestQueueManager requestQueueManager,
+    public RateLimiterService(JsPropertyManager jsPropertyManager, LlmProcessingQueueManager queueManager,
                                List<LLMAbstractEngine> llmEngines) {
         this.jsPropertyManager = jsPropertyManager;
-        this.requestQueueManager = requestQueueManager;
+        this.queueManager = queueManager;
         this.engines = new EnumMap<>(LlmProvider.class);
         llmEngines.forEach(engine -> engines.put(engine.getProviderId(), engine));
     }
 
     /**
-     * The {@link LLMAbstractEngine} currently selected for CV-match scoring — persisted
+     * The {@link LLMAbstractEngine} currently selected for every LLM request — persisted
      * `js_properties` key {@link #ACTIVE_PROVIDER_KEY}, switched from the dropdown on `/vacancies`.
      * Falls back to {@link #DEFAULT_ACTIVE_PROVIDER} if unset or unrecognized.
      */
@@ -157,19 +169,37 @@ public class RateLimiterService {
     }
 
     /**
-     * Durably records a request of the given type/payload in {@code gemini_request_queue}, then
-     * schedules it for FIFO execution on {@link #configLane}. Returns an id the caller polls via
-     * {@link #pollResult}.
+     * Durably records a request of the given type/payload in {@code llm_processing_queue} (random
+     * UUID id), then schedules it for FIFO execution on {@link #queueLane}. Returns the id the
+     * caller polls via {@link #pollResult}.
      */
     public String enqueuePersisted(RequestType type, Map<String, String> payload) {
-        String id = UUID.randomUUID().toString();
+        return enqueuePersisted(type, UUID.randomUUID().toString(), payload);
+    }
+
+    /**
+     * Same as {@link #enqueuePersisted(RequestType, Map)} but with a caller-chosen id — used by
+     * CV-match, which keys its queue entries by jobId so a job can only be queued once
+     * ({@link #isJobQueued}) and its position/ETA can be looked up by jobId instead of a request id.
+     */
+    public String enqueuePersisted(RequestType type, String id, Map<String, String> payload) {
         try {
-            requestQueueManager.enqueue(id, type.name(), objectMapper.writeValueAsString(payload));
+            queueManager.enqueue(id, type.name(), payload.get("jobId"), objectMapper.writeValueAsString(payload));
         } catch (Exception e) {
-            throw new IllegalStateException("Failed to persist Gemini request queue entry", e);
+            throw new IllegalStateException("Failed to persist LLM processing queue entry", e);
         }
-        configLane.add(() -> runPersisted(id, type, payload));
+        queueLane.add(() -> runPersisted(id, type, payload));
         return id;
+    }
+
+    /** {@code true} if a request of this type is already queued for this jobId (CV-match dedup — a job can only be queued once). */
+    public boolean isJobQueued(String jobId, RequestType type) {
+        return queueManager.existsQueuedJob(jobId, type.name());
+    }
+
+    /** Removes a queued-but-not-yet-run request without running it (e.g. CV-match's "clear results" action). */
+    public void removeQueued(String id) {
+        queueManager.remove(id);
     }
 
     /** Result of a persisted request, if it has finished; empty while still queued/running. */
@@ -183,13 +213,13 @@ public class RateLimiterService {
         RequestHandler handler = handlers.get(type);
         try {
             if (handler == null) throw new IllegalStateException("No handler registered for " + type);
-            Map<String, Object> result = configLane.callWithQuotaBackoff(() -> handler.handle(payload));
+            Map<String, Object> result = queueLane.callWithQuotaBackoff(() -> handler.handle(payload));
             resultCache.put(id, new CachedResult(PersistedResult.done(result), System.currentTimeMillis()));
         } catch (Exception e) {
-            log.warn("Persisted Gemini request {} ({}) failed: {}", id, type, responseBodyOrMessage(e));
+            log.warn("Persisted LLM request {} ({}) failed: {}", id, type, responseBodyOrMessage(e));
             resultCache.put(id, new CachedResult(PersistedResult.failed(e.getMessage()), System.currentTimeMillis()));
         } finally {
-            requestQueueManager.remove(id);
+            queueManager.remove(id);
         }
     }
 
@@ -225,9 +255,9 @@ public class RateLimiterService {
         return e instanceof HttpStatusCodeException httpEx ? httpEx.getResponseBodyAsString() : e.getMessage();
     }
 
-    /** Current effective inter-call delay on {@link #configLane}, in seconds, for display (e.g. on `/llm-config`). */
+    /** Current effective inter-call delay on {@link #queueLane}, in seconds, for display (e.g. on `/llm-config`). */
     public long getEffectiveIntervalSecs() {
-        return configLane.getEffectiveIntervalSecs();
+        return queueLane.getEffectiveIntervalSecs();
     }
 
     private void evictStaleResults() {
@@ -236,30 +266,60 @@ public class RateLimiterService {
     }
 
     /**
-     * Re-hydrates any requests still sitting in {@code gemini_request_queue} from a previous run
-     * (i.e. the app was restarted before they were dequeued) back into {@link #configLane}. Runs
-     * after the full context is up so every controller has already registered its handler.
+     * Re-hydrates any requests still sitting in {@code llm_processing_queue} from a previous run
+     * (i.e. the app was restarted before they were dequeued) back into {@link #queueLane}. Runs
+     * after the full context is up so every controller/service has already registered its handler.
      */
     @EventListener(ApplicationReadyEvent.class)
     public void rehydrateOnStartup() {
-        for (GeminiRequestQueueEntry entry : requestQueueManager.findAllOrdered()) {
+        for (LlmProcessingQueueEntry entry : queueManager.findAllOrdered()) {
             try {
                 RequestType type = RequestType.valueOf(entry.getRequestType());
                 Map<String, String> payload = objectMapper.readValue(entry.getPayload(), new TypeReference<HashMap<String, String>>() {});
-                configLane.add(() -> runPersisted(entry.getId(), type, payload));
+                queueLane.add(() -> runPersisted(entry.getId(), type, payload));
             } catch (Exception e) {
-                log.warn("Dropping unreadable gemini_request_queue row id={}: {}", entry.getId(), e.getMessage());
-                requestQueueManager.remove(entry.getId());
+                log.warn("Dropping unreadable llm_processing_queue row id={}: {}", entry.getId(), e.getMessage());
+                queueManager.remove(entry.getId());
             }
         }
     }
 
-    /** Number of Gemini calls currently queued or in-flight on {@link #configLane} (not yet completed). */
+    /** Number of LLM calls currently queued or in-flight on {@link #queueLane} (not yet completed). */
     public int getQueueSize() {
-        return configLane.size();
+        return queueLane.size();
     }
 
-    /** Reads the configured inter-call delay in seconds from `js_properties`, defaulting to {@link #DEFAULT_INTERVAL_SECS}. Shared base for both lanes. */
+    /**
+     * Every currently-queued request across all types, oldest (next to run) first, each annotated
+     * with its position in the shared FIFO queue and an approximate ETA (position times
+     * {@link #getEffectiveIntervalSecs()}).
+     */
+    public List<QueueItem> queueSnapshot() {
+        List<LlmProcessingQueueEntry> ordered = queueManager.findAllOrdered();
+        long intervalSecs = getEffectiveIntervalSecs();
+        List<QueueItem> result = new ArrayList<>();
+        for (int i = 0; i < ordered.size(); i++) {
+            LlmProcessingQueueEntry entry = ordered.get(i);
+            result.add(new QueueItem(entry.getId(), RequestType.valueOf(entry.getRequestType()), entry.getJobId(), i, i * intervalSecs));
+        }
+        return result;
+    }
+
+    /** Pauses/resumes the queue worker, across every request type. While paused, queued rows are left untouched — nothing is processed or removed. */
+    public void setPaused(boolean value) {
+        paused.set(value);
+    }
+
+    public boolean isPaused() {
+        return paused.get();
+    }
+
+    /** Stops any further draining and wipes every pending row of every type (does not affect a computation already in flight). */
+    public void clearQueue() {
+        queueManager.clear();
+    }
+
+    /** Reads the configured inter-call delay in seconds from `js_properties`, defaulting to {@link #DEFAULT_INTERVAL_SECS}. */
     public long getIntervalSecs() {
         return jsPropertyManager.findById(RATE_LIMIT_INTERVAL_SECS_KEY)
                 .map(JsProperty::getValue)
@@ -276,9 +336,9 @@ public class RateLimiterService {
 
     /**
      * Reads the configured max quota-exceeded attempts (initial call plus retries) from
-     * `js_properties`, defaulting to {@link #DEFAULT_QUOTA_MAX_ATTEMPTS}. Shared by both lanes —
-     * once a task's 429 retries hit this count, {@link Lane#callWithQuotaBackoff} gives up and
-     * lets the exception propagate instead of backing off again.
+     * `js_properties`, defaulting to {@link #DEFAULT_QUOTA_MAX_ATTEMPTS}. Once a task's 429
+     * retries hit this count, {@link Lane#callWithQuotaBackoff} gives up and lets the exception
+     * propagate instead of backing off again.
      */
     public long getQuotaMaxAttempts() {
         return jsPropertyManager.findById(QUOTA_MAX_ATTEMPTS_KEY)
@@ -297,9 +357,10 @@ public class RateLimiterService {
     /**
      * {@code true} while the active engine is in a post-exhaustion cooldown (only
      * {@code LLMGeminiEngine} currently records one, on a genuine quota error surviving its full
-     * heavy&rarr;light cascade). While {@code true}, {@code CvMatchService.enqueue} refuses new work
-     * and its worker leaves already-queued rows untouched. The `/vacancies` page polls this (via
-     * `CvMatchController`) to show a red banner with the remaining time.
+     * heavy&rarr;light cascade). While {@code true}, new work should be refused (see e.g.
+     * {@code CvMatchService.enqueue}) and already-queued rows are left untouched by the worker
+     * loop too. The `/vacancies` page polls this (via `CvMatchController`) to show a red banner
+     * with the remaining time.
      */
     public boolean isQuotaExhausted() {
         return getEngine().isQuotaExhausted();
@@ -312,13 +373,12 @@ public class RateLimiterService {
 
     @PreDestroy
     public void shutdown() {
-        configLane.shutdown();
+        queueLane.shutdown();
     }
 
     /**
      * A single FIFO worker over its own queue, with its own rate-limit state
-     * ({@code lastRunAt}/{@code effectiveIntervalSecs}), carrying only translate/verify-key calls.
-     * CV-match's own lane now lives in each {@code LLMAbstractEngine} instead (see that class).
+     * ({@code lastRunAt}/{@code effectiveIntervalSecs}), carrying every persisted request type.
      */
     private final class Lane {
         private final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
@@ -364,9 +424,9 @@ public class RateLimiterService {
          * Any other exception is not retried and propagates immediately. On success,
          * {@link #onGeminiCallSucceeded} walks the effective interval back down. Because every
          * attempt (initial or retry) waits via the same {@link #waitForNextSlot}, {@link #lastRunAt}
-         * always reflects the most recent actual Gemini call on this lane — including ones made
-         * mid-retry, deep into a backoff — so the next queued task on this lane is correctly spaced
-         * from that, not from when this task was first dequeued.
+         * always reflects the most recent actual call on this lane — including ones made mid-retry,
+         * deep into a backoff — so the next queued task on this lane is correctly spaced from that,
+         * not from when this task was first dequeued.
          */
         <T> T callWithQuotaBackoff(Callable<T> task) throws Exception {
             int attempt = 1;
@@ -380,12 +440,12 @@ public class RateLimiterService {
                     if (!isRetryableGeminiError(e)) throw e;
                     long maxAttempts = getQuotaMaxAttempts();
                     if (attempt >= maxAttempts) {
-                        log.warn("Gemini call failed on attempt {}/{}; giving up. Response: {}",
+                        log.warn("LLM call failed on attempt {}/{}; giving up. Response: {}",
                                 attempt, maxAttempts, responseBodyOrMessage(e));
                         throw e;
                     }
                     long waitSecs = onQuotaExceeded();
-                    log.warn("Gemini call failed (attempt {}/{}); backing off {}s before retry. Response: {}",
+                    log.warn("LLM call failed (attempt {}/{}); backing off {}s before retry. Response: {}",
                             attempt, maxAttempts, waitSecs, responseBodyOrMessage(e));
                     attempt++;
                 }
@@ -439,13 +499,16 @@ public class RateLimiterService {
         private void processLoop() {
             while (true) {
                 try {
+                    while (paused.get()) {
+                        Thread.sleep(500);
+                    }
                     Runnable task = queue.take();
                     task.run();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;
                 } catch (Exception e) {
-                    log.warn("Gemini rate-limited task failed unexpectedly: {}", e.getMessage());
+                    log.warn("LLM processing queue task failed unexpectedly: {}", e.getMessage());
                 }
             }
         }

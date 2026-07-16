@@ -67,4 +67,8 @@ public class VacancyEntity {
 
     @ColumnInfo(name = "pending_marked_at")
     public String pendingMarkedAt;
+
+    /** Whether the webapp has a generated tailored CV for this vacancy (webapp-authoritative, set from SyncResponse.generatedCvJobIds on every sync). */
+    @ColumnInfo(name = "has_generated_cv")
+    public Boolean hasGeneratedCv;
 }

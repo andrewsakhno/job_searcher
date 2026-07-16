@@ -1,6 +1,7 @@
 package com.jobsearcher.service;
 
 import com.jobsearcher.manager.FilterStateManager;
+import com.jobsearcher.manager.GeneratedCvManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.NoteManager;
 import com.jobsearcher.model.JobPosting;
@@ -24,15 +25,18 @@ public class SyncService {
     private final NoteManager noteManager;
     private final FilterStateManager filterStateManager;
     private final CvMatchService cvMatchService;
+    private final GeneratedCvManager generatedCvManager;
 
     public SyncService(JobPostingManager jobPostingManager,
                        NoteManager noteManager,
                        FilterStateManager filterStateManager,
-                       CvMatchService cvMatchService) {
+                       CvMatchService cvMatchService,
+                       GeneratedCvManager generatedCvManager) {
         this.jobPostingManager = jobPostingManager;
         this.noteManager = noteManager;
         this.filterStateManager = filterStateManager;
         this.cvMatchService = cvMatchService;
+        this.generatedCvManager = generatedCvManager;
     }
 
     public SyncResponse sync(SyncRequest request) {
@@ -53,7 +57,8 @@ public class SyncService {
             buildNotes(),
             thresholds.green(),
             thresholds.yellowLow(),
-            thresholds.yellowHigh()
+            thresholds.yellowHigh(),
+            generatedCvManager.findAllJobIds()
         );
     }
 

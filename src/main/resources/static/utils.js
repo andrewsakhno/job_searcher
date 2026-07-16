@@ -63,7 +63,17 @@ function renderCvMatchButton(job, cvMatchQueuedJobIds, cvMatchQueueTooltips) {
     return `<button type="button" class="cv-match-btn${cls}" data-id="${escapeAttr(job.jobId)}" title="${escapeAttr(title)}">${inner}</button>`;
 }
 
-export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null, cvMatchQueuedJobIds = null, cvMatchQueueTooltips = null) {
+function renderCvGenButton(job, generatedCvJobIds, errorCvJobIds) {
+    const generated = generatedCvJobIds?.has(job.jobId) ?? false;
+    const errored = !generated && (errorCvJobIds?.has(job.jobId) ?? false);
+    const cls = generated ? 'btn-primary' : (errored ? 'btn-danger' : 'btn-outline-secondary');
+    const title = generated ? 'View generated CV' : (errored ? 'CV generation failed — click for details' : 'Generate tailored CV');
+    const icon = errored ? 'bi-exclamation-triangle-fill' : 'bi-file-earmark-person';
+    return `<button class="btn btn-sm ${cls} me-1 cv-gen-btn" data-id="${escapeAttr(job.jobId)}"`
+        + ` data-generated="${generated}" data-error="${errored}" title="${title}"><i class="bi ${icon}"></i></button>`;
+}
+
+export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null, cvMatchQueuedJobIds = null, cvMatchQueueTooltips = null, generatedCvJobIds = null, errorCvJobIds = null) {
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
@@ -136,6 +146,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
             <button class="btn btn-sm btn-outline-success me-1 apply-btn" data-id="${escapeAttr(job.jobId)}" ${job.appliedAt || job.dismissed ? 'disabled' : ''}>Apply</button>
             <button class="btn btn-sm btn-outline-danger me-1 delete-btn" data-id="${escapeAttr(job.jobId)}" ${job.appliedAt || job.dismissed ? 'disabled' : ''}>Delete</button>
             <button class="btn btn-sm btn-outline-warning me-1 mark-btn" data-id="${escapeAttr(job.jobId)}">${job.marked ? 'Unmark' : 'Mark'}</button>
+            ${renderCvGenButton(job, generatedCvJobIds, errorCvJobIds)}
             ${refreshableSources?.has(job.source) ? `<button class="btn btn-sm btn-outline-secondary refresh-btn" data-id="${escapeAttr(job.jobId)}" data-url="${escapeAttr(job.url || '')}" title="Refresh vacancy data"><i class="bi bi-arrow-clockwise"></i></button>` : ''}
             ${job.appliedAtLabel ? `<div class="text-muted small mt-1">${escapeHtml(job.appliedAtLabel)}</div>` : ''}
         </td>

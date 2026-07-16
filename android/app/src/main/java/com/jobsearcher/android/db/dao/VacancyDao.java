@@ -63,6 +63,12 @@ public interface VacancyDao {
     @Query("UPDATE vacancies SET pending_marked_at = NULL WHERE job_id = :jobId")
     void clearMarkedPending(String jobId);
 
+    @Query("UPDATE vacancies SET has_generated_cv = 0")
+    void clearGeneratedCvFlags();
+
+    @Query("UPDATE vacancies SET has_generated_cv = 1 WHERE job_id IN (:jobIds)")
+    void markGeneratedCv(List<String> jobIds);
+
     @Query("DELETE FROM vacancies")
     void deleteAll();
 

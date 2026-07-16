@@ -2,6 +2,7 @@ package com.jobsearcher.web;
 
 import com.jobsearcher.config.VacanciesColumnsConfig;
 import com.jobsearcher.manager.FilterStateManager;
+import com.jobsearcher.manager.GeneratedCvManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JobPosting;
@@ -49,6 +50,7 @@ public class VacanciesController {
     private final VacanciesColumnsConfig columnsConfig;
     private final CvMatchService cvMatchService;
     private final PreferredMatchService preferredMatchService;
+    private final GeneratedCvManager generatedCvManager;
     private final Set<String> refreshableSources;
     private final Set<String> allScraperNames;
 
@@ -59,6 +61,7 @@ public class VacanciesController {
                                VacanciesColumnsConfig columnsConfig,
                                CvMatchService cvMatchService,
                                PreferredMatchService preferredMatchService,
+                               GeneratedCvManager generatedCvManager,
                                List<JobScraper> scrapers) {
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
@@ -67,6 +70,7 @@ public class VacanciesController {
         this.columnsConfig = columnsConfig;
         this.cvMatchService = cvMatchService;
         this.preferredMatchService = preferredMatchService;
+        this.generatedCvManager = generatedCvManager;
         this.refreshableSources = scrapers.stream()
                 .filter(JobScraper::isRefreshAvailable)
                 .map(JobScraper::getName)
@@ -309,6 +313,8 @@ public class VacanciesController {
         CvMatchQueueInfo cvMatchQueueInfo = computeCvMatchQueueInfo();
         model.addAttribute("cvMatchQueuedJobIds", cvMatchQueueInfo.queuedJobIds());
         model.addAttribute("cvMatchQueueTooltips", cvMatchQueueInfo.tooltips());
+        model.addAttribute("generatedCvJobIds", generatedCvManager.findAllJobIds());
+        model.addAttribute("errorCvJobIds", generatedCvManager.findErrorJobIds());
         CvMatchService.Thresholds thresholds = cvMatchService.getThresholds();
         model.addAttribute("cvMatchThresholdGreen", thresholds.green());
         model.addAttribute("cvMatchThresholdYellowLow", thresholds.yellowLow());
@@ -403,7 +409,9 @@ public class VacanciesController {
             refreshableSources,
             cvMatchQueueInfo.queuedJobIds(),
             cvMatchQueueInfo.tooltips(),
-            cvMatchService.getThresholds()
+            cvMatchService.getThresholds(),
+            generatedCvManager.findAllJobIds(),
+            generatedCvManager.findErrorJobIds()
         ));
     }
 
@@ -428,6 +436,8 @@ public class VacanciesController {
         Set<String> refreshableSources,
         Set<String> cvMatchQueuedJobIds,
         Map<String, String> cvMatchQueueTooltips,
-        CvMatchService.Thresholds cvMatchThresholds
+        CvMatchService.Thresholds cvMatchThresholds,
+        List<String> generatedCvJobIds,
+        List<String> errorCvJobIds
     ) {}
 }

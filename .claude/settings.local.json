@@ -369,7 +369,19 @@
       "Bash(./gradlew.bat compileDebugJavaWithJavac)",
       "Bash(echo \"PUT status: $?\")",
       "Bash(./gradlew :app:compileDebugJavaWithJavac --console=plain -q)",
-      "WebFetch(domain:freehire.dev)"
+      "WebFetch(domain:freehire.dev)",
+      "PowerShell($env:JAVA_HOME = \"C:\\\\Users\\\\asakh\\\\.jdks\\\\openjdk-25.0.2\"; cd E:\\\\projects\\\\IdeaProjects\\\\job_searcher\\\\android; .\\\\gradlew.bat \":app:compileDebugJavaWithJavac\" -)",
+      "PowerShell(wsl echo hello)",
+      "PowerShell(wsl --status)",
+      "PowerShell(wsl -d Debian -e echo hi)",
+      "PowerShell(wsl -d Debian -e bash -c \"cd /mnt/e/projects/IdeaProjects/job_searcher && docker compose build app 2>&1 | tail -15 && docker compose up -d app 2>&1 | tail -10\")",
+      "PowerShell(for \\($i=0; $i -lt 30; $i++\\) { try { $r = Invoke-WebRequest -Uri http://localhost:8080/profile -UseBasicParsing -TimeoutSec 3; if \\($r.StatusCode -eq 200\\) { Write-Output \"UP\"; break } } catch {} ; Start-Sleep -Seconds 2 })",
+      "PowerShell(try { $r = Invoke-WebRequest -Uri http://localhost:8080/profile -UseBasicParsing -TimeoutSec 5; Write-Output \"STATUS $\\($r.StatusCode\\)\" } catch { Write-Output \"ERR $_\" })",
+      "PowerShell(wsl -d Debian -e docker ps --format '{{.Names}}\\\\t{{.Status}}')",
+      "PowerShell(wsl -d Debian -e docker logs jobsearcher-app --tail 60)",
+      "PowerShell(try { $r = Invoke-WebRequest -Uri http://localhost:8080/profile -UseBasicParsing -TimeoutSec 8; Write-Output \"STATUS $\\($r.StatusCode\\)\" } catch { Write-Output \"ERR $_\" })",
+      "PowerShell(wsl -d Debian -e curl -s -o /dev/null -w \"%{http_code}\\\\n\" --max-time 8 http://localhost:8080/profile)",
+      "PowerShell(wsl -d Debian -e hostname -I)"
     ]
   },
   "enabledMcpjsonServers": [

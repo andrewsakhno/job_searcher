@@ -12,4 +12,6 @@ public class SyncResponse {
     @SerializedName("cvMatchThresholdGreen")     public int cvMatchThresholdGreen;
     @SerializedName("cvMatchThresholdYellowLow") public int cvMatchThresholdYellowLow;
     @SerializedName("cvMatchThresholdYellowHigh") public int cvMatchThresholdYellowHigh;
+    /** Full current state (not a delta) of vacancies that have a generated CV on the webapp. */
+    @SerializedName("generatedCvJobIds") public List<String> generatedCvJobIds;
 }

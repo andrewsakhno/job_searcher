@@ -273,7 +273,9 @@ function initRefreshButtons() {
                     null,
                     ctx?.refreshableSources    ?? new Set(),
                     ctx?.cvMatchQueuedJobIds   ?? new Set(),
-                    ctx?.cvMatchQueueTooltips  ?? {}
+                    ctx?.cvMatchQueueTooltips  ?? {},
+                    ctx?.generatedCvJobIds     ?? new Set(),
+                    ctx?.errorCvJobIds         ?? new Set()
                 );
                 existingRow.replaceWith(newRow);
             }

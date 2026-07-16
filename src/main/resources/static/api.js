@@ -16,7 +16,9 @@ let lastRowContext = typeof window._columnVisibility !== 'undefined'
         preferredTitleNames: window._preferredTitleNames || [],
         refreshableSources:  new Set(window._refreshableSources || []),
         cvMatchQueuedJobIds: new Set(window._cvMatchQueuedJobIds || []),
-        cvMatchQueueTooltips: window._cvMatchQueueTooltips || {}
+        cvMatchQueueTooltips: window._cvMatchQueueTooltips || {},
+        generatedCvJobIds:   new Set(window._generatedCvJobIds || []),
+        errorCvJobIds:       new Set(window._errorCvJobIds || [])
       }
     : null;
 export function getLastRowContext() { return lastRowContext; }
@@ -225,6 +227,54 @@ export async function getCvMatchQueue() {
 export async function clearCvMatch(jobId) {
     const resp = await fetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
     if (!resp.ok) throw new Error('Status ' + resp.status);
+}
+
+export async function requestCvGenerate(jobId, language) {
+    return fetch('/api/cv-generate', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({jobId, language})
+    });
+}
+
+// Polls GET /api/cv-generate/poll/{id} until the generation leaves PENDING (LLM generation can
+// take minutes behind the rate-limited queue, hence the long timeout).
+export async function pollCvGenerate(id, {intervalMs = 3000, timeoutMs = 15 * 60 * 1000} = {}) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        const resp = await fetch('/api/cv-generate/poll/' + encodeURIComponent(id));
+        const data = await resp.json();
+        if (data.status !== 'PENDING') return data;
+        await new Promise(r => setTimeout(r, intervalMs));
+    }
+    return {status: 'FAILED', error: 'Timed out waiting for CV generation'};
+}
+
+export async function getGeneratedCv(jobId) {
+    return fetch('/api/cv-generate?jobId=' + encodeURIComponent(jobId));
+}
+
+export async function deleteGeneratedCv(jobId) {
+    return fetch('/api/cv-generate?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
+}
+
+// Manual analogue of requestCvGenerate — generates a tailored CV from a pasted vacancy
+// description instead of a stored job. Poll the returned id with pollCvGenerate(); the DONE
+// result carries {contentJson, html} directly (no jobId, nothing stored server-side).
+export async function requestCvGenerateManual(description, language) {
+    return fetch('/api/cv-generate/manual', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({description, language})
+    });
+}
+
+export async function downloadManualCvPdf(contentJson) {
+    return fetch('/api/cv-generate/manual/pdf', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({contentJson})
+    });
 }
 
 export async function getCvMatchRateLimitStatus() {
@@ -480,8 +530,10 @@ export async function refreshVacanciesTable(page = 0) {
             const refreshableSources = new Set(data.refreshableSources || []);
             const cvMatchQueuedJobIds = new Set(data.cvMatchQueuedJobIds || []);
             const cvMatchQueueTooltips = data.cvMatchQueueTooltips || {};
-            data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds, null, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips)));
-            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, preferredTitleNames: data.preferredTitleNames || [] };
+            const generatedCvJobIds = new Set(data.generatedCvJobIds || []);
+            const errorCvJobIds = new Set(data.errorCvJobIds || []);
+            data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds, null, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds)));
+            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds, preferredTitleNames: data.preferredTitleNames || [] };
         }
 
         const statsEl = document.getElementById('vacanciesStats');

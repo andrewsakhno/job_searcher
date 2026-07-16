@@ -56,6 +56,19 @@
             <version>1.44.0</version>
         </dependency>
 
+        <!-- HTML -> PDF rendering for generated CVs (pure Java, no browser needed) -->
+        <dependency>
+            <groupId>com.openhtmltopdf</groupId>
+            <artifactId>openhtmltopdf-pdfbox</artifactId>
+            <version>1.0.10</version>
+        </dependency>
+        <!-- PDF text extraction for the /profile master-CV import; version aligned with openhtmltopdf-pdfbox -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>pdfbox</artifactId>
+            <version>2.0.24</version>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>

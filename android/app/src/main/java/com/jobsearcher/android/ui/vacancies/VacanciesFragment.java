@@ -1,15 +1,22 @@
 package com.jobsearcher.android.ui.vacancies;
 
+import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.Context;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.WebView;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -22,21 +29,33 @@ import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
+import com.jobsearcher.android.network.SyncApiService;
+import com.jobsearcher.android.network.SyncManager;
 import com.jobsearcher.android.prefs.SyncPreferences;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+
+import retrofit2.Response;
 
 public class VacanciesFragment extends Fragment implements VacancyAdapter.ActionListener {
 
     private static final int PULL_TO_REFRESH_TRIGGER_DISTANCE_DP = 150;
+    private static final String[] CV_LANGUAGES = {"English", "Polish", "Russian", "Ukrainian"};
+
+    /** Single-threaded so direct webapp calls (CV pill, score pill) queue up instead of racing. */
+    private final Executor networkExecutor = Executors.newSingleThreadExecutor();
 
     private VacancyAdapter adapter;
     private AppDatabase db;
     private SyncPreferences prefs;
+    private SyncManager syncManager;
     private EditText etSearch;
     private TextView tvBanner;
     private CheckBox cbHideAppliedDeleted;
@@ -57,6 +76,7 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
 
         db = AppDatabase.get(requireContext());
         prefs = new SyncPreferences(requireContext());
+        syncManager = new SyncManager(requireContext());
         adapter = new VacancyAdapter();
         adapter.setActionListener(this);
 
@@ -173,5 +193,164 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
                 });
             }
         });
+    }
+
+    // --- direct webapp calls (CV pill / score pill) ---
+    // These talk to the webapp's sync port straight away (LAN or Tailscale — see
+    // SyncManager.resolveHost), so they work even when the phone is on a different network.
+
+    @Override
+    public void onCvPill(VacancyEntity vacancy) {
+        toast("Connecting to webapp…");
+        networkExecutor.execute(() -> {
+            String host = syncManager.resolveHost();
+            if (host == null) {
+                toastOnUi("Webapp unreachable — check WiFi or the Tailscale host");
+                return;
+            }
+            try {
+                Response<Map<String, Object>> resp =
+                    syncManager.apiFor(host).getGeneratedCv(vacancy.jobId).execute();
+                if (resp.isSuccessful()) {
+                    String candidateName = extractCandidateName(resp.body());
+                    runOnUi(() -> showCvPreviewDialog(host, vacancy, candidateName));
+                } else if (resp.code() == 404) {
+                    runOnUi(() -> showGenerateCvDialog(host, vacancy));
+                } else {
+                    toastOnUi("Webapp error: HTTP " + resp.code());
+                }
+            } catch (Exception e) {
+                toastOnUi("Error: " + e.getMessage());
+            }
+        });
+    }
+
+    @Override
+    public void onRequestScore(VacancyEntity vacancy) {
+        new AlertDialog.Builder(requireContext())
+            .setTitle(vacancy.title)
+            .setMessage("Request CV-match scoring on the webapp? The score will arrive with the next sync.")
+            .setPositiveButton("Request", (d, w) -> networkExecutor.execute(() -> {
+                String host = syncManager.resolveHost();
+                if (host == null) {
+                    toastOnUi("Webapp unreachable — check WiFi or the Tailscale host");
+                    return;
+                }
+                try {
+                    Response<Map<String, Object>> resp =
+                        syncManager.apiFor(host).requestCvMatch(vacancy.jobId).execute();
+                    if (resp.isSuccessful()) {
+                        toastOnUi("Score requested — it will appear after the next sync");
+                    } else {
+                        toastOnUi("Webapp error: HTTP " + resp.code());
+                    }
+                } catch (Exception e) {
+                    toastOnUi("Error: " + e.getMessage());
+                }
+            }))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    /** Preview of the webapp-rendered CV HTML with a "Download PDF" action (DownloadManager). */
+    private void showCvPreviewDialog(String host, VacancyEntity vacancy, String candidateName) {
+        if (getContext() == null) return;
+        String baseUrl = syncManager.baseUrlFor(host);
+        String htmlUrl = baseUrl + "cv-generate/html?jobId=" + Uri.encode(vacancy.jobId);
+        String pdfUrl  = baseUrl + "cv-generate/pdf?jobId="  + Uri.encode(vacancy.jobId);
+
+        WebView webView = new WebView(requireContext());
+        webView.loadUrl(htmlUrl);
+
+        new AlertDialog.Builder(requireContext())
+            .setTitle("Generated CV")
+            .setView(webView)
+            .setPositiveButton("Download PDF", (d, w) -> downloadPdf(pdfUrl, vacancy, candidateName))
+            .setNegativeButton("Close", null)
+            .show();
+    }
+
+    /** Pulls the candidate's name out of the generated CV's stored {@code contentJson} (see CvDocument), for the download filename. */
+    private String extractCandidateName(Map<String, Object> generatedCvMeta) {
+        try {
+            Object contentJson = generatedCvMeta == null ? null : generatedCvMeta.get("contentJson");
+            if (contentJson == null) return "CV";
+            String name = new org.json.JSONObject((String) contentJson).optString("name", "");
+            return name.isBlank() ? "CV" : name;
+        } catch (Exception e) {
+            return "CV";
+        }
+    }
+
+    private void downloadPdf(String pdfUrl, VacancyEntity vacancy, String candidateName) {
+        try {
+            String title = vacancy.title == null || vacancy.title.isEmpty() ? vacancy.jobId : vacancy.title;
+            String filename = sanitizeFilename(candidateName + " - CV (" + title + ").pdf");
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(pdfUrl))
+                .setMimeType("application/pdf")
+                .setTitle(filename)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
+            DownloadManager dm = (DownloadManager) requireContext().getSystemService(Context.DOWNLOAD_SERVICE);
+            dm.enqueue(request);
+            toast("Downloading PDF to Downloads…");
+        } catch (Exception e) {
+            toast("Download failed: " + e.getMessage());
+        }
+    }
+
+    /** Strips characters invalid in a filename (vacancy titles can contain slashes, colons, etc). */
+    private String sanitizeFilename(String s) {
+        return s.replaceAll("[\\\\/:*?\"<>|]", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    /** No CV yet — pick a language and enqueue generation on the webapp. */
+    private void showGenerateCvDialog(String host, VacancyEntity vacancy) {
+        if (getContext() == null) return;
+        final int[] selected = {0};
+        new AlertDialog.Builder(requireContext())
+            .setTitle("Generate tailored CV")
+            .setSingleChoiceItems(CV_LANGUAGES, 0, (d, which) -> selected[0] = which)
+            .setPositiveButton("Generate", (d, w) -> networkExecutor.execute(() -> {
+                String language = CV_LANGUAGES[selected[0]];
+                try {
+                    Map<String, String> body = new HashMap<>();
+                    body.put("jobId", vacancy.jobId);
+                    body.put("language", language);
+                    Response<Map<String, Object>> resp =
+                        syncManager.apiFor(host).requestCvGenerate(body).execute();
+                    if (resp.isSuccessful()) {
+                        toastOnUi("CV generation requested (" + language
+                            + ") — open the CV pill again in a few minutes");
+                    } else {
+                        toastOnUi("Generation rejected: " + errorMessage(resp));
+                    }
+                } catch (Exception e) {
+                    toastOnUi("Error: " + e.getMessage());
+                }
+            }))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    /** The webapp's 4xx responses carry a JSON {"error": ...} body — show it instead of just the code. */
+    private static String errorMessage(Response<?> resp) {
+        try {
+            String body = resp.errorBody() != null ? resp.errorBody().string() : null;
+            if (body != null && !body.isEmpty()) return body;
+        } catch (Exception ignored) {}
+        return "HTTP " + resp.code();
+    }
+
+    private void runOnUi(Runnable r) {
+        if (getActivity() != null) getActivity().runOnUiThread(r);
+    }
+
+    private void toastOnUi(String message) {
+        runOnUi(() -> toast(message));
+    }
+
+    private void toast(String message) {
+        if (getContext() != null) Toast.makeText(getContext(), message, Toast.LENGTH_LONG).show();
     }
 }

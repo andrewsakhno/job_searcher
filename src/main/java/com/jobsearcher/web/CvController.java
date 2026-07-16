@@ -2,6 +2,7 @@ package com.jobsearcher.web;
 
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.service.CvGenerationService;
 import com.jobsearcher.service.CvMatchService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
@@ -69,6 +70,27 @@ public class CvController {
                 String.valueOf(body.getOrDefault("thresholdYellowLow", CvMatchService.DEFAULT_THRESHOLD_YELLOW_LOW))));
         jsPropertyManager.save(new JsProperty(CvMatchService.THRESHOLD_YELLOW_HIGH_KEY,
                 String.valueOf(body.getOrDefault("thresholdYellowHigh", CvMatchService.DEFAULT_THRESHOLD_YELLOW_HIGH))));
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/api/cv-generate-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getCvGenerateSettings() {
+        // Mirrors CvGenerationService's own fallback: a missing or blank saved value means the default is in effect.
+        String prompt = jsPropertyManager.findById(CvGenerationService.PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(CvGenerationService.DEFAULT_PROMPT);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(CvGenerationService.DEFAULT_PROMPT)
+        ));
+    }
+
+    @PutMapping("/api/cv-generate-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveCvGenerateSettings(@RequestBody Map<String, String> body) {
+        jsPropertyManager.save(new JsProperty(CvGenerationService.PROMPT_KEY, body.getOrDefault("prompt", "")));
         return ResponseEntity.noContent().build();
     }
 

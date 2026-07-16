@@ -68,19 +68,7 @@ public class SyncManager {
     public boolean syncNow() {
         notifyStatus(SyncStatus.SCANNING, "Searching for webapp…");
 
-        String host = prefs.getWebappHost();
-        if (host == null || !verifyHost(host)) {
-            host = scanner.findWebapp();
-        }
-
-        // Not found on the LAN (e.g. away from home on mobile data) — try the user-configured
-        // Tailscale address before giving up.
-        if (host == null) {
-            String tailscaleHost = prefs.getTailscaleHost();
-            if (tailscaleHost != null && verifyHost(tailscaleHost)) {
-                host = tailscaleHost;
-            }
-        }
+        String host = resolveHost();
 
         if (host == null) {
             prefs.setWebappHost(null);
@@ -111,6 +99,36 @@ public class SyncManager {
             notifyStatus(SyncStatus.ERROR_SYNC_FAILED, "Sync error: " + e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Finds a reachable webapp host (must not be called on the main thread): last-known-good host
+     * → LAN subnet scan → user-configured Tailscale fallback (works when the phone and webapp are
+     * on different networks). Returns {@code null} if nothing answers. Used by {@link #syncNow()}
+     * and by the direct CV-generate / CV-match calls from the vacancies list.
+     */
+    public String resolveHost() {
+        String host = prefs.getWebappHost();
+        if (host == null || !verifyHost(host)) {
+            host = scanner.findWebapp();
+        }
+        if (host == null) {
+            String tailscaleHost = prefs.getTailscaleHost();
+            if (tailscaleHost != null && verifyHost(tailscaleHost)) {
+                host = tailscaleHost;
+            }
+        }
+        return host;
+    }
+
+    /** Retrofit service bound to {@code host}'s sync port — for direct (non-sync) REST calls. */
+    public SyncApiService apiFor(String host) {
+        return buildApi(host);
+    }
+
+    /** Base URL for {@code host}'s sync port, e.g. for WebView/DownloadManager URLs. */
+    public String baseUrlFor(String host) {
+        return prefs.buildBaseUrl(host);
     }
 
     private boolean verifyHost(String host) {
@@ -256,6 +274,16 @@ public class SyncManager {
         // Vacancies compacted on the webapp ("Compact Vacancies") since last sync — prune locally too.
         if (resp.removedJobIds != null && !resp.removedJobIds.isEmpty()) {
             db.vacancyDao().deleteByJobIds(resp.removedJobIds);
+        }
+
+        // Generated-CV flags: full webapp-authoritative state, reapplied after the vacancy upserts
+        // above (an upserted row REPLACEs with a null flag, so this pass restores/refreshes all).
+        if (resp.generatedCvJobIds != null) {
+            final List<String> generatedIds = resp.generatedCvJobIds;
+            db.runInTransaction(() -> {
+                db.vacancyDao().clearGeneratedCvFlags();
+                if (!generatedIds.isEmpty()) db.vacancyDao().markGeneratedCv(generatedIds);
+            });
         }
 
         // Clear pending vacancy flags

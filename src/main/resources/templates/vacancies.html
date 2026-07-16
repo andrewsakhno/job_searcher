@@ -127,8 +127,6 @@
                         <button class="btn btn-outline-secondary" type="button" id="compactDaysPlus">+</button>
                     </div>
                     <span id="compactResult" class="small d-none"></span>
-                </div>
-                <div class="d-flex align-items-center gap-2">
                     <span id="vacanciesStats" class="text-muted small">
                         Showing <strong th:text="${jobs.numberOfElements}"></strong>
                         of <strong th:text="${jobs.totalElements}"></strong> vacancies
@@ -136,6 +134,11 @@
                             for "<strong th:text="${keyword}"></strong>"
                         </span>
                     </span>
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <button id="cvGenManualBtn" type="button" class="btn btn-sm btn-outline-primary">
+                        <i class="bi bi-file-earmark-plus"></i> Generate CV...
+                    </button>
                     <button id="notesPanelToggle" class="btn btn-sm btn-outline-secondary" title="Панель заметок">
                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
                             <path d="M0 3a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3zm5-1v12h9a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H5zm-1 0H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2V2z"/>
@@ -328,6 +331,12 @@
                             <button class="btn btn-sm btn-outline-warning me-1 mark-btn"
                                     th:attr="data-id=${job.jobId}"
                                     th:text="${job.marked} ? 'Unmark' : 'Mark'"></button>
+                            <button class="btn btn-sm me-1 cv-gen-btn"
+                                    th:classappend="${generatedCvJobIds.contains(job.jobId)} ? 'btn-primary' : (${errorCvJobIds.contains(job.jobId)} ? 'btn-danger' : 'btn-outline-secondary')"
+                                    th:attr="data-id=${job.jobId}, data-generated=${generatedCvJobIds.contains(job.jobId)}, data-error=${errorCvJobIds.contains(job.jobId)}"
+                                    th:title="${generatedCvJobIds.contains(job.jobId)} ? 'View generated CV' : (${errorCvJobIds.contains(job.jobId)} ? 'CV generation failed — click for details' : 'Generate tailored CV')">
+                                <i th:class="${errorCvJobIds.contains(job.jobId)} ? 'bi bi-exclamation-triangle-fill' : 'bi bi-file-earmark-person'"></i>
+                            </button>
                             <button th:if="${refreshableSources.contains(job.source)}"
                                     class="btn btn-sm btn-outline-secondary refresh-btn"
                                     th:attr="data-id=${job.jobId}, data-url=${job.url}"
@@ -491,6 +500,8 @@
     window._refreshableSources     = /*[[${refreshableSources}]]*/ [];
     window._cvMatchQueuedJobIds    = /*[[${cvMatchQueuedJobIds}]]*/ [];
     window._cvMatchQueueTooltips   = /*[[${cvMatchQueueTooltips}]]*/ {};
+    window._generatedCvJobIds      = /*[[${generatedCvJobIds}]]*/ [];
+    window._errorCvJobIds          = /*[[${errorCvJobIds}]]*/ [];
     window._cvMatchThresholds      = {
         green: /*[[${cvMatchThresholdGreen}]]*/ 80,
         yellowLow: /*[[${cvMatchThresholdYellowLow}]]*/ 40,
@@ -504,6 +515,8 @@
     import './filters.js';
     import './main.js';
     import './cv-match.js';
+    import './cv-generate.js';
+    import './cv-generate-manual.js';
     import './temp-filters.js';
 </script>
 </body>

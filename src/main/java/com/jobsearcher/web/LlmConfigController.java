@@ -2,7 +2,6 @@ package com.jobsearcher.web;
 
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JsProperty;
-import com.jobsearcher.service.CvMatchService;
 import com.jobsearcher.service.RateLimiterService;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LLMGeminiEngine;
@@ -11,6 +10,7 @@ import com.jobsearcher.service.llm.LlmProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -26,8 +26,10 @@ import java.util.Map;
 
 /**
  * `/llm-config` — one tab per {@link LlmProvider}, each editing that engine's own settings
- * (Gemini: API key + model cascade; Ollama: base URL + model cascade), plus the CV-match queue
- * controls and the active-provider switch also exposed (in a compact form) on `/vacancies`.
+ * (Gemini: API key + model cascade; Ollama: base URL + model cascade), plus the unified LLM
+ * processing queue controls (every request type — CV-match, CV-generate, translate, verify-key —
+ * see {@link RateLimiterService}) and the active-provider switch also exposed (in a compact form)
+ * on `/vacancies`.
  */
 @Controller
 public class LlmConfigController {
@@ -35,14 +37,12 @@ public class LlmConfigController {
     private final JsPropertyManager jsPropertyManager;
     private final RestTemplate restTemplate;
     private final RateLimiterService rateLimiterService;
-    private final CvMatchService cvMatchService;
 
     public LlmConfigController(JsPropertyManager jsPropertyManager, RestTemplate restTemplate,
-                                RateLimiterService rateLimiterService, CvMatchService cvMatchService) {
+                                RateLimiterService rateLimiterService) {
         this.jsPropertyManager = jsPropertyManager;
         this.restTemplate = restTemplate;
         this.rateLimiterService = rateLimiterService;
-        this.cvMatchService = cvMatchService;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.VERIFY_KEY, this::runVerifyGemini);
     }
 
@@ -51,13 +51,13 @@ public class LlmConfigController {
         return "llm-config";
     }
 
-    /** Shared status, independent of which tab is open: active provider, its queue/cooldown state, and the CV-match queue. */
+    /** Shared status, independent of which tab is open: active provider, its queue/cooldown state, and the unified LLM processing queue (every request type). */
     @GetMapping("/api/llm-config/status")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> getStatus() {
         LlmProvider active = rateLimiterService.getActiveProvider();
         LLMAbstractEngine activeEngine = rateLimiterService.getEngine();
-        List<CvMatchService.QueueItem> cvMatchQueue = cvMatchService.queueSnapshot();
+        List<RateLimiterService.QueueItem> llmQueue = rateLimiterService.queueSnapshot();
 
         Map<String, Object> response = new HashMap<>();
         response.put("activeProvider", active.name());
@@ -65,10 +65,26 @@ public class LlmConfigController {
         response.put("effectiveIntervalSecs", activeEngine.getEffectiveIntervalSecs());
         response.put("quotaExhausted", activeEngine.isQuotaExhausted());
         response.put("quotaExhaustedUntilMillis", activeEngine.getQuotaExhaustedUntilMillis());
-        response.put("cvMatchQueue", cvMatchQueue);
-        response.put("cvMatchQueueTotal", cvMatchQueue.size());
-        response.put("cvMatchQueuePaused", cvMatchService.isPaused());
+        response.put("llmQueue", llmQueue);
+        response.put("llmQueueTotal", llmQueue.size());
+        response.put("llmQueuePaused", rateLimiterService.isPaused());
         return ResponseEntity.ok(response);
+    }
+
+    /** Pauses/resumes the shared LLM processing queue — every request type (CV-match, CV-generate, translate, verify-key), since they all share one lane and one active engine. */
+    @PutMapping("/api/llm-config/queue/paused")
+    @ResponseBody
+    public ResponseEntity<Void> setQueuePaused(@RequestBody Map<String, Boolean> body) {
+        rateLimiterService.setPaused(Boolean.TRUE.equals(body.get("paused")));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Stops any further draining and wipes every pending row of every request type (does not affect a computation already in flight). */
+    @DeleteMapping("/api/llm-config/queue")
+    @ResponseBody
+    public ResponseEntity<Void> clearQueue() {
+        rateLimiterService.clearQueue();
+        return ResponseEntity.noContent().build();
     }
 
     @PutMapping("/api/llm-config/active")

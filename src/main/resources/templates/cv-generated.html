@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title th:text="${cv.name != null ? cv.name + ' — CV' : 'CV'}">CV</title>
+    <!-- Conservative CSS only (no flexbox/grid): this same template is printed to PDF by openhtmltopdf. -->
+    <style>
+        @page {
+            size: A4;
+            margin: 14mm 15mm;
+        }
+        body {
+            font-family: 'DejaVu Sans', 'Segoe UI', Arial, sans-serif;
+            font-size: 9.5pt;
+            line-height: 1.45;
+            color: #1a1a1a;
+            margin: 0 auto;
+            max-width: 800px;
+            padding: 12px;
+        }
+        .cv-name {
+            font-size: 20pt;
+            font-weight: bold;
+            letter-spacing: 1px;
+            margin: 0;
+        }
+        .cv-title {
+            font-size: 12pt;
+            font-weight: bold;
+            color: #2b5b84;
+            margin: 2px 0 0 0;
+        }
+        .cv-contacts {
+            font-size: 9pt;
+            color: #444444;
+            margin: 4px 0 0 0;
+        }
+        h2.section {
+            font-size: 11pt;
+            font-weight: bold;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            border-bottom: 1.5px solid #2b5b84;
+            padding-bottom: 2px;
+            margin: 16px 0 6px 0;
+        }
+        p.summary {
+            margin: 0;
+            text-align: justify;
+        }
+        .skill-group {
+            margin: 0 0 6px 0;
+        }
+        .skill-category {
+            font-weight: bold;
+            margin: 0;
+        }
+        .skill-items {
+            margin: 0;
+            color: #333333;
+        }
+        .exp-entry {
+            margin: 0 0 10px 0;
+            page-break-inside: avoid;
+        }
+        .exp-header {
+            font-weight: bold;
+            margin: 0;
+        }
+        .exp-period {
+            color: #2b5b84;
+        }
+        .exp-role {
+            font-style: italic;
+            color: #444444;
+            margin: 0;
+        }
+        ul.exp-bullets {
+            margin: 3px 0 3px 0;
+            padding-left: 18px;
+        }
+        ul.exp-bullets li {
+            margin: 0 0 2px 0;
+        }
+        .exp-tools {
+            font-size: 8.5pt;
+            color: #555555;
+            margin: 0;
+        }
+        ul.education {
+            margin: 0;
+            padding-left: 18px;
+        }
+    </style>
+</head>
+<body>
+
+<h1 class="cv-name" th:text="${cv.name}">Name</h1>
+<p class="cv-title" th:text="${cv.title}">Title</p>
+<p class="cv-contacts" th:text="${cv.contacts}">Contacts</p>
+
+<th:block th:if="${cv.summary != null and !cv.summary.isBlank()}">
+    <h2 class="section">Summary</h2>
+    <p class="summary" th:text="${cv.summary}">Summary</p>
+</th:block>
+
+<th:block th:if="${cv.skills != null and !cv.skills.isEmpty()}">
+    <h2 class="section">Skills</h2>
+    <div class="skill-group" th:each="group : ${cv.skills}">
+        <p class="skill-category" th:text="${group.category}">Category</p>
+        <p class="skill-items" th:text="${group.items}">Items</p>
+    </div>
+</th:block>
+
+<th:block th:if="${cv.experience != null and !cv.experience.isEmpty()}">
+    <h2 class="section">Work Experience</h2>
+    <div class="exp-entry" th:each="exp : ${cv.experience}">
+        <p class="exp-header">
+            <span class="exp-period" th:text="${exp.period}">Period</span>
+            <span th:if="${exp.company != null and !exp.company.isBlank()}" th:text="'| ' + ${exp.company}">| Company</span>
+        </p>
+        <p class="exp-role" th:if="${exp.role != null and !exp.role.isBlank()}" th:text="${exp.role}">Role</p>
+        <ul class="exp-bullets" th:if="${exp.bullets != null and !exp.bullets.isEmpty()}">
+            <li th:each="bullet : ${exp.bullets}" th:text="${bullet}">Bullet</li>
+        </ul>
+        <p class="exp-tools" th:if="${exp.tools != null and !exp.tools.isBlank()}"
+           th:text="'Tools & Technologies: ' + ${exp.tools}">Tools</p>
+    </div>
+</th:block>
+
+<th:block th:if="${cv.education != null and !cv.education.isEmpty()}">
+    <h2 class="section">Education</h2>
+    <ul class="education">
+        <li th:each="edu : ${cv.education}" th:text="${edu}">Education</li>
+    </ul>
+</th:block>
+
+</body>
+</html>

@@ -39,6 +39,10 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         void onApply(VacancyEntity vacancy);
         void onDismiss(VacancyEntity vacancy);
         void onMark(VacancyEntity vacancy, boolean marked);
+        /** Tap on the "CV" pill — preview/download the generated CV, or request generation. */
+        void onCvPill(VacancyEntity vacancy);
+        /** Tap on the score pill of a not-yet-scored vacancy — request webapp-side scoring. */
+        void onRequestScore(VacancyEntity vacancy);
     }
 
     // Pill colors mirror the webapp (vacancies.css).
@@ -67,6 +71,9 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
     private static final int SCORE_YELLOW_BG = Color.parseColor("#FFC107");
     private static final int SCORE_YELLOW_TEXT = Color.parseColor("#212529");
     private static final int SCORE_RED_BG    = Color.parseColor("#DC3545");
+    private static final int CV_GEN_BG       = Color.parseColor("#CFE2FF"); // generated — bootstrap primary-subtle
+    private static final int CV_GEN_BORDER   = Color.parseColor("#9EC5FE");
+    private static final int CV_GEN_TEXT     = Color.parseColor("#052C65");
 
     private static final Pattern LANGUAGE_LEVEL = Pattern.compile(":([abc][12]|native)$", Pattern.CASE_INSENSITIVE);
 
@@ -195,7 +202,9 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             }
             flTitle.addView(titlePill);
 
-            // CV-match score pill (webapp-computed; tap to view matches/differences)
+            // CV-match score pill (webapp-computed; tap to view matches/differences). A vacancy
+            // without a score gets a grey "%" pill — tapping it asks the webapp to score it
+            // (the result arrives with a later sync).
             if (v.cvMatchScore != null) {
                 int score = v.cvMatchScore;
                 SyncPreferences syncPrefs = new SyncPreferences(ctx);
@@ -209,7 +218,24 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                 TextView scorePill = makePill(ctx, score + "%", scoreBg, 0, 0, scoreText, 12);
                 scorePill.setOnClickListener(v2 -> showCvMatchDialog(ctx, v));
                 flTitle.addView(scorePill);
+            } else {
+                TextView scorePill = makePill(ctx, "%", SKILL_BG, BORDER_DEFAULT, 1, MUTED_TEXT, 12);
+                scorePill.setOnClickListener(v2 -> {
+                    if (actionListener != null) actionListener.onRequestScore(v);
+                });
+                flTitle.addView(scorePill);
             }
+
+            // "CV" pill — blue when the webapp has a generated tailored CV (preview/download on
+            // tap), neutral otherwise (tap requests generation).
+            boolean hasCv = Boolean.TRUE.equals(v.hasGeneratedCv);
+            TextView cvPill = hasCv
+                ? makePill(ctx, "CV", CV_GEN_BG, CV_GEN_BORDER, 1, CV_GEN_TEXT, 12)
+                : makePill(ctx, "CV", SKILL_BG, BORDER_DEFAULT, 1, MUTED_TEXT, 12);
+            cvPill.setOnClickListener(v2 -> {
+                if (actionListener != null) actionListener.onCvPill(v);
+            });
+            flTitle.addView(cvPill);
 
             // Company + source pills (same line, wraps together)
             flCompanySource.removeAllViews();

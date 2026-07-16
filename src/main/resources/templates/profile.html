@@ -21,9 +21,17 @@
         <div class="card-body">
             <h5 class="card-title">Candidate Profile</h5>
             <div class="mb-3">
-                <label for="profileText" class="form-label">Experience, target role, preferences</label>
-                <textarea id="profileText" class="form-control" rows="6"
-                          placeholder="e.g. 8 years backend Java/Spring, looking for senior remote roles..."></textarea>
+                <label for="profileText" class="form-label">Master CV (full text — used to generate vacancy-tailored CVs)</label>
+                <textarea id="profileText" class="form-control" rows="14"
+                          placeholder="Full CV text: summary, skills, every position with details. Import it from your PDF below or paste manually."></textarea>
+                <div class="input-group input-group-sm mt-2" style="max-width: 480px;">
+                    <input id="cvPdfFile" type="file" class="form-control" accept=".pdf,application/pdf">
+                    <button id="importCvBtn" class="btn btn-outline-primary">
+                        <span id="importSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                        Import from PDF
+                    </button>
+                </div>
+                <div class="form-text">Extracts the text from a CV PDF into the field above. Review it, then press Save.</div>
             </div>
             <div class="mb-3">
                 <label for="profileSkills" class="form-label">Your skills (comma-separated)</label>
@@ -40,11 +48,31 @@
 
     <div class="card shadow-sm mb-4">
         <div class="card-body">
+            <h5 class="card-title">CV adaptation prompt</h5>
+            <div class="mb-3">
+                <label class="form-label small text-muted">
+                    Prompt used to generate a vacancy-tailored CV (the "Tailored CV" card on a vacancy page).
+                    The language instruction, master CV and vacancy description are appended automatically.
+                </label>
+                <textarea id="cvGeneratePrompt" class="form-control" rows="12"></textarea>
+                <div class="form-text">The prompt must keep instructing the model to answer with the exact JSON schema — the renderer can't parse anything else.</div>
+            </div>
+            <button id="saveCvGenerateSettingsBtn" class="btn btn-success">
+                <span id="saveCvGenerateSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetCvGeneratePromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveCvGenerateSettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
             <h5 class="card-title">Skill Gap</h5>
             <p class="text-muted small">Skills demanded across active vacancies that aren't in your skill list, ranked by how many postings ask for them.</p>
-            <div class="table-responsive">
-                <table class="table table-sm table-hover align-middle">
-                    <thead>
+            <div style="max-height: 610px; overflow-y: auto;">
+                <table class="table table-sm table-hover align-middle mb-0">
+                    <thead class="sticky-top bg-white">
                     <tr>
                         <th>Missing skill</th>
                         <th class="text-end">Postings</th>

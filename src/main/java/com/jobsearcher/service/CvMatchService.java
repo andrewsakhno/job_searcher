@@ -2,15 +2,12 @@ package com.jobsearcher.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.jobsearcher.manager.CvMatchQueueManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
-import com.jobsearcher.model.CvMatchQueueEntry;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.scraper.JobScraper;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
-import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -19,24 +16,22 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Computes a CV-match score for a vacancy against the candidate's "Key Points from CV" text, via
  * whichever LLM provider is currently active ({@link RateLimiterService#getEngine()} — Gemini or a
- * locally-running Ollama instance, see {@code com.jobsearcher.service.llm}). Requests are queued in
- * the {@code cv_match_queue} DB table (persisted so the queue survives a restart) and drained one at
- * a time by a dedicated daemon worker thread, pausing (leaving queued rows untouched) while
- * {@link RateLimiterService#isQuotaExhausted()} — which delegates to the active engine, so this only
- * ever holds for a real Gemini quota exhaustion, not for Ollama. The actual call is made through
- * {@link com.jobsearcher.service.llm.LLMAbstractEngine#submit}, which serializes it on that engine's
- * own lane and, on a retryable failure, steps down through its configured models heaviest-to-lightest
- * rather than failing the job outright — see that class's Javadoc for the cascade/exhaustion
- * semantics.
+ * locally-running Ollama instance, see {@code com.jobsearcher.service.llm}). Requests ride
+ * {@link RateLimiterService#enqueuePersisted} with {@link RateLimiterService.RequestType#CV_MATCH}
+ * (payload: jobId), keyed by jobId so a job can only be queued once ({@link #isQueued}) — same
+ * shared {@code llm_processing_queue} table and worker lane as translate/verify-key/CV-generate
+ * (see {@link RateLimiterService}). The actual call is made through
+ * {@link com.jobsearcher.service.llm.LLMAbstractEngine#submit}, which serializes it on that
+ * engine's own lane and, on a retryable failure, steps down through its configured models
+ * heaviest-to-lightest rather than failing the job outright — see that class's Javadoc for the
+ * cascade/exhaustion semantics.
  */
 @Service
 public class CvMatchService {
@@ -60,17 +55,12 @@ public class CvMatchService {
     public static final int DEFAULT_THRESHOLD_YELLOW_HIGH = 60;
 
     private static final Pattern CODE_FENCE = Pattern.compile("```(?:json)?\\s*([\\s\\S]*?)\\s*```");
-    private static final long POLL_INTERVAL_MS = 2000L;
 
     private final JobPostingManager jobPostingManager;
-    private final CvMatchQueueManager queueManager;
     private final JsPropertyManager jsPropertyManager;
     private final RateLimiterService rateLimiterService;
     private final List<JobScraper> scrapers;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final Thread worker;
-    private volatile boolean running = true;
-    private final AtomicBoolean paused = new AtomicBoolean(false);
 
     /**
      * Last failure/skip reason per jobId, so the `/vacancies` score button can show *why* a job
@@ -85,18 +75,14 @@ public class CvMatchService {
     private final Map<String, String> lastErrors = new ConcurrentHashMap<>();
 
     public CvMatchService(JobPostingManager jobPostingManager,
-                           CvMatchQueueManager queueManager,
                            JsPropertyManager jsPropertyManager,
                            RateLimiterService rateLimiterService,
                            List<JobScraper> scrapers) {
         this.jobPostingManager = jobPostingManager;
-        this.queueManager = queueManager;
         this.jsPropertyManager = jsPropertyManager;
         this.rateLimiterService = rateLimiterService;
         this.scrapers = scrapers;
-        this.worker = new Thread(this::pollLoop, "cv-match-queue-worker");
-        this.worker.setDaemon(true);
-        this.worker.start();
+        rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_MATCH, this::runMatchHandler);
     }
 
     public record Thresholds(int green, int yellowLow, int yellowHigh) {}
@@ -124,9 +110,10 @@ public class CvMatchService {
     /**
      * No-ops while {@link RateLimiterService#isQuotaExhausted()} — every configured model is known
      * to be out of quota until the recorded cooldown passes, so a new row would just sit there
-     * (the worker leaves queued rows untouched during this window too, see {@link #pollLoop}) or,
-     * once picked up, fail the same cascade again. The `/vacancies` page's red banner is the
-     * user-facing signal for this state; this is the enforcement side of it.
+     * (the worker leaves queued rows untouched during this window too) or, once picked up, fail the
+     * same cascade again. The `/vacancies` page's red banner is the user-facing signal for this
+     * state; this is the enforcement side of it. Also no-ops if this job is already queued — a job
+     * can only be queued once.
      */
     public void enqueue(String jobId) {
         if (rateLimiterService.isQuotaExhausted()) {
@@ -134,31 +121,30 @@ public class CvMatchService {
                     jobId, Instant.ofEpochMilli(rateLimiterService.getQuotaExhaustedUntilMillis()));
             return;
         }
-        queueManager.enqueue(jobId);
+        if (rateLimiterService.isJobQueued(jobId, RateLimiterService.RequestType.CV_MATCH)) return;
+        rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_MATCH, jobId, Map.of("jobId", jobId));
     }
 
     public boolean isQueued(String jobId) {
-        return queueManager.isQueued(jobId);
+        return rateLimiterService.isJobQueued(jobId, RateLimiterService.RequestType.CV_MATCH);
     }
 
     /**
-     * One queued CV-match request, with its 0-indexed FIFO position (how many requests are ahead
-     * of it) and a rough ETA based on that position.
+     * One queued CV-match request, with its 0-indexed FIFO position (how many requests of any kind
+     * are ahead of it in the shared queue) and a rough ETA based on that position.
      */
     public record QueueItem(String jobId, int position, long etaSeconds) {}
 
     /**
-     * All currently-queued CV-match requests, oldest (next to run) first, each annotated with its
-     * queue position and an approximate "seconds until invoked" — position times the active
-     * engine's configured rate-limit interval. Approximate only: doesn't account for in-flight call
-     * latency.
+     * Every currently-queued CV-match request, oldest (next to run) first, each annotated with its
+     * position in the shared {@code llm_processing_queue} (across every request type, since they
+     * all share one lane) and an approximate "seconds until invoked".
      */
     public List<QueueItem> queueSnapshot() {
-        List<CvMatchQueueEntry> ordered = queueManager.findAllOrdered();
-        long intervalSecs = rateLimiterService.getEngine().getIntervalSecs();
         List<QueueItem> result = new ArrayList<>();
-        for (int i = 0; i < ordered.size(); i++) {
-            result.add(new QueueItem(ordered.get(i).getJobId(), i, i * intervalSecs));
+        for (RateLimiterService.QueueItem item : rateLimiterService.queueSnapshot()) {
+            if (item.type() != RateLimiterService.RequestType.CV_MATCH) continue;
+            result.add(new QueueItem(item.jobId(), item.position(), item.etaSeconds()));
         }
         return result;
     }
@@ -169,7 +155,7 @@ public class CvMatchService {
     }
 
     public void clear(String jobId) {
-        queueManager.remove(jobId);
+        rateLimiterService.removeQueued(jobId);
         lastErrors.remove(jobId);
         jobPostingManager.findByJobId(jobId).ifPresent(job -> {
             job.setCvMatchScore(null);
@@ -180,51 +166,33 @@ public class CvMatchService {
         });
     }
 
-    /** Pauses/resumes the queue worker. While paused, queued rows are left untouched — nothing is processed or removed. */
+    /** Pauses/resumes the shared LLM processing queue (every request type, not just CV-match — see {@link RateLimiterService}). */
     public void setPaused(boolean value) {
-        paused.set(value);
+        rateLimiterService.setPaused(value);
     }
 
     public boolean isPaused() {
-        return paused.get();
+        return rateLimiterService.isPaused();
     }
 
-    /** Stops any further draining and wipes every pending row (does not affect a computation already in flight). */
+    /** Stops any further draining and wipes every pending row of every request type (does not affect a computation already in flight). */
     public void clearQueue() {
-        queueManager.clear();
+        rateLimiterService.clearQueue();
     }
 
-    private void pollLoop() {
-        while (running) {
-            try {
-                if (paused.get() || rateLimiterService.isQuotaExhausted()) {
-                    Thread.sleep(POLL_INTERVAL_MS);
-                    continue;
-                }
-                List<CvMatchQueueEntry> queued = queueManager.findAllOrdered();
-                if (queued.isEmpty()) {
-                    Thread.sleep(POLL_INTERVAL_MS);
-                    continue;
-                }
-                String jobId = queued.get(0).getJobId();
-                try {
-                    if (computeAndSave(jobId)) {
-                        lastErrors.remove(jobId);
-                    }
-                } catch (Exception e) {
-                    Throwable cause = e.getCause() != null ? e.getCause() : e;
-                    String message = RateLimiterService.responseBodyOrMessage(cause);
-                    log.warn("CV-match computation failed for jobId={}: {}", jobId, message);
-                    lastErrors.put(jobId, message);
-                } finally {
-                    queueManager.remove(jobId);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            } catch (Exception e) {
-                log.warn("CV-match queue worker loop error: {}", e.getMessage());
+    private Map<String, Object> runMatchHandler(Map<String, String> payload) throws Exception {
+        String jobId = payload.get("jobId");
+        try {
+            if (computeAndSave(jobId)) {
+                lastErrors.remove(jobId);
             }
+            return Map.of("jobId", jobId);
+        } catch (Exception e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            String message = RateLimiterService.responseBodyOrMessage(cause);
+            log.warn("CV-match computation failed for jobId={}: {}", jobId, message);
+            lastErrors.put(jobId, message);
+            throw e;
         }
     }
 
@@ -324,11 +292,5 @@ public class CvMatchService {
             arrayNode.forEach(n -> out.add(n.asText()));
         }
         return out;
-    }
-
-    @PreDestroy
-    public void shutdown() {
-        running = false;
-        worker.interrupt();
     }
 }

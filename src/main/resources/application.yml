@@ -3,6 +3,10 @@ spring:
     active: postgres
   jpa:
     open-in-view: false
+  servlet:
+    multipart:
+      max-file-size: 10MB   # CV PDF upload on /profile
+      max-request-size: 10MB
 
 server:
   port: 8080

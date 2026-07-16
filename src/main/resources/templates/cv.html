@@ -60,6 +60,26 @@
         </div>
     </div>
 
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">CV Generation — prompt</h5>
+            <div class="mb-3">
+                <label class="form-label small text-muted">
+                    Prompt used to generate a vacancy-tailored CV (the "Tailored CV" card on a vacancy page).
+                    The language instruction, master CV and vacancy description are appended automatically.
+                </label>
+                <textarea id="cvGeneratePrompt" class="form-control" rows="12"></textarea>
+                <div class="form-text">The prompt must keep instructing the model to answer with the exact JSON schema — the renderer can't parse anything else.</div>
+            </div>
+            <button id="saveCvGenerateSettingsBtn" class="btn btn-success">
+                <span id="saveCvGenerateSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetCvGeneratePromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveCvGenerateSettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+
 </div>
 
 <script src="cv.js"></script>

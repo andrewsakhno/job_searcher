@@ -61,5 +61,74 @@ document.getElementById('saveProfileBtn').addEventListener('click', async () => 
     }
 });
 
+document.getElementById('importCvBtn').addEventListener('click', async () => {
+    const fileInput = document.getElementById('cvPdfFile');
+    const file = fileInput.files[0];
+    if (!file) {
+        alert('Choose a PDF file first');
+        return;
+    }
+    const btn = document.getElementById('importCvBtn');
+    const spinner = document.getElementById('importSpinner');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    try {
+        const formData = new FormData();
+        formData.append('file', file);
+        const resp = await fetch('/api/profile/import-cv', {method: 'POST', body: formData});
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || 'Status ' + resp.status);
+        document.getElementById('profileText').value = data.text || '';
+    } catch (err) {
+        alert('Failed to import CV PDF: ' + err.message);
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+});
+
+async function loadCvGenerateSettings() {
+    const resp = await fetch('/api/cv-generate-settings');
+    const data = await resp.json();
+    document.getElementById('cvGeneratePrompt').value = data.prompt || '';
+}
+
+async function saveCvGeneratePrompt(prompt) {
+    const btn = document.getElementById('saveCvGenerateSettingsBtn');
+    const spinner = document.getElementById('saveCvGenerateSettingsSpinner');
+    const msg = document.getElementById('saveCvGenerateSettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await fetch('/api/cv-generate-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadCvGenerateSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveCvGenerateSettingsBtn').addEventListener('click', () =>
+    saveCvGeneratePrompt(document.getElementById('cvGeneratePrompt').value));
+
+// An empty saved prompt means "use the built-in default" server-side, and the reload shows that default text.
+document.getElementById('resetCvGeneratePromptBtn').addEventListener('click', () => {
+    if (confirm('Заменить текущий промпт генерации CV дефолтным?')) saveCvGeneratePrompt('');
+});
+
+loadCvGenerateSettings();
+
 loadProfile();
 loadSkillGap();

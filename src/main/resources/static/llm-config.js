@@ -25,8 +25,8 @@ const saveConfigSpinner = document.getElementById('saveConfigSpinner');
 const saveConfigMsg = document.getElementById('saveConfigMsg');
 
 const queueSizeEl = document.getElementById('queueSize');
-const cvMatchQueueBody = document.getElementById('cvMatchQueueBody');
-const cvMatchQueueTotalEl = document.getElementById('cvMatchQueueTotal');
+const llmQueueBody = document.getElementById('llmQueueBody');
+const llmQueueTotalEl = document.getElementById('llmQueueTotal');
 const rateLimitIntervalInput = document.getElementById('rateLimitIntervalSecs');
 const quotaMaxAttemptsInput = document.getElementById('quotaMaxAttempts');
 const allModelsExhaustedWaitHoursWrap = document.getElementById('allModelsExhaustedWaitHoursWrap');
@@ -38,12 +38,12 @@ const saveRateLimitSpinner = document.getElementById('saveRateLimitSpinner');
 const saveRateLimitMsg = document.getElementById('saveRateLimitMsg');
 const effectiveIntervalEl = document.getElementById('effectiveIntervalSecs');
 const quotaExhaustedNoticeEl = document.getElementById('quotaExhaustedNotice');
-const cvMatchPauseBtn = document.getElementById('cvMatchPauseBtn');
-const cvMatchStopClearBtn = document.getElementById('cvMatchStopClearBtn');
+const llmQueuePauseBtn = document.getElementById('llmQueuePauseBtn');
+const llmQueueStopClearBtn = document.getElementById('llmQueueStopClearBtn');
 
 let currentProvider = 'GEMINI';
 let activeProvider = 'GEMINI';
-let cvMatchQueuePaused = false;
+let llmQueuePaused = false;
 
 // Cascade order (heaviest first, lightest last) = the order models were checked in, tracked separately from DOM order.
 let selectedModelOrder = [];
@@ -152,20 +152,20 @@ function renderQuotaExhausted(data) {
         return;
     }
     const until = new Date(data.quotaExhaustedUntilMillis).toLocaleString();
-    quotaExhaustedNoticeEl.textContent = `Активный провайдер (${data.activeProvider}) исчерпан — новые CV-match задачи заблокированы до ${until}.`;
+    quotaExhaustedNoticeEl.textContent = `Активный провайдер (${data.activeProvider}) исчерпан — новые задачи к LLM заблокированы до ${until}.`;
     quotaExhaustedNoticeEl.classList.remove('d-none');
 }
 
-function renderCvMatchQueue(data) {
-    const items = data.cvMatchQueue || [];
-    cvMatchQueueBody.innerHTML = items.length
-        ? items.map(i => `<tr><td>${i.jobId}</td><td>${formatEta(i.etaSeconds)}</td></tr>`).join('')
-        : '<tr><td colspan="2" class="text-muted small">No pending CV-match requests</td></tr>';
-    cvMatchQueueTotalEl.textContent = data.cvMatchQueueTotal ?? 0;
-    cvMatchQueuePaused = !!data.cvMatchQueuePaused;
-    cvMatchPauseBtn.textContent = cvMatchQueuePaused ? 'Возобновить' : 'Приостановить';
-    cvMatchPauseBtn.classList.toggle('btn-outline-warning', !cvMatchQueuePaused);
-    cvMatchPauseBtn.classList.toggle('btn-warning', !!data.cvMatchQueuePaused);
+function renderLlmQueue(data) {
+    const items = data.llmQueue || [];
+    llmQueueBody.innerHTML = items.length
+        ? items.map(i => `<tr><td>${i.type}</td><td>${i.jobId || '—'}</td><td>${formatEta(i.etaSeconds)}</td></tr>`).join('')
+        : '<tr><td colspan="3" class="text-muted small">No pending requests</td></tr>';
+    llmQueueTotalEl.textContent = data.llmQueueTotal ?? 0;
+    llmQueuePaused = !!data.llmQueuePaused;
+    llmQueuePauseBtn.textContent = llmQueuePaused ? 'Возобновить' : 'Приостановить';
+    llmQueuePauseBtn.classList.toggle('btn-outline-warning', !llmQueuePaused);
+    llmQueuePauseBtn.classList.toggle('btn-warning', !!data.llmQueuePaused);
 }
 
 async function refreshStatus() {
@@ -175,7 +175,7 @@ async function refreshStatus() {
         activeProvider = data.activeProvider;
         queueSizeEl.textContent = data.queueSize ?? 0;
         renderQuotaExhausted(data);
-        renderCvMatchQueue(data);
+        renderLlmQueue(data);
     } catch (err) {
         // ignore transient polling failures
     }
@@ -373,34 +373,34 @@ makeActiveBtn.addEventListener('click', async () => {
     }
 });
 
-cvMatchPauseBtn.addEventListener('click', async () => {
-    cvMatchPauseBtn.disabled = true;
+llmQueuePauseBtn.addEventListener('click', async () => {
+    llmQueuePauseBtn.disabled = true;
     try {
-        const resp = await fetch('/api/jobs/cv-match/queue/paused', {
+        const resp = await fetch('/api/llm-config/queue/paused', {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({paused: !cvMatchQueuePaused})
+            body: JSON.stringify({paused: !llmQueuePaused})
         });
         if (!resp.ok) throw new Error('Status ' + resp.status);
-        cvMatchQueuePaused = !cvMatchQueuePaused;
+        llmQueuePaused = !llmQueuePaused;
         await refreshStatus();
     } catch (err) {
         // ignore transient failures; next poll will reflect the actual state
     } finally {
-        cvMatchPauseBtn.disabled = false;
+        llmQueuePauseBtn.disabled = false;
     }
 });
 
-cvMatchStopClearBtn.addEventListener('click', async () => {
-    cvMatchStopClearBtn.disabled = true;
+llmQueueStopClearBtn.addEventListener('click', async () => {
+    llmQueueStopClearBtn.disabled = true;
     try {
-        const resp = await fetch('/api/jobs/cv-match/queue', {method: 'DELETE'});
+        const resp = await fetch('/api/llm-config/queue', {method: 'DELETE'});
         if (!resp.ok) throw new Error('Status ' + resp.status);
         await refreshStatus();
     } catch (err) {
         // ignore transient failures; next poll will reflect the actual state
     } finally {
-        cvMatchStopClearBtn.disabled = false;
+        llmQueueStopClearBtn.disabled = false;
     }
 });
 

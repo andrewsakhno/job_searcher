@@ -4,16 +4,25 @@ import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.SkillGapService;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.Map;
 
 @Controller
 public class ProfileController {
+
+    private static final Logger log = LoggerFactory.getLogger(ProfileController.class);
 
     private static final String PROFILE_TEXT_KEY = "candidate_profile_text";
     private static final String SKILLS_KEY = "candidate_skills";
@@ -47,6 +56,26 @@ public class ProfileController {
         jsPropertyManager.save(new JsProperty(PROFILE_TEXT_KEY, body.getOrDefault("profileText", "")));
         jsPropertyManager.save(new JsProperty(SKILLS_KEY, body.getOrDefault("skills", "")));
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * Extracts the plain text of an uploaded CV PDF (PDFBox) and returns it for the `/profile`
+     * textarea — nothing is saved here; the user reviews the text and hits Save.
+     */
+    @PostMapping("/api/profile/import-cv")
+    public ResponseEntity<?> importCvPdf(@RequestParam("file") MultipartFile file) {
+        if (file.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "File is empty"));
+        }
+        try (PDDocument document = PDDocument.load(file.getInputStream())) {
+            String text = new PDFTextStripper().getText(document);
+            log.info("Imported CV PDF '{}': {} pages, {} chars", file.getOriginalFilename(),
+                    document.getNumberOfPages(), text.length());
+            return ResponseEntity.ok(Map.of("text", text));
+        } catch (Exception e) {
+            log.warn("Failed to parse uploaded CV PDF '{}': {}", file.getOriginalFilename(), e.getMessage());
+            return ResponseEntity.badRequest().body(Map.of("error", "Failed to parse PDF: " + e.getMessage()));
+        }
     }
 
     @GetMapping("/api/skills/gap")

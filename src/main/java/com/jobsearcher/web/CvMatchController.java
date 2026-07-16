@@ -37,6 +37,7 @@ public class CvMatchController {
         return Map.of("queued", true);
     }
 
+    /** CV-match rows only, out of the shared LLM processing queue — see {@code LlmConfigController} for the full unified queue (every request type) and its pause/clear controls. */
     @GetMapping("/queue")
     public List<CvMatchService.QueueItem> queueSnapshot() {
         return cvMatchService.queueSnapshot();
@@ -53,18 +54,6 @@ public class CvMatchController {
                 "exhausted", rateLimiterService.isQuotaExhausted(),
                 "untilEpochMillis", rateLimiterService.getQuotaExhaustedUntilMillis()
         );
-    }
-
-    @PutMapping("/queue/paused")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void setQueuePaused(@RequestBody Map<String, Boolean> body) {
-        cvMatchService.setPaused(Boolean.TRUE.equals(body.get("paused")));
-    }
-
-    @DeleteMapping("/queue")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void clearQueue() {
-        cvMatchService.clearQueue();
     }
 
     @GetMapping

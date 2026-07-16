@@ -94,6 +94,114 @@ document.addEventListener('click', async (e) => {
     }
 });
 
+// --- Tailored CV generation (card below the vacancy table) ---
+
+const cvGenCard = document.getElementById('cvGenCard');
+
+function cvGenElements() {
+    return {
+        jobId: cvGenCard.dataset.jobId,
+        btn: document.getElementById('cvGenBtn'),
+        btnLabel: document.getElementById('cvGenBtnLabel'),
+        spinner: document.getElementById('cvGenSpinner'),
+        language: document.getElementById('cvGenLanguage'),
+        viewLink: document.getElementById('cvGenViewLink'),
+        pdfLink: document.getElementById('cvGenPdfLink'),
+        deleteBtn: document.getElementById('cvGenDeleteBtn'),
+        status: document.getElementById('cvGenStatus')
+    };
+}
+
+function cvGenShowResult(meta) {
+    const el = cvGenElements();
+    const q = '?jobId=' + encodeURIComponent(el.jobId);
+    el.viewLink.href = '/cv-generate/html' + q;
+    el.pdfLink.href = '/cv-generate/pdf' + q;
+    el.viewLink.classList.remove('d-none');
+    el.pdfLink.classList.remove('d-none');
+    el.deleteBtn.classList.remove('d-none');
+    el.btnLabel.textContent = 'Regenerate';
+    el.status.textContent = 'Generated (' + (meta.language || '?') + ', ' + (meta.provider || '?') + ') at '
+        + (meta.updatedAt ? meta.updatedAt.replace('T', ' ').substring(0, 16) : '?');
+    el.status.className = 'small text-muted mt-2';
+}
+
+function cvGenShowEmpty() {
+    const el = cvGenElements();
+    el.viewLink.classList.add('d-none');
+    el.pdfLink.classList.add('d-none');
+    el.deleteBtn.classList.add('d-none');
+    el.btnLabel.textContent = 'Generate CV';
+    el.status.textContent = '';
+}
+
+async function cvGenLoad() {
+    const el = cvGenElements();
+    try {
+        const resp = await fetch('/api/cv-generate?jobId=' + encodeURIComponent(el.jobId));
+        if (resp.ok) {
+            cvGenShowResult(await resp.json());
+        } else {
+            cvGenShowEmpty();
+        }
+    } catch (e) {
+        cvGenShowEmpty();
+    }
+}
+
+async function cvGenPoll(id, {intervalMs = 3000, timeoutMs = 15 * 60 * 1000} = {}) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        const resp = await fetch('/api/cv-generate/poll/' + encodeURIComponent(id));
+        const data = await resp.json();
+        if (data.status !== 'PENDING') return data;
+        await new Promise(r => setTimeout(r, intervalMs));
+    }
+    return {status: 'FAILED', error: 'Timed out waiting for CV generation'};
+}
+
+if (cvGenCard) {
+    cvGenLoad();
+
+    document.getElementById('cvGenBtn').addEventListener('click', async () => {
+        const el = cvGenElements();
+        el.btn.disabled = true;
+        el.spinner.classList.remove('d-none');
+        el.status.textContent = 'Queued — generation waits for the LLM rate-limit slot, this can take a few minutes...';
+        el.status.className = 'small text-muted mt-2';
+        try {
+            const resp = await fetch('/api/cv-generate', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({jobId: el.jobId, language: el.language.value})
+            });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.error || 'Status ' + resp.status);
+            const result = await cvGenPoll(data.id);
+            if (result.status !== 'DONE') throw new Error(result.error || 'Generation failed');
+            await cvGenLoad();
+        } catch (err) {
+            el.status.textContent = 'Failed: ' + err.message;
+            el.status.className = 'small text-danger mt-2';
+        } finally {
+            el.btn.disabled = false;
+            el.spinner.classList.add('d-none');
+        }
+    });
+
+    document.getElementById('cvGenDeleteBtn').addEventListener('click', async () => {
+        const el = cvGenElements();
+        if (!confirm('Delete the generated CV for this vacancy?')) return;
+        try {
+            const resp = await fetch('/api/cv-generate?jobId=' + encodeURIComponent(el.jobId), {method: 'DELETE'});
+            if (!resp.ok) throw new Error('Status ' + resp.status);
+            cvGenShowEmpty();
+        } catch (err) {
+            alert('Failed to delete generated CV: ' + err.message);
+        }
+    });
+}
+
 document.addEventListener('click', async (e) => {
     const btn = e.target.closest('.refresh-btn');
     if (!btn) return;
