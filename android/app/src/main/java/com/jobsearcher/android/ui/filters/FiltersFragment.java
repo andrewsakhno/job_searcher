@@ -4,6 +4,8 @@ import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -23,6 +25,7 @@ import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
@@ -58,6 +61,9 @@ public class FiltersFragment extends Fragment {
     private void renderFilters(List<FilterEntryEntity> entries) {
         container.removeAllViews();
         Map<String, List<FilterEntryEntity>> grouped = entries.stream()
+            // pendingRemove entries linger in the table until the next sync deletes them —
+            // treat them as already gone so a just-removed chip doesn't reappear on rebuild.
+            .filter(e -> !e.pendingRemove)
             .collect(Collectors.groupingBy(e -> e.filterType));
 
         for (String type : FILTER_TYPES) {
@@ -83,11 +89,70 @@ public class FiltersFragment extends Fragment {
             chip.setChipBackgroundColorResource(
                 entry.preferred ? R.color.filter_include : R.color.filter_exclude);
 
-            chip.setOnCloseIconClickListener(v -> removeFilter(entry));
+            chip.setOnCloseIconClickListener(v -> removeChipAnimated(sectionView, chipGroup, chip, entry));
             chipGroup.addView(chip);
         }
 
         container.addView(sectionView);
+    }
+
+    /**
+     * Dissolves the tapped chip (fade + shrink) and, once it's gone, slides the remaining
+     * chips into the freed space; if it was the last chip in its section, the whole section
+     * collapses the same way. The DB write happens in the background alongside the animation.
+     */
+    private void removeChipAnimated(View sectionView, ChipGroup chipGroup, Chip chip, FilterEntryEntity entry) {
+        chip.setCloseIconVisible(false);
+        chip.setEnabled(false);
+        removeFilter(entry);
+
+        chip.animate()
+            .alpha(0f).scaleX(0.6f).scaleY(0.6f)
+            .setDuration(180)
+            .withEndAction(() -> {
+                if (getView() == null) return;
+                if (chipGroup.getChildCount() <= 1) {
+                    removeWithReflow(container, sectionView);
+                } else {
+                    removeWithReflow(chipGroup, chip);
+                }
+            })
+            .start();
+    }
+
+    /**
+     * FLIP-style reflow: records where the siblings currently sit, removes the target view,
+     * then slides each sibling from its old position into its new one so the gap it leaves
+     * behind closes smoothly instead of jumping.
+     */
+    private void removeWithReflow(ViewGroup parent, View target) {
+        Map<View, int[]> oldPos = new HashMap<>();
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            View child = parent.getChildAt(i);
+            if (child == target) continue;
+            oldPos.put(child, new int[]{child.getLeft(), child.getTop()});
+        }
+        parent.removeView(target);
+        parent.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                parent.getViewTreeObserver().removeOnPreDrawListener(this);
+                for (Map.Entry<View, int[]> e : oldPos.entrySet()) {
+                    View child = e.getKey();
+                    int dx = e.getValue()[0] - child.getLeft();
+                    int dy = e.getValue()[1] - child.getTop();
+                    if (dx != 0 || dy != 0) {
+                        child.setTranslationX(dx);
+                        child.setTranslationY(dy);
+                        child.animate().translationX(0).translationY(0)
+                            .setDuration(220)
+                            .setInterpolator(new DecelerateInterpolator())
+                            .start();
+                    }
+                }
+                return true;
+            }
+        });
     }
 
     private void removeFilter(FilterEntryEntity entry) {

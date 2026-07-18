@@ -5,6 +5,8 @@ import androidx.room.ColumnInfo;
 import androidx.room.Entity;
 import androidx.room.PrimaryKey;
 
+import java.util.Objects;
+
 @Entity(tableName = "vacancies")
 public class VacancyEntity {
 
@@ -71,4 +73,48 @@ public class VacancyEntity {
     /** Whether the webapp has a generated tailored CV for this vacancy (webapp-authoritative, set from SyncResponse.generatedCvJobIds on every sync). */
     @ColumnInfo(name = "has_generated_cv")
     public Boolean hasGeneratedCv;
+
+    /** Full field-value equality — lets VacancyAdapter's DiffUtil tell a genuinely changed row
+     *  apart from an unchanged one it just needs to reposition (see VacancyAdapter.setItems). */
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof VacancyEntity)) return false;
+        VacancyEntity that = (VacancyEntity) o;
+        return jobId.equals(that.jobId)
+            && Objects.equals(title, that.title)
+            && Objects.equals(company, that.company)
+            && Objects.equals(locations, that.locations)
+            && Objects.equals(url, that.url)
+            && Objects.equals(source, that.source)
+            && Objects.equals(salary, that.salary)
+            && Objects.equals(skills, that.skills)
+            && Objects.equals(discoveredAt, that.discoveredAt)
+            && Objects.equals(appliedAt, that.appliedAt)
+            && Objects.equals(dismissed, that.dismissed)
+            && Objects.equals(recruiter, that.recruiter)
+            && Objects.equals(lastModifiedAt, that.lastModifiedAt)
+            && Objects.equals(duplicateOf, that.duplicateOf)
+            && Objects.equals(postedAtLabel, that.postedAtLabel)
+            && Objects.equals(pendingAppliedAt, that.pendingAppliedAt)
+            && Objects.equals(pendingDismiss, that.pendingDismiss)
+            && Objects.equals(pendingRecruiter, that.pendingRecruiter)
+            && Objects.equals(cvMatchScore, that.cvMatchScore)
+            && Objects.equals(cvMatchMatches, that.cvMatchMatches)
+            && Objects.equals(cvMatchDifferences, that.cvMatchDifferences)
+            && Objects.equals(cvMatchComputedAt, that.cvMatchComputedAt)
+            && Objects.equals(marked, that.marked)
+            && Objects.equals(markedAt, that.markedAt)
+            && Objects.equals(pendingMarkedAt, that.pendingMarkedAt)
+            && Objects.equals(hasGeneratedCv, that.hasGeneratedCv);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(jobId, title, company, locations, url, source, salary, skills,
+            discoveredAt, appliedAt, dismissed, recruiter, lastModifiedAt, duplicateOf,
+            postedAtLabel, pendingAppliedAt, pendingDismiss, pendingRecruiter, cvMatchScore,
+            cvMatchMatches, cvMatchDifferences, cvMatchComputedAt, marked, markedAt,
+            pendingMarkedAt, hasGeneratedCv);
+    }
 }

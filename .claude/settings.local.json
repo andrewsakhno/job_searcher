@@ -381,7 +381,22 @@
       "PowerShell(wsl -d Debian -e docker logs jobsearcher-app --tail 60)",
       "PowerShell(try { $r = Invoke-WebRequest -Uri http://localhost:8080/profile -UseBasicParsing -TimeoutSec 8; Write-Output \"STATUS $\\($r.StatusCode\\)\" } catch { Write-Output \"ERR $_\" })",
       "PowerShell(wsl -d Debian -e curl -s -o /dev/null -w \"%{http_code}\\\\n\" --max-time 8 http://localhost:8080/profile)",
-      "PowerShell(wsl -d Debian -e hostname -I)"
+      "PowerShell(wsl -d Debian -e hostname -I)",
+      "Bash(python *)",
+      "Bash(xargs -I{} sh -c 'echo ==={}===; grep -l \"apply-btn\\\\|dismiss-btn\\\\|pill\" {} 2>/dev/null')",
+      "PowerShell($env:JAVA_HOME = \"C:\\\\Users\\\\asakh\\\\.jdks\\\\openjdk-25.0.2\"; cd E:\\\\projects\\\\IdeaProjects\\\\job_searcher\\\\android; .\\\\gradlew.bat compileDebugJavaWithJavac -q)",
+      "PowerShell($env:JAVA_HOME = \"C:\\\\Users\\\\asakh\\\\.jdks\\\\openjdk-25.0.2\"; cd E:\\\\projects\\\\IdeaProjects\\\\job_searcher\\\\android; .\\\\gradlew.bat assembleDebug -q)",
+      "Bash(adb devices *)",
+      "Bash(adb shell *)",
+      "PowerShell(adb devices *)",
+      "PowerShell(adb *)",
+      "Bash(adb install *)",
+      "Bash(adb logcat *)",
+      "Bash(adb exec-out *)",
+      "Bash(adb pull *)",
+      "Bash(export MSYS_NO_PATHCONV=1)",
+      "Bash(rm -f \"E:/projects/IdeaProjects/job_searcher/android/screen\"*.png \"E:/projects/IdeaProjects/job_searcher/android/dump\"*.xml)",
+      "Bash(git -C \"E:/projects/IdeaProjects/job_searcher\" status --short android/screen* android/dump*)"
     ]
   },
   "enabledMcpjsonServers": [

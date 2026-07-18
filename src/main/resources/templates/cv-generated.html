@@ -105,6 +105,13 @@
     <p class="summary" th:text="${cv.summary}">Summary</p>
 </th:block>
 
+<th:block th:if="${cv.experienceAndRoles != null and !cv.experienceAndRoles.isEmpty()}">
+    <h2 class="section">Experience and Roles</h2>
+    <ul class="education">
+        <li th:each="item : ${cv.experienceAndRoles}" th:text="${item}">Experience and roles item</li>
+    </ul>
+</th:block>
+
 <th:block th:if="${cv.skills != null and !cv.skills.isEmpty()}">
     <h2 class="section">Skills</h2>
     <div class="skill-group" th:each="group : ${cv.skills}">
@@ -121,6 +128,7 @@
             <span th:if="${exp.company != null and !exp.company.isBlank()}" th:text="'| ' + ${exp.company}">| Company</span>
         </p>
         <p class="exp-role" th:if="${exp.role != null and !exp.role.isBlank()}" th:text="${exp.role}">Role</p>
+        <p class="exp-role" th:if="${exp.customer != null and !exp.customer.isBlank()}" th:text="'Customer: ' + ${exp.customer}">Customer</p>
         <ul class="exp-bullets" th:if="${exp.bullets != null and !exp.bullets.isEmpty()}">
             <li th:each="bullet : ${exp.bullets}" th:text="${bullet}">Bullet</li>
         </ul>

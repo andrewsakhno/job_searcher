@@ -61,6 +61,18 @@ document.getElementById('saveProfileBtn').addEventListener('click', async () => 
     }
 });
 
+document.getElementById('resetProfileBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текст профиля дефолтным CV?')) return;
+    try {
+        const resp = await fetch('/api/profile/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        document.getElementById('profileText').value = data.profileText || '';
+    } catch (err) {
+        alert('Failed to load default profile: ' + err.message);
+    }
+});
+
 document.getElementById('importCvBtn').addEventListener('click', async () => {
     const fileInput = document.getElementById('cvPdfFile');
     const file = fileInput.files[0];
@@ -123,9 +135,16 @@ async function saveCvGeneratePrompt(prompt) {
 document.getElementById('saveCvGenerateSettingsBtn').addEventListener('click', () =>
     saveCvGeneratePrompt(document.getElementById('cvGeneratePrompt').value));
 
-// An empty saved prompt means "use the built-in default" server-side, and the reload shows that default text.
-document.getElementById('resetCvGeneratePromptBtn').addEventListener('click', () => {
-    if (confirm('Заменить текущий промпт генерации CV дефолтным?')) saveCvGeneratePrompt('');
+document.getElementById('resetCvGeneratePromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт генерации CV дефолтным?')) return;
+    try {
+        const resp = await fetch('/api/cv-generate-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveCvGeneratePrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
 });
 
 loadCvGenerateSettings();

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.GeneratedCvManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
@@ -39,21 +40,6 @@ public class CvGenerationService {
     private static final Logger log = LoggerFactory.getLogger(CvGenerationService.class);
 
     public static final String PROMPT_KEY = "cv_generate_prompt";
-    public static final String DEFAULT_PROMPT = """
-        You are an expert CV writer. Using the candidate's MASTER CV and the target VACANCY below, \
-        produce a version of the CV tailored to this vacancy.
-        Strict rules:
-        - Use ONLY facts present in the master CV. Never invent employers, dates, technologies, projects, certificates or achievements.
-        - You may reorder items, rephrase wording, shorten irrelevant entries and expand relevant ones, but every claim must be traceable to the master CV.
-        - Keep every job position from the master CV (do not drop employment history). Give relevant positions detailed bullets; compress irrelevant ones to 1-2 short bullets.
-        - Tailor the professional title and the summary to the vacancy.
-        - Order skill groups, and skills inside each group, by relevance to the vacancy.
-        - Copy the candidate's name and contact line verbatim from the master CV.
-        Respond ONLY with valid JSON (no code fences, no commentary) matching exactly this schema:
-        {"name": string, "title": string, "contacts": string, "summary": string, \
-        "skills": [{"category": string, "items": string}], \
-        "experience": [{"period": string, "company": string, "role": string, "bullets": [string], "tools": string}], \
-        "education": [string]}""";
 
     /** Same fence-stripping as {@code CvMatchService} — models sometimes wrap JSON in ``` despite instructions. */
     private static final Pattern CODE_FENCE = Pattern.compile("```(?:json)?\\s*([\\s\\S]*?)\\s*```");
@@ -65,18 +51,21 @@ public class CvGenerationService {
     private final JsPropertyManager jsPropertyManager;
     private final GeneratedCvManager generatedCvManager;
     private final CvRenderService renderService;
+    private final DefaultValuesConfig defaultValuesConfig;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public CvGenerationService(RateLimiterService rateLimiterService,
                                JobPostingManager jobPostingManager,
                                JsPropertyManager jsPropertyManager,
                                GeneratedCvManager generatedCvManager,
-                               CvRenderService renderService) {
+                               CvRenderService renderService,
+                               DefaultValuesConfig defaultValuesConfig) {
         this.rateLimiterService = rateLimiterService;
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
         this.generatedCvManager = generatedCvManager;
         this.renderService = renderService;
+        this.defaultValuesConfig = defaultValuesConfig;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_GENERATE, this::runGenerate);
     }
 
@@ -110,7 +99,7 @@ public class CvGenerationService {
     /**
      * Parses {@code contentJson} as a {@link CvDocument}, throwing if it doesn't match the schema.
      * First runs {@link #normalizeCvJson} over the raw tree — despite the schema spelled out in
-     * {@link #DEFAULT_PROMPT}, models occasionally return {@code skills}/{@code education} in a
+     * the active prompt, models occasionally return {@code skills}/{@code education} in a
      * slightly different (but unambiguously recoverable) shape, e.g. a bare object instead of a
      * one-element array, or a map of category→items instead of {@code {category, items}} objects.
      */
@@ -124,6 +113,7 @@ public class CvGenerationService {
         if (!(root instanceof ObjectNode obj)) return;
         normalizeSkills(obj);
         normalizeEducation(obj);
+        normalizeExperienceAndRoles(obj);
         normalizeExperience(obj);
     }
 
@@ -178,6 +168,19 @@ public class CvGenerationService {
             result.add(flattenToText(education));
         }
         obj.set("education", result);
+    }
+
+    /** {@code experience_and_roles} must be {@code [string]}; tolerates a single bare string. */
+    private void normalizeExperienceAndRoles(ObjectNode obj) {
+        JsonNode field = obj.get("experience_and_roles");
+        if (field == null || field.isNull()) return;
+        ArrayNode result = objectMapper.createArrayNode();
+        if (field.isArray()) {
+            field.forEach(el -> result.add(flattenToText(el)));
+        } else {
+            result.add(flattenToText(field));
+        }
+        obj.set("experience_and_roles", result);
     }
 
     private String flattenToText(JsonNode node) {
@@ -237,7 +240,7 @@ public class CvGenerationService {
         }
 
         String prompt = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
-                .filter(v -> !v.isBlank()).orElse(DEFAULT_PROMPT);
+                .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getCvGeneratePrompt());
         String fullPrompt = prompt
                 + "\n\nWrite all CV content in " + language + "."
                 + "\n\nMASTER CV:\n" + masterCv
@@ -281,7 +284,7 @@ public class CvGenerationService {
         }
 
         String prompt = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
-                .filter(v -> !v.isBlank()).orElse(DEFAULT_PROMPT);
+                .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getCvGeneratePrompt());
         String fullPrompt = prompt
                 + "\n\nWrite all CV content in " + language + "."
                 + "\n\nMASTER CV:\n" + masterCv

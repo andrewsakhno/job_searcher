@@ -10,9 +10,12 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.flexbox.FlexboxLayout;
@@ -127,15 +130,49 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
     private List<VacancyEntity> items = new ArrayList<>();
     private FilterContext filters = new FilterContext();
     private ActionListener actionListener;
+    // Pill colors depend on `filters` as well as the entity itself, so a filter change must
+    // force a rebind of every surviving row even though the VacancyEntity content is unchanged —
+    // see setItems().
+    private boolean filtersChangedSinceLastBind = false;
 
+    /**
+     * Diffs against the currently shown list instead of resetting everything, so RecyclerView's
+     * default ItemAnimator can fade out/slide rows that leave (e.g. a newly excluded vacancy)
+     * and slide the rest into the freed space, instead of the list just snapping to its new shape.
+     */
     public void setItems(List<VacancyEntity> items) {
-        this.items = items != null ? items : new ArrayList<>();
-        notifyDataSetChanged();
+        List<VacancyEntity> newItems = items != null ? items : new ArrayList<>();
+        List<VacancyEntity> oldItems = this.items;
+        boolean forceContentRefresh = filtersChangedSinceLastBind;
+        filtersChangedSinceLastBind = false;
+
+        DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
+            @Override
+            public int getOldListSize() { return oldItems.size(); }
+
+            @Override
+            public int getNewListSize() { return newItems.size(); }
+
+            @Override
+            public boolean areItemsTheSame(int oldPos, int newPos) {
+                return oldItems.get(oldPos).jobId.equals(newItems.get(newPos).jobId);
+            }
+
+            @Override
+            public boolean areContentsTheSame(int oldPos, int newPos) {
+                return !forceContentRefresh && oldItems.get(oldPos).equals(newItems.get(newPos));
+            }
+        });
+        this.items = newItems;
+        diff.dispatchUpdatesTo(this);
     }
 
+    /** Stores the new filters; the rebind they force is folded into the next setItems() diff
+     *  pass (always called right after by VacanciesFragment.recompute()) so both the membership
+     *  change and the pill-color refresh animate together in one pass. */
     public void setFilters(List<FilterEntryEntity> entries) {
         this.filters = FilterContext.from(entries);
-        notifyDataSetChanged();
+        filtersChangedSinceLastBind = true;
     }
 
     public void setActionListener(ActionListener listener) {
@@ -260,7 +297,7 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                 if (f.prefLocations.contains(token)) { bg = PREF_BG; stroke = PREF_BORDER; text = PREF_TEXT; }
                 else if (f.excLocations.contains(token)) { bg = EXC_BG; stroke = EXC_BORDER; text = EXC_TEXT; }
                 TextView pill = makePill(ctx, token, bg, stroke, 1, text, 12);
-                attachFilterLongPress(pill, "locations", token);
+                attachFilterClick(pill, "locations", token);
                 flLocation.addView(pill);
             }
 
@@ -283,7 +320,7 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             } else {
                 for (String s : skillTokens) {
                     TextView pill = makeSkillPill(ctx, s, f);
-                    attachFilterLongPress(pill, "skills", s);
+                    attachFilterClick(pill, "skills", s);
                     flSkills.addView(pill);
                 }
             }
@@ -316,9 +353,11 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                 tvStatus.setVisibility(View.GONE);
                 llActions.setVisibility(View.VISIBLE);
                 tvApply.setOnClickListener(v2 -> {
+                    pulse(v2);
                     if (actionListener != null) actionListener.onApply(v);
                 });
                 tvDismiss.setOnClickListener(v2 -> {
+                    pulse(v2);
                     if (actionListener != null) actionListener.onDismiss(v);
                 });
             }
@@ -399,7 +438,7 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         }
     }
 
-    // --- filter dialog (long-press a pill → Include/Exclude, à la webapp) ---
+    // --- filter dialog (tap/long-press a pill → Include/Exclude, à la webapp) ---
 
     private static final Executor FILTER_EXECUTOR = Executors.newSingleThreadExecutor();
 
@@ -409,6 +448,11 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             showFilterDialog(view.getContext(), filterType, value);
             return true; // consume so the row-level long-press menu is not also shown
         });
+    }
+
+    /** Tapping a pill opens an Include/Exclude dialog that adds a local filter entry. */
+    private void attachFilterClick(TextView pill, String filterType, String value) {
+        pill.setOnClickListener(view -> showFilterDialog(view.getContext(), filterType, value));
     }
 
     private void showFilterDialog(Context ctx, String filterType, String value) {
@@ -510,6 +554,23 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
 
     private static int dp(Context ctx, int dp) {
         return Math.round(dp * ctx.getResources().getDisplayMetrics().density);
+    }
+
+    /** Quick press feedback for the "Apply"/"Dismiss" text links — shrink then spring back. */
+    private static void pulse(View view) {
+        view.animate().cancel();
+        view.setScaleX(1f);
+        view.setScaleY(1f);
+        view.animate()
+            .scaleX(0.82f).scaleY(0.82f)
+            .setDuration(90)
+            .setInterpolator(new AccelerateInterpolator())
+            .withEndAction(() -> view.animate()
+                .scaleX(1f).scaleY(1f)
+                .setDuration(160)
+                .setInterpolator(new OvershootInterpolator(4f))
+                .start())
+            .start();
     }
 
     /** Screen width minus card margins/padding, so pills wrap within the full-width card. */

@@ -3,9 +3,12 @@ package com.jobsearcher.service;
 import com.jobsearcher.config.VacanciesSortConfig;
 import com.jobsearcher.model.JobPosting;
 import org.springframework.beans.factory.annotation.Autowired;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.ListJoin;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -142,27 +145,13 @@ public class VacancySpecService {
             }
 
             if (!includedSkills.isEmpty()) {
-                specs.add((root, query, cb) -> {
-                    List<Predicate> orPreds = new ArrayList<>();
-                    for (String skill : includedSkills) {
-                        Subquery<String> sq = query.subquery(String.class);
-                        var subRoot = sq.correlate(root);
-                        ListJoin<JobPosting, String> skillJoin = subRoot.joinList("skillList");
-                        sq.select(skillJoin).where(cb.equal(cb.lower(skillJoin), skill.toLowerCase()));
-                        orPreds.add(cb.exists(sq));
-                    }
-                    return cb.or(orPreds.toArray(new Predicate[0]));
-                });
+                List<String> lowered = includedSkills.stream().map(String::toLowerCase).toList();
+                specs.add((root, query, cb) -> cb.exists(existsSkillIn(root, query, cb, lowered)));
             }
 
-            for (String skill : excludedSkills) {
-                specs.add((root, query, cb) -> {
-                    Subquery<String> sq = query.subquery(String.class);
-                    var subRoot = sq.correlate(root);
-                    ListJoin<JobPosting, String> skillJoin = subRoot.joinList("skillList");
-                    sq.select(skillJoin).where(cb.equal(cb.lower(skillJoin), skill.toLowerCase()));
-                    return cb.not(cb.exists(sq));
-                });
+            if (!excludedSkills.isEmpty()) {
+                List<String> lowered = excludedSkills.stream().map(String::toLowerCase).toList();
+                specs.add((root, query, cb) -> cb.not(cb.exists(existsSkillIn(root, query, cb, lowered))));
             }
         }
 
@@ -177,6 +166,26 @@ public class VacancySpecService {
 
     private static int size(Collection<?> c) {
         return c == null ? 0 : c.size();
+    }
+
+    // A single EXISTS(... skill IN (:values)) correlated subquery, shared so that N filtered
+    // values cost one subquery instead of N separately-OR'd EXISTS clauses.
+    private static Subquery<String> existsSkillIn(Root<JobPosting> root, CriteriaQuery<?> query,
+                                                   CriteriaBuilder cb, Collection<String> lowerCaseValues) {
+        Subquery<String> sq = query.subquery(String.class);
+        var subRoot = sq.correlate(root);
+        ListJoin<JobPosting, String> skillJoin = subRoot.joinList("skillList");
+        sq.select(skillJoin).where(cb.lower(skillJoin).in(lowerCaseValues));
+        return sq;
+    }
+
+    private static Subquery<String> existsLocationIn(Root<JobPosting> root, CriteriaQuery<?> query,
+                                                      CriteriaBuilder cb, Collection<String> values) {
+        Subquery<String> sq = query.subquery(String.class);
+        var subRoot = sq.correlate(root);
+        ListJoin<JobPosting, String> locJoin = subRoot.joinList("locations");
+        sq.select(locJoin).where(locJoin.in(values));
+        return sq;
     }
 
     // Returns a Specification that adds a single ORDER BY:
@@ -201,31 +210,20 @@ public class VacancySpecService {
 
             List<Predicate> boostPreds = new ArrayList<>();
 
-            if (preferredSkills != null) {
-                preferredSkills.forEach(s -> {
-                    Subquery<String> sq = query.subquery(String.class);
-                    var subRoot = sq.correlate(root);
-                    ListJoin<JobPosting, String> skillJoin = subRoot.joinList("skillList");
-                    sq.select(skillJoin).where(cb.equal(cb.lower(skillJoin), s.toLowerCase()));
-                    boostPreds.add(cb.exists(sq));
-                });
+            if (preferredSkills != null && !preferredSkills.isEmpty()) {
+                List<String> lowered = preferredSkills.stream().map(String::toLowerCase).toList();
+                boostPreds.add(cb.exists(existsSkillIn(root, query, cb, lowered)));
             }
             if (preferredTitles != null) {
                 preferredTitles.forEach(t -> boostPreds.add(cb.like(
                         cb.lower(cb.coalesce(root.<String>get("title"), "")),
                         "%" + t.toLowerCase() + "%")));
             }
-            if (preferredCompanies != null) {
-                preferredCompanies.forEach(c -> boostPreds.add(cb.equal(root.get("company"), c)));
+            if (preferredCompanies != null && !preferredCompanies.isEmpty()) {
+                boostPreds.add(root.get("company").in(preferredCompanies));
             }
-            if (preferredLocations != null) {
-                preferredLocations.forEach(l -> {
-                    Subquery<String> locSubquery = query.subquery(String.class);
-                    var subRoot = locSubquery.correlate(root);
-                    ListJoin<JobPosting, String> locJoin = subRoot.joinList("locations");
-                    locSubquery.select(locJoin).where(cb.equal(locJoin, l));
-                    boostPreds.add(cb.exists(locSubquery));
-                });
+            if (preferredLocations != null && !preferredLocations.isEmpty()) {
+                boostPreds.add(cb.exists(existsLocationIn(root, query, cb, preferredLocations)));
             }
 
             Predicate notApplied = cb.isNull(root.get("appliedAt"));

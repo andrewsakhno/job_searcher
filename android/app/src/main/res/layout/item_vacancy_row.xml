@@ -71,6 +71,8 @@
                     android:layout_width="wrap_content" android:layout_height="wrap_content"
                     android:text="Apply"
                     android:padding="4dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:clickable="true" android:focusable="true"
                     android:textSize="12sp" android:textColor="@color/link_blue"/>
 
                 <TextView
@@ -82,6 +84,8 @@
                     android:layout_width="wrap_content" android:layout_height="wrap_content"
                     android:text="Dismiss"
                     android:padding="4dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:clickable="true" android:focusable="true"
                     android:textSize="12sp" android:textColor="@color/link_blue"/>
             </LinearLayout>
         </LinearLayout>

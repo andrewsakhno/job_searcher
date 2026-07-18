@@ -1,5 +1,6 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JsProperty;
@@ -30,13 +31,16 @@ public class ProfileController {
     private final JsPropertyManager jsPropertyManager;
     private final JobPostingManager jobPostingManager;
     private final SkillGapService skillGapService;
+    private final DefaultValuesConfig defaultValuesConfig;
 
     public ProfileController(JsPropertyManager jsPropertyManager,
                               JobPostingManager jobPostingManager,
-                              SkillGapService skillGapService) {
+                              SkillGapService skillGapService,
+                              DefaultValuesConfig defaultValuesConfig) {
         this.jsPropertyManager = jsPropertyManager;
         this.jobPostingManager = jobPostingManager;
         this.skillGapService = skillGapService;
+        this.defaultValuesConfig = defaultValuesConfig;
     }
 
     @GetMapping("/profile")
@@ -56,6 +60,12 @@ public class ProfileController {
         jsPropertyManager.save(new JsProperty(PROFILE_TEXT_KEY, body.getOrDefault("profileText", "")));
         jsPropertyManager.save(new JsProperty(SKILLS_KEY, body.getOrDefault("skills", "")));
         return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the master-CV textarea — the `default-values.yml` text. */
+    @GetMapping("/api/profile/default")
+    public ResponseEntity<Map<String, String>> getProfileDefault() {
+        return ResponseEntity.ok(Map.of("profileText", defaultValuesConfig.getCandidateProfileText()));
     }
 
     /**

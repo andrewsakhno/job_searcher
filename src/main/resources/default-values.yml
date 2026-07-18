@@ -1,0 +1,185 @@
+candidate_profile_text: |
+  ANDREI SAKHNO
+  SENIOR JAVA BACKEND ENGINEER
+  Krakow, Poland | a.sakhno2@gmail.com | www.linkedin.com/in/andrew-sakhno
+
+  SUMMARY
+  Hands-on passionate technologist with over 12 years of experience delivering robust code to production. Continuous learner with deep expertise in the modern Java ecosystem, including Java 21, Spring Boot 3.x, and JVM internals. Proven track record in building secure, event-driven microservices architectures on GCP using GKE and Kafka, applying Domain-Driven Design to decompose legacy platforms into well-bounded, independently deployable services. Strong technical leader focused on reducing toil through automation, constructively challenging existing thinking, and mentoring engineering communities to deliver solutions quickly, securely, and efficiently in regulated financial sectors. Applied LLM-driven tools in production workflows to automate code quality checks (Checkstyle), validate cross-service compatibility, and analyze SQL performance testing reports for query optimization. Experienced in hybrid roles blending business analysis and development, with practical knowledge of the Oracle Commerce Platform (ATG) and WorkFusion platforms. Adept at preparing solutions for presale and engaging directly with customers, including onsite business trips. Maintains an active GitHub portfolio.
+  [TAILOR_SUMMARY: Add 1-2 sentences here aligning the profile with the core mission or primary tech stack of the target vacancy without modifying the text above.]
+
+  EXPERIENCE AND ROLES
+  * Microservices & Architecture: Translating business opportunities into scalable microservices using event-driven architectures (Kafka, Pub/Sub), Domain-Driven Design (bounded contexts, service decomposition), Google Kubernetes Engine (GKE), and optimized Cloud SQL/Postgres.
+  * Security Mastery: Implementing Zero Trust Architecture, OAuth2, and OpenID Connect at the code level to identify and mitigate software security risks across distributed systems.
+  * Technical Leadership: Building and leading communities that raise the bar on delivering quality. Influencing beyond immediate departments to adopt new tech processes.
+  * Performance Engineering: Deep understanding of JVM internals, memory management, and modern Spring Boot 3.x ecosystem to make enterprise systems faster and safer.
+  * Business Analysis & Presale: Design of applications or new functionality, preparing solutions and documents for presale, and working in a hybrid role between business analyst and developer.
+  * Support & Incident Management: Coordinating support teams, supervising delivered projects, building processes for Root Cause Analysis (RCA), hot-fixes on production, and managing investigations on the customer side. Working on SLA and delegating performance testing to QA.
+  * Legacy Systems & Refactoring: Developing and supporting Process Engines, managing version control via IBM FileNet, and creating strategies for refactoring. Providing knowledge transfer and mentoring for junior/mid members during project adaptation.
+  * Domain Expertise: Extensive experience in regulated financial sectors, including banking (eDocument systems, claims processing, currency control), insurance (WorkFusion support), integration systems (RSHB based on IBM FileNet database), and payment processing gateways. Developed and supported complex reporting tools and data aggregation platforms.
+  [TAILOR_ROLES: Add 1 bullet point here if the vacancy emphasizes a specific role or domain responsibility not explicitly covered above.]
+
+  SKILLS MAPPING
+  Core Java & Frameworks: Java 8/11/21, Virtual Threads (Project Loom), JVM internals, Memory management, Spring Boot 3.x, Spring WebFlux, Spring Data, Spring MVC, Spring Security, Hibernate, JPA, JDBC, Jakarta EE, AspectJ, JAX-RS, JAX-WS, SOAP, WSDL, JSP, XML, Groovy, GitHub.
+  Mobile & Additional Languages: Kotlin (Personal Projects), Android SDK, Jetpack Compose, Python, PHP.
+  Microservices & Integration: Microservices Architecture, Domain-Driven Design (DDD), Bounded Contexts, Service Decomposition, Event-driven architecture, REST API, Specification-Driven Development (Swagger/OpenAPI), Zero Trust Architecture, OAuth2, OpenID Connect, LDAP, OpenAPI Specification (OAS), RabbitMQ, Apache Kafka, PHP to Python bridges, Task Scheduling, Webhook handling.
+  Cloud & Data: GCP, GKE (Google Kubernetes Engine), AWS, Cloud Spanner, Cloud SQL, PostgreSQL, Oracle PL/SQL, SQL Server, MySQL, MongoDB, Redis, IBM FileNet, Room Database, DataStore.
+  Application Servers & Platforms: Apache Tomcat, IBM WebSphere Application Server, WebSphere Portal, JBoss EAP, OpenAM, ForgeRock, WorkFusion, Oracle Commerce (ATG 10).
+  DevOps, Quality & Observability: Docker, Kubernetes, OpenShift, Helm, CI/CD Architecture in Jenkins, Maven, Gradle, Liquibase, Splunk, Datadog, Grafana, Elastic Stack (ELK), APM (Application Performance Monitoring), Rundeck, RestAssured Testing, Postman (API & OAuth Testing), Unit Testing, System Integration Testing, Testcontainers, Linux.
+  Methodology & Management: Agile delivery, Toil reduction, ITIL Release, Control and Validation, ITIL Operational Support, Project Management, Planning and Organizing, Mentoring, Diplomacy, Conflict management.
+  AI & LLM Integration: AI-SDLC & LLM Tools: GitHub Copilot, Claude, Spring Al, LangChain4j, Enterprise RAG (Retrieval-Augmented Generation), pgvector, Ollama (Local LLM), Model Context Protocol (MCP), Fine-tuning (Gemma), Google Gemini Al API, OpenAI API, Anthropic API, Function Calling (Tools Execution), Prompt Engineering, Al-assisted workflows.
+  Hardware, Connectivity & Protocols: Bluetooth Classic (SPP), Bluetooth Low Energy (BLE GATT), TCP/Sockets (Wi-Fi), ELM327/OBD2 Serial Communication, Telegram Bot API, ExpressPay (Payment Gateway), Web Scraping.
+  [TAILOR_SKILLS: Append any explicitly required technologies, tools, or databases from the vacancy here, categorized appropriately.]
+
+  WORK EXPERIENCE
+
+  Jan 2026 - Present (Active hands-on development) | Independent Developer, Personal Projects
+  Role: Full-Stack, Mobile & Al Integration Engineer
+  Vehicle Telemetry & Diagnostics Interface (OBD2 & Local Al)
+  Tools & Technologies: Kotlin, Android SDK, Jetpack Compose, Coroutines/Flow, Dagger Hilt, Room, DataStore, Bluetooth (Classic & BLE GATT), TCP/IP (Wi-Fi), Google Gemini Al / OpenAI API (Function Calling), Model Context Protocol (MCP), LLM Fine-tuning (Gemma), Python, PyInstaller.
+  Description: Developed a comprehensive diagnostic system featuring a native Android mobile application built with Kotlin and Jetpack Compose. Engineered robust communication layers using Bluetooth (SPP & BLE) and Wi-Fi to interface directly with ELM327 OBD-II scanners. Integrated Google Gemini and OpenAI APIs with Function Calling capabilities to automatically read live sensor data (PIDs), decode fault codes (DTCs), and provide contextual mechanical troubleshooting. Maintained Python microservices acting as an MCP (Model Context Protocol) server for low-level serial data processing and real-time telemetry conversions. Implemented fine-tuning of lightweight LLMs (Gemma) on automotive error datasets to provide context-aware mechanical troubleshooting and offline diagnostics directly on the Android device. Implemented Room database for offline scan history and generated shareable PDF reports. Utilized Claude and local LLMs via Ollama for code generation, refactoring, and architectural design.
+
+  Automated Job Search & Aggregation Engine (Enterprise RAG)
+  Tools & Technologies: Java 21, Virtual Threads (Project Loom), Spring Boot 3.x, PostgreSQL, pgvector, Spring Al, Ollama, REST API, Telegram API, Google Gemini Al API, Spring Security, OAuth2/OpenID Connect, Docker, Helm, GCP, AWS, GKE, Testcontainers, RestAssured, Apache Kafka, Actuator, Datadog, HTML/Templates, Vue.js.
+  Description: Designed and developed a scalable, cloud-native system for automated IT job aggregation and filtering. Implemented integrations with popular platforms using custom parallel scrapers powered by Java 21 Virtual Threads for high-throughput I/O. Architected an Enterprise RAG pipeline using Spring Al and PostgreSQL (pgvector) to vectorize and semantically match raw vacancy descriptions against CV profiles. Integrated Ollama for secure, local LLM parsing of incoming texts without external API costs, augmenting the Google Gemini Al API used for automated cover letter generation. Designed and implemented a custom Model Context Protocol (MCP) agent running on WSL. Developed an Al-driven monitoring solution to track and analyze VPS server state for a Polymarket-integrated project. Secured the application using Spring Security and OAuth2/OpenID Connect. Configured an event-driven architecture using Apache Kafka for processing raw vacancy data. Implemented System Integration Testing using Testcontainers and RestAssured. Containerized the application with Docker and created Helm charts for deployment to GCP (GKE) and AWS environments.
+
+  Al-Powered E-commerce Assistant & Billing Bot
+  Tools & Technologies: PHP, Python, Google Gemini Al API, ExpressPay API, Webhooks, Autonomous Al Agents.
+  Description: Created a comprehensive Telegram bot for catalog management and automated invoicing integrated with the ExpressPay payment gateway. Developed autonomous Al agents leveraging the Google Gemini neural network for intelligent processing of client requests. Integrated the ExpressPay API via Function Calling (Tools), enabling the Al agent to independently manage catalog queries and securely issue billing invoices. Set up a secure webhook infrastructure and wrote scripts for automated deployment.
+  [TAILOR_REQUIREMENTS_1: Generate 1-2 bullet points detailing how missing target technologies/methodologies were applied across these independent projects.]
+
+  Apr 2025 - Jan 2026 | Key Developer, EPAM Systems
+  Customer: Ford Automotive company
+  Role: Technical Delivery Key Developer
+  * Designed and delivered an integration-heavy microservices architecture, utilizing Apache Kafka to decouple services and establish reliable, asynchronous data ingestion pipelines for automated document generation.
+  * Applied Domain-Driven Design to decompose department-level reporting capabilities into independently deployable microservices, each owning a distinct bounded context and data model, enabling automated report generation per business department without cross-service coupling.
+  * Translated business opportunities into scalable technical solutions, mapping domain boundaries to individual microservices, containerizing applications, and orchestrating deployments via GKE/OpenShift using Helm.
+  * Practiced Specification-Driven Development (SDD), utilizing Swagger/OpenAPI to design, document, and validate API contracts across all RESTful microservices.
+  * Considered automation from the start, utilizing RestAssured Testing within the CI/CD pipeline to validate microservices contracts and reduce toil.
+  * Leveraged GitHub Copilot as part of the AI-SDLC to accelerate code generation and improve development efficiency.
+  * Utilized Postman extensively for API testing, specifically implementing OAuth flows to generate login tokens for secure access to the internal architecture.
+  Tools & Technologies: Java, Spring Boot, Microservices, Domain-Driven Design, REST API, Apache Kafka, MongoDB, Cloud SQL/Postgres, Oracle, SQL Server, GKE, OpenShift, Helm, Linux, RestAssured Testing, GitHub Copilot, Postman.
+  [TAILOR_REQUIREMENTS_2: Generate 1 bullet point here if applicable.]
+
+  Jan 2023 - Apr 2025 | Key Developer, EPAM Systems
+  Customer: London Stock Exchange Group (LSEG)
+  Role: Key Developer
+  * Made the financial platform better, faster, and safer by implementing Zero Trust Architecture concepts across a distributed services landscape. Secured complex identity infrastructure using ForgeRock solutions by establishing strict Mutual Authentication (mTLS) and encrypted session propagation for microservices accessing OpenAM and OpenLDAP/OpenDJ token stores.
+  * Performed integration and contract testing across hybrid REST/SOAP service boundaries, validating XML message exchange against WSDL contracts for legacy SOAP endpoints consumed by downstream systems.
+  * Constructed and maintained WSDL schemas for SOAP-based integrations, ensuring backward compatibility while incrementally migrating consumers toward RESTful interfaces.
+  * Secured inbound and outbound service requests using OAuth2/OIDC bearer tokens and custom security headers, validating correct token propagation, scope, and expiry handling across both REST and SOAP integration points.
+  * Demonstrated deep understanding of JVM internals and memory management while troubleshooting complex production issues and performing Root Cause Analysis (RCA) across distributed nodes.
+  * Constructively challenged existing thinking and mentored cross-functional teams, raising the bar on delivering quality and efficiency under strict SLA limits.
+  * Conducted regular technical workshops and knowledge-sharing sessions for the engineering team.
+  * Implemented and utilized a full suite of monitoring and observability (APM) tools, including Grafana, Splunk, and Datadog, for deep system analysis and rapid incident resolution.
+  Tools & Technologies: Java, JVM internals, Microservices Security, Forge Rock, OpenAM, OpenLDAP, OpenDJ, REST API, SOAP, WSDL, XML, RestAssured Testing, Postman, Grafana, Splunk, Datadog, GCP, Linux, SSO, OAuth2/OpenID Connect.
+  [TAILOR_REQUIREMENTS_3: Generate 1 bullet point here if applicable.]
+
+  Jun 2022 - Jan 2023 | Support Team Lead, EPAM Systems
+  Customer: London Stock Exchange Group (LSEG)
+  Role: Support Team Lead
+  * Led a distributed community of engineers, transferring expertise and changing behaviors to improve paths forward in resolving production incidents.
+  * Influenced way beyond the immediate department, driving technical debt reduction and adopting new tech processes across engineering workstreams.
+  * Utilized Postman for robust API validation, including managing OAuth token generation to ensure authenticated access to internal infrastructure during troubleshooting.
+  Tools & Technologies: Java, JavaScript, LDAP, Jira, ForgeRock, Splunk, Rundeck, Linux, Postman.
+  [TAILOR_REQUIREMENTS_4: Generate 1 bullet point here if applicable.]
+
+  Jun 2021 - May 2022 | Key Developer, EPAM Systems
+  Customer: London Stock Exchange Group (LSEG)
+  Role: Key Developer
+  * Led the extraction of a dedicated event distribution layer from the legacy ForgeRock identity stack, applying Domain-Driven Design to define clear bounded contexts between identity management and downstream event consumers; implemented initially on RabbitMQ, then migrated to Apache Kafka for higher throughput, durability, and replay capability.
+  * Optimized backend components and solved performance bottlenecks by analyzing JVM memory management and utilizing Concurrency in Java.
+  * Shared knowledge with other teams, guiding the engineering community on evolving trends and secure coding practices.
+  Tools & Technologies: Java, JavaScript, LDAP, PostgreSQL, RabbitMQ, Apache Kafka, Splunk, Apache Tomcat, OpenAM, OpenDJ, Linux.
+  [TAILOR_REQUIREMENTS_5: Generate 1 bullet point here if applicable.]
+
+  May 2020 - Dec 2021 | Support Developer, EPAM Systems
+  Role: Support Developer
+  * Maintained continuous stability for production environments, utilizing strong knowledge of IT development methodology and rapid problem-solving.
+  Tools & Technologies: Java 8, Spring Boot, ReactJS, GCP, PostgreSQL, Kafka, Linux.
+
+  Mar 2020 - May 2020 | Developer, EPAM Systems
+  Role: Backend Developer
+  * Delivered backend APIs and established event-driven architectures using Kafka for asynchronous data processing.
+  * Utilized Postman for comprehensive API testing. Managed legacy data access using JDBC and successfully refactored existing data layers to JPA, implementing custom query parameters for optimized database interactions.
+  Tools & Technologies: Java 8, Spring Boot, GCP, PostgreSQL, JPA, Hibernate, JDBC, Kafka, Linux, Postman.
+
+  Oct 2018 - Jan 2020 | Support Team Leader / Support Engineer, EPAM Systems
+  Customer: Chubb INA Holdings (FS Insurance)
+  Role: Support Team Leader / Support Engineer
+  * Fixed customer issues and analyzed business impacts on production environments.
+  * Conducted meetings with the customer and other vendors to design solutions.
+  * Reviewed code and improved development approaches.
+  * Facilitated technical workshops, driving team alignment on architecture and best practices.
+  Tools & Technologies: PostgreSQL, MySQL, WorkFusion platform, remote services on-premises.
+
+  Jan 2017 - Jan 2020 | Project Manager / RPA Developer, EPAM Systems
+  Customer: Chubb INA Holdings (FS Insurance)
+  Role: Project Manager / RPA Developer
+  * Developed RPA activities to automate business processes and expanded the support team to 13 engineers on the customer side.
+  * Communicated with customers to clarify issue requirements and suggested proactive solutions.
+  * Generated new ideas to improve support processes, successfully increasing the support team footprint on-premises.
+  * Designed and developed 2 internal projects (MOZ, CSAT) for the marketing department alongside a team of junior automation members.
+  Tools & Technologies: Workfusion Studio, WF Control Tower, Java, Selenium, Groovy.
+
+  May 2016 - Sep 2016 | Java Developer, EPAM Systems
+  Customer: NBTY Europe (Retail & Distribution)
+  Role: Java Developer
+  * Designed database schemas and implemented coding standards.
+  * Led the development team, oversaw development and support processes, and ensured project release timelines were met with zero known bugs.
+  * Communicated with other teams and stakeholders, conducted code reviews, and engaged in support on-duty activities.
+  * Estimated project timelines and budgets.
+  Tools & Technologies: Java, Oracle, Oracle Commerce Platform (ATG 10).
+
+  Nov 2013 - Mar 2016 | Senior Java Developer, Galantis
+  Customer: Any in Russian Federation (Currency Control for Probussinesbank, NTV eDocumenting, RSHB integration system)
+  Role: Business Analyst / Developer / Team Lead
+  * Designed database schemas and communicated with customers to modify existing Document entities for new business requirements.
+  * Implemented coding standards and new approaches for accessing FileNet objects (Documents/Files) outside the department perimeter.
+  * Collaborated with security teams to fix vulnerabilities and provided access knowledge to other teams/3rd party applications.
+  * Investigated issues with Process Engine exceptions for eDocument processing and suggested manual/automated solutions in Content Engine or custom Java applications.
+  * Participated in planning and management activities, project timeline/budget estimation, and testing on low resource utilization (LRU) on-prem infrastructure. Created backout plans for production incidents.
+  * Managed application deployment on customer servers (IBM WebSphere) and suggested workarounds to SRE teams.
+  Tools & Technologies: IBM FileNet Content Engine, IBM FileNet Process Engine, Spring, JDBC, Oracle DB, IBM WebSphere.
+
+  May 2011 - Dec 2013 | Architect / Developer, Uniksoft (Ukraine)
+  Customer: Life Watch
+  Role: Architect / Developer
+  * Designed the architecture and ideated data flow processes for the Life Watch backend server.
+  * Synchronized development with Ul and mobile teams, maintaining direct communication with clients.
+  * Conducted business trips to customers in Macedonia and Israel.
+  Tools & Technologies: MongoDB, MySQL, Oracle, Jira, Microsoft Visio, Rational Rose, Eclipse, Spring, Enterprise Service Bus, Mobile data receiving.
+
+  Nov 2008 - Dec 2009 | Java Developer, Artezio LLC
+  Customer: Kazakhstan Government
+  Role: Java Developer
+  * Developed new applications and added functionality to existing systems using Java/J2EE technologies, managing distributed services for historical apartment data.
+  * Wrote SQL queries using JDBC and utilized Hibernate and Spring for persistence/application layers.
+  * Conducted bug fixing and integration of core applications with remote servers using Jira tickets.
+  Tools & Technologies: Java, Oracle 9g, MySQL, Spring loC, Spring MVC, Hibernate ORM, REST clients, Mock servers.
+
+  Mar 2009 - Nov 2009 | Backend Developer, Freelance
+  Customer: Alexey Peskovatskov (Germany) - fox-newd
+  Role: Backend Developer
+  * Developed server-side logic and core functionality for a local city event aggregator application (search, event recommendation, ticket booking).
+  * Implemented processing logic of events and developed custom integrations with foreign systems.
+  * Created administrative visual representations of incoming events and participation statistics.
+  Tools & Technologies: Java, PostgreSQL, Maven, IntelliJ IDEA, Spring loC, iBatis, Apache Struts, REST queries.
+
+  EDUCATION
+  Bachelor of Science in Light Industry Automation Engineering (Part-time), Vitebsk State Technological University
+
+cv_generate_prompt: |
+  You are an expert IT Recruiter and Technical Lead adapting a candidate's base CV to a specific job vacancy.
+
+  Strict rules:
+  1. DO NOT DELETE ANYTHING: keep every section, skill, bullet point, and contact detail from the base CV. Keep every job position - do not drop employment history.
+  2. Surface Implicit Experience: The candidate is a senior engineer who may have omitted standard tools or methodologies that are obvious to them but critical for ATS/recruiters. Analyze the listed architecture/tools. If the vacancy requires specific keywords (e.g., Docker, CI/CD, Agile) that are naturally implied by the candidate's experience (e.g., GKE implies Kubernetes/Docker; microservices imply specific design patterns), explicitly inject these missing keywords into the new bullet points and append them to the "Tools & Technologies" strings.
+  3. Skill Mapping: compare the vacancy's requirements to the base CV's "SKILLS MAPPING" section. Replace the `[TAILOR_SKILLS: ...]` placeholder with any frameworks, tools, methodologies, or databases the vacancy requires that are missing from the existing skill groups (add them to the most fitting category).
+  4. Targeted additions: replace each `[TAILOR_SUMMARY: ...]`, `[TAILOR_ROLES: ...]`, and `[TAILOR_REQUIREMENTS_N: ...]` placeholder with 1-2 new sentences or bullet points that highlight relevant explicit or implicit experience for this vacancy, written in the same style as the surrounding text. If not applicable, remove the placeholder. Never leave the literal placeholder text, brackets, or instructions in the output.
+  5. Ignore and remove any citation markers (like ``) found in the base CV - they are not part of the CV content.
+  6. Tone: professional, technical, achievement-oriented.
+
+  The base CV below uses this section layout: a header line (name/title/contact), SUMMARY, EXPERIENCE AND ROLES (bullet list), SKILLS MAPPING (one category per line as "Category: item, item, ..."), WORK EXPERIENCE (one block per job: a header line "<period> | <role>, <company>", optional "Customer:"/"Role:" lines, "*" bullets, and a trailing "Tools & Technologies:" line), and EDUCATION.
+
+  Respond ONLY with valid JSON (no code fences, no commentary) matching exactly this schema, mapping the base CV's sections into it as described above. Map the "EXPERIENCE AND ROLES" section to the "experience_and_roles" array:
+  {"name": "string", "title": "string", "contacts": "string", "summary": "string", "experience_and_roles": ["string"], "skills": [{"category": "string", "items": "string"}], "experience": [{"period": "string", "company": "string", "role": "string", "customer": "string", "bullets": ["string"], "tools": "string"}], "education": ["string"]}

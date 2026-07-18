@@ -1,5 +1,6 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.CvGenerationService;
@@ -19,9 +20,11 @@ public class CvController {
     private static final String CV_KEY_POINTS_KEY = "cv_key_points";
 
     private final JsPropertyManager jsPropertyManager;
+    private final DefaultValuesConfig defaultValuesConfig;
 
-    public CvController(JsPropertyManager jsPropertyManager) {
+    public CvController(JsPropertyManager jsPropertyManager, DefaultValuesConfig defaultValuesConfig) {
         this.jsPropertyManager = jsPropertyManager;
+        this.defaultValuesConfig = defaultValuesConfig;
     }
 
     @GetMapping("/cv")
@@ -77,13 +80,14 @@ public class CvController {
     @ResponseBody
     public ResponseEntity<Map<String, Object>> getCvGenerateSettings() {
         // Mirrors CvGenerationService's own fallback: a missing or blank saved value means the default is in effect.
+        String defaultPrompt = defaultValuesConfig.getCvGeneratePrompt();
         String prompt = jsPropertyManager.findById(CvGenerationService.PROMPT_KEY)
                 .map(JsProperty::getValue)
                 .filter(v -> !v.isBlank())
-                .orElse(CvGenerationService.DEFAULT_PROMPT);
+                .orElse(defaultPrompt);
         return ResponseEntity.ok(Map.of(
                 "prompt", prompt,
-                "isDefault", prompt.equals(CvGenerationService.DEFAULT_PROMPT)
+                "isDefault", prompt.equals(defaultPrompt)
         ));
     }
 
@@ -92,6 +96,13 @@ public class CvController {
     public ResponseEntity<Void> saveCvGenerateSettings(@RequestBody Map<String, String> body) {
         jsPropertyManager.save(new JsProperty(CvGenerationService.PROMPT_KEY, body.getOrDefault("prompt", "")));
         return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the CV-generation prompt — the `default-values.yml` text, not `CvGenerationService`'s old blank-means-default fallback. */
+    @GetMapping("/api/cv-generate-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getCvGenerateSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getCvGeneratePrompt()));
     }
 
     private int intProperty(String key, int defaultValue) {
