@@ -69,8 +69,11 @@ document.addEventListener('click', async (e) => {
         const row = document.getElementById('row-' + jobId);
         row.classList.remove('row-applied');
         row.classList.add('row-dismissed');
+        row.classList.remove('row-marked');
         btn.disabled = true;
         row.querySelector('.apply-btn').disabled = true;
+        const markBtn = row.querySelector('.mark-btn');
+        if (markBtn) markBtn.textContent = 'Mark';
     } catch (e) {
         alert('Failed to dismiss: ' + e.message);
     }

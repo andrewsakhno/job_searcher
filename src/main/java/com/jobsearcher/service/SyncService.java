@@ -74,6 +74,10 @@ public class SyncService {
                 }
                 if (Boolean.TRUE.equals(u.getDismissed()) && !job.isDismissed()) {
                     job.setDismissed(true);
+                    if (job.isMarked()) {
+                        job.setMarked(false);
+                        job.setMarkedAt(LocalDateTime.now());
+                    }
                     changed = true;
                 }
                 if (u.getRecruiter() != null && !u.getRecruiter().isBlank()

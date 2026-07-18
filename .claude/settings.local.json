@@ -396,7 +396,15 @@
       "Bash(adb pull *)",
       "Bash(export MSYS_NO_PATHCONV=1)",
       "Bash(rm -f \"E:/projects/IdeaProjects/job_searcher/android/screen\"*.png \"E:/projects/IdeaProjects/job_searcher/android/dump\"*.xml)",
-      "Bash(git -C \"E:/projects/IdeaProjects/job_searcher\" status --short android/screen* android/dump*)"
+      "Bash(git -C \"E:/projects/IdeaProjects/job_searcher\" status --short android/screen* android/dump*)",
+      "PowerShell(wsl -e bash -c \"echo hello from wsl\")",
+      "PowerShell(wsl -e bash -c \"which docker; which java; ls /usr/lib/jvm 2>&1; find / -maxdepth 4 -iname 'mvn' 2>/dev/null\")",
+      "PowerShell(wsl -e bash -c \"docker info >/dev/null 2>&1 && echo DOCKER_OK || echo DOCKER_DOWN\")",
+      "PowerShell(wsl -e bash -c \"cd /mnt/e/projects/IdeaProjects/job_searcher && docker run --rm -v \\\\\"$\\(pwd\\)\\\\\":/app -v jobsearcher_m2:/root/.m2 -w /app maven:3.9.5-eclipse-temurin-21 mvn -q -o compile 2>&1 | tail -100; echo EXIT_CODE=\\\\$?\")",
+      "PowerShell(wsl -e bash -c 'cd /mnt/e/projects/IdeaProjects/job_searcher && docker run --rm -v /mnt/e/projects/IdeaProjects/job_searcher:/app -v jobsearcher_m2:/root/.m2 -w /app maven:3.9.5-eclipse-temurin-21 mvn -q -o compile 2>&1 | tail -150')",
+      "PowerShell(wsl -e bash -c 'cd /mnt/e/projects/IdeaProjects/job_searcher && docker run --rm -v /mnt/e/projects/IdeaProjects/job_searcher:/app -v jobsearcher_m2:/root/.m2 -w /app maven:3.9.5-eclipse-temurin-21 mvn -q compile 2>&1 | tail -200')",
+      "PowerShell(Test-Path *)",
+      "PowerShell(Get-Content javac_args.txt -TotalCount 3 | ForEach-Object { $_.Substring\\(0, [Math]::Min\\(200,$_.Length\\)\\) })"
     ]
   },
   "enabledMcpjsonServers": [

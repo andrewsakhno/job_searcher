@@ -172,6 +172,10 @@ public class JobApiController {
         JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setDismissed(true);
+        if (job.isMarked()) {
+            job.setMarked(false);
+            job.setMarkedAt(LocalDateTime.now());
+        }
         job.setLastModifiedAt(LocalDateTime.now());
         jobPostingManager.save(job);
     }

@@ -169,6 +169,10 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         String keyword = etSearch.getText().toString().trim();
         Executors.newSingleThreadExecutor().execute(() -> {
             db.vacancyDao().dismissVacancy(vacancy.jobId);
+            if (Boolean.TRUE.equals(vacancy.marked)) {
+                String nowIso = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+                db.vacancyDao().setMarked(vacancy.jobId, false, nowIso);
+            }
             List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);
             if (getActivity() != null) {
                 getActivity().runOnUiThread(() -> {
