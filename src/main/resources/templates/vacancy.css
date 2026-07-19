@@ -1,0 +1,7 @@
+body { background: #f8f9fa; }
+.skill-badge { font-size: 0.7rem; margin: 1px; }
+.skills-cell { min-width: 180px; white-space: normal; }
+tr.row-applied { background-color: #d1e7dd !important; }
+tr.row-dismissed td { color: #adb5bd !important; }
+tr.row-dismissed a { color: #adb5bd !important; pointer-events: none; }
+tr.row-dismissed .badge { opacity: 0.4; }

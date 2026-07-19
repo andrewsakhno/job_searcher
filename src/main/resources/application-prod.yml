@@ -4,6 +4,9 @@ spring:
     driver-class-name: org.postgresql.Driver
     username: ${DB_USER:jobsearcher}
     password: ${DB_PASSWORD:jobsearcher}
+    hikari:
+      # See application-postgres.yml — vacancies list sort triggers costly JIT compilation.
+      connection-init-sql: "SET jit = off"
   jpa:
     database-platform: org.hibernate.dialect.PostgreSQLDialect
     hibernate:

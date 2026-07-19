@@ -405,7 +405,16 @@ GET /vacancies?keyword=java&page=0
             ├── JPA Specification (location filter): a vacancy is excluded only if ALL its location tokens are in the excluded set. Uses Criteria API subqueries on the `vacancy_locations` collection: shows job if it has no locations OR at least one location is NOT in the excluded set.
             ├── JPA Specification (company  NOT IN selectedCompanies)
             ├── JPA Specification (source   IN selectedSources)
-            ├── JPA Specification (title LIKE %titleFilter% per included title — OR; NOT LIKE per excluded title — AND)
+            ├── JPA Specification (title LIKE %titleFilter% per included title — OR). Excluded titles are
+            │     NOT a SQL predicate: `VacancySpecService.resolveNonExcludedTitleIds` pulls `(id, title)`
+            │     for the whole table and does the substring exclusion in Java (`String.contains` per
+            │     excluded value), then the surviving ids are used as an `id IN (...)` predicate. This
+            │     filter accumulates unboundedly with usage (800+ excluded titles is normal after months
+            │     of use) — as a per-value `NOT LIKE` AND-chain in SQL this took 5+ seconds; as a single
+            │     Postgres regex it was paradoxically *slower* (20s+, both as a bind parameter and as a
+            │     literal — pgjdbc's extended query protocol seems to defeat Postgres's per-execution
+            │     compiled-regex reuse either way). Doing the substring match in the JVM instead avoids
+            │     the whole problem and brings `/vacancies` back to sub-second.
             ├── JPA Specification (skills column LIKE %,skill,% per selected skill — OR; preferred items excluded from WHERE)
             ├── JPA Specification (preferred boost): sorting via CASE statement:
             │     - Block 0: manually marked (pinned) — wins over everything else, including applied/dismissed

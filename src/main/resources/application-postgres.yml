@@ -4,6 +4,11 @@ spring:
     driver-class-name: org.postgresql.Driver
     username: ${DB_USER:jobsearcher}
     password: ${DB_PASSWORD:jobsearcher}
+    hikari:
+      # Vacancies list sort (VacancySpecService.buildPreferredBoost) generates a high-cost plan
+      # (correlated EXISTS subqueries in ORDER BY) that crosses jit_above_cost; JIT compilation
+      # then costs more than running the query (~750ms vs ~130ms measured on 15k rows).
+      connection-init-sql: "SET jit = off"
   jpa:
     database-platform: org.hibernate.dialect.PostgreSQLDialect
     hibernate:

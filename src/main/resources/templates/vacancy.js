@@ -1,0 +1,77 @@
+// Vacancy page functionality
+
+const inputStates = new Map();
+
+document.addEventListener('focus', (e) => {
+    const input = e.target.closest('.recruiter-input');
+    if (!input) return;
+    inputStates.set(input, input.value);
+}, true);
+
+document.addEventListener('blur', async (e) => {
+    const input = e.target.closest('.recruiter-input');
+    if (!input) return;
+
+    const originalValue = inputStates.get(input) ?? input.value;
+    if (input.value === originalValue) return;
+
+    const jobId = input.dataset.id;
+    try {
+        await fetch('/api/jobs/recruiter?jobId=' + encodeURIComponent(jobId), {
+            method: 'PATCH',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({recruiter: input.value})
+        });
+        inputStates.set(input, input.value);
+        input.classList.add('border-success');
+        setTimeout(() => input.classList.remove('border-success'), 1500);
+    } catch (e) {
+        input.classList.add('border-danger');
+    }
+}, true);
+
+document.addEventListener('keydown', (e) => {
+    const input = e.target.closest('.recruiter-input');
+    if (!input) return;
+
+    const originalValue = inputStates.get(input) ?? input.value;
+    if (e.key === 'Enter') input.blur();
+    if (e.key === 'Escape') { input.value = originalValue; input.blur(); }
+});
+
+document.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.apply-btn');
+    if (!btn) return;
+
+    const jobId = btn.dataset.id;
+    const row = document.getElementById('row-' + jobId);
+    try {
+        const resp = await fetch('/api/jobs/apply?jobId=' + encodeURIComponent(jobId), {method: 'PATCH'});
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        window.open(row.dataset.url, '_blank', 'noopener,noreferrer');
+        row.classList.remove('row-dismissed');
+        row.classList.add('row-applied');
+        btn.disabled = true;
+        row.querySelector('.delete-btn').disabled = true;
+    } catch (e) {
+        alert('Failed to mark as applied: ' + e.message);
+    }
+});
+
+document.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.delete-btn');
+    if (!btn) return;
+
+    const jobId = btn.dataset.id;
+    try {
+        const resp = await fetch('/api/jobs/dismiss?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const row = document.getElementById('row-' + jobId);
+        row.classList.remove('row-applied');
+        row.classList.add('row-dismissed');
+        btn.disabled = true;
+        row.querySelector('.apply-btn').disabled = true;
+    } catch (e) {
+        alert('Failed to dismiss: ' + e.message);
+    }
+});

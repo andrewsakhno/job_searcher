@@ -13,6 +13,7 @@ import jakarta.persistence.criteria.Subquery;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -20,7 +21,9 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 @Service
 public class VacancySpecService {
@@ -28,14 +31,16 @@ public class VacancySpecService {
     private static final Logger log = LoggerFactory.getLogger(VacancySpecService.class);
 
     private final VacanciesSortConfig sortConfig;
+    private final JdbcTemplate jdbcTemplate;
 
     public VacancySpecService() {
-        this(new VacanciesSortConfig());
+        this(new VacanciesSortConfig(), null);
     }
 
     @Autowired
-    public VacancySpecService(VacanciesSortConfig sortConfig) {
+    public VacancySpecService(VacanciesSortConfig sortConfig, JdbcTemplate jdbcTemplate) {
         this.sortConfig = sortConfig;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     public Specification<JobPosting> build(String keyword) {
@@ -125,10 +130,18 @@ public class VacancySpecService {
                     return cb.or(orPreds.toArray(new Predicate[0]));
                 });
             }
-            for (String t : excludedTitles) {
-                final String pat = "%" + t.toLowerCase() + "%";
-                specs.add((root, query, cb) ->
-                        cb.not(cb.like(cb.lower(cb.coalesce(root.<String>get("title"), "")), pat)));
+            if (!excludedTitles.isEmpty()) {
+                // A separate NOT LIKE predicate per excluded title (ANDed together) forces Postgres to
+                // run every pattern against every row — with hundreds of accumulated exclusions (this
+                // filter grows unbounded with usage) that's several seconds of wall time. Matching in
+                // Postgres via a single combined regex doesn't help either: passed as a JDBC parameter
+                // it's *slower* than the original N predicates (measured 20s+, apparently because
+                // pgjdbc's extended query protocol defeats Postgres's per-execution compiled-regex
+                // reuse), and embedding it as SQL literal text made no difference since pgjdbc uses the
+                // extended protocol regardless. Doing the substring match in Java — after pulling just
+                // (id, title) — sidesteps the whole problem.
+                Set<Long> nonExcludedIds = resolveNonExcludedTitleIds(excludedTitles);
+                specs.add((root, query, cb) -> root.get("id").in(nonExcludedIds));
             }
         }
 
@@ -166,6 +179,27 @@ public class VacancySpecService {
 
     private static int size(Collection<?> c) {
         return c == null ? 0 : c.size();
+    }
+
+    // Matches excluded titles in Java rather than Postgres (see the comment at the call site).
+    // A plain per-pattern String.contains() loop beat a single compiled alternation Pattern here —
+    // Java's backtracking regex engine retries every alternative at every position, while indexOf
+    // is a tuned intrinsic; both are O(patterns x rows) but the constant factor differs a lot at
+    // ~900 patterns x 15k rows.
+    private Set<Long> resolveNonExcludedTitleIds(List<String> excludedTitles) {
+        List<String> lowered = excludedTitles.stream().map(String::toLowerCase).toList();
+        Set<Long> result = new HashSet<>();
+        jdbcTemplate.query("SELECT id, title FROM job_postings", rs -> {
+            String title = rs.getString("title");
+            String lower = title == null ? "" : title.toLowerCase();
+            for (String t : lowered) {
+                if (lower.contains(t)) {
+                    return;
+                }
+            }
+            result.add(rs.getLong("id"));
+        });
+        return result;
     }
 
     // A single EXISTS(... skill IN (:values)) correlated subquery, shared so that N filtered
