@@ -11,6 +11,7 @@ public class SyncRequest {
     private List<NoteDto> noteUpserts = new ArrayList<>();
     private List<Long> noteDeletes = new ArrayList<>();
     private List<MarkedUpdateDto> markedUpdates = new ArrayList<>();
+    private List<String> acknowledgedVacancyJobIds = new ArrayList<>();
 
     public String getLastSyncAt() { return lastSyncAt; }
     public void setLastSyncAt(String lastSyncAt) { this.lastSyncAt = lastSyncAt; }
@@ -26,4 +27,6 @@ public class SyncRequest {
     public void setNoteDeletes(List<Long> noteDeletes) { this.noteDeletes = noteDeletes; }
     public List<MarkedUpdateDto> getMarkedUpdates() { return markedUpdates; }
     public void setMarkedUpdates(List<MarkedUpdateDto> markedUpdates) { this.markedUpdates = markedUpdates; }
+    public List<String> getAcknowledgedVacancyJobIds() { return acknowledgedVacancyJobIds; }
+    public void setAcknowledgedVacancyJobIds(List<String> acknowledgedVacancyJobIds) { this.acknowledgedVacancyJobIds = acknowledgedVacancyJobIds; }
 }

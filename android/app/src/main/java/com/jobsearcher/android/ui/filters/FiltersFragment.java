@@ -6,6 +6,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.animation.DecelerateInterpolator;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -21,6 +23,7 @@ import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
+import com.jobsearcher.android.ui.FilterTypeLabels;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -38,6 +41,8 @@ public class FiltersFragment extends Fragment {
 
     private AppDatabase db;
     private LinearLayout container;
+    private List<FilterEntryEntity> allEntries = List.of();
+    private String searchQuery = "";
 
     @Nullable
     @Override
@@ -55,7 +60,20 @@ public class FiltersFragment extends Fragment {
         FloatingActionButton fab = view.findViewById(R.id.fab_add_filter);
         fab.setOnClickListener(v -> showAddFilterDialog());
 
-        db.filterEntryDao().allLive().observe(getViewLifecycleOwner(), this::renderFilters);
+        EditText etSearch = view.findViewById(R.id.et_filter_search);
+        etSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                searchQuery = s.toString().trim().toLowerCase();
+                renderFilters(allEntries);
+            }
+        });
+
+        db.filterEntryDao().allLive().observe(getViewLifecycleOwner(), entries -> {
+            allEntries = entries != null ? entries : List.of();
+            renderFilters(allEntries);
+        });
     }
 
     private void renderFilters(List<FilterEntryEntity> entries) {
@@ -64,6 +82,7 @@ public class FiltersFragment extends Fragment {
             // pendingRemove entries linger in the table until the next sync deletes them —
             // treat them as already gone so a just-removed chip doesn't reappear on rebuild.
             .filter(e -> !e.pendingRemove)
+            .filter(e -> searchQuery.isEmpty() || e.value.toLowerCase().contains(searchQuery))
             .collect(Collectors.groupingBy(e -> e.filterType));
 
         for (String type : FILTER_TYPES) {
@@ -79,7 +98,7 @@ public class FiltersFragment extends Fragment {
             .inflate(R.layout.item_filter_section, container, false);
 
         TextView tvTitle = sectionView.findViewById(R.id.tv_filter_type);
-        tvTitle.setText(capitalize(title));
+        tvTitle.setText(FilterTypeLabels.forType(requireContext(), title));
 
         ChipGroup chipGroup = sectionView.findViewById(R.id.chip_group);
         for (FilterEntryEntity entry : entries) {
@@ -169,15 +188,17 @@ public class FiltersFragment extends Fragment {
     }
 
     private void showAddFilterDialog() {
-        String[] types = FILTER_TYPES.toArray(new String[0]);
+        String[] labels = FILTER_TYPES.stream()
+            .map(t -> FilterTypeLabels.forType(requireContext(), t))
+            .toArray(String[]::new);
         final int[] selectedType = {0};
 
         new AlertDialog.Builder(requireContext())
-            .setTitle("Filter type")
-            .setSingleChoiceItems(types, 0, (d, which) -> selectedType[0] = which)
-            .setPositiveButton("Next", (d, which) ->
+            .setTitle(R.string.filter_type_title)
+            .setSingleChoiceItems(labels, 0, (d, which) -> selectedType[0] = which)
+            .setPositiveButton(R.string.action_next, (d, which) ->
                 showAddValueDialog(FILTER_TYPES.get(selectedType[0])))
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(R.string.action_cancel, null)
             .show();
     }
 
@@ -189,11 +210,11 @@ public class FiltersFragment extends Fragment {
         EditText etValue = dialogView.findViewById(R.id.et_filter_value);
 
         new AlertDialog.Builder(requireContext())
-            .setTitle("Add " + filterType + " filter")
+            .setTitle(getString(R.string.add_filter_title, FilterTypeLabels.forType(requireContext(), filterType)))
             .setView(dialogView)
-            .setPositiveButton("Exclude", (d, w) -> addFilter(filterType, etValue.getText().toString().trim(), false))
-            .setNeutralButton("Include", (d, w) -> addFilter(filterType, etValue.getText().toString().trim(), true))
-            .setNegativeButton("Cancel", null)
+            .setPositiveButton(R.string.action_exclude, (d, w) -> addFilter(filterType, etValue.getText().toString().trim(), false))
+            .setNeutralButton(R.string.action_include, (d, w) -> addFilter(filterType, etValue.getText().toString().trim(), true))
+            .setNegativeButton(R.string.action_cancel, null)
             .show();
     }
 
@@ -211,7 +232,4 @@ public class FiltersFragment extends Fragment {
         });
     }
 
-    private String capitalize(String s) {
-        return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
-    }
 }

@@ -93,10 +93,14 @@ public class ArchivedJobPosting {
     @Column(name = "archived_at")
     private LocalDateTime archivedAt;
 
+    @Column(name = "user_id")
+    private String userId = DefaultUser.ID;
+
     public ArchivedJobPosting() {}
 
     public ArchivedJobPosting(JobPosting source) {
         this.archivedAt = LocalDateTime.now();
+        this.userId = source.getUserId();
         this.jobId = source.getJobId();
         this.title = source.getTitle();
         this.company = source.getCompany();
@@ -119,6 +123,7 @@ public class ArchivedJobPosting {
     public JobPosting toJobPosting() {
         JobPosting j = new JobPosting();
         j.setId(this.id);
+        j.setUserId(this.userId);
         j.setJobId(this.jobId);
         j.setTitle(this.title);
         j.setCompany(this.company);
@@ -225,4 +230,7 @@ public class ArchivedJobPosting {
 
     public LocalDateTime getArchivedAt() { return archivedAt; }
     public void setArchivedAt(LocalDateTime archivedAt) { this.archivedAt = archivedAt; }
+
+    public String getUserId() { return userId; }
+    public void setUserId(String userId) { this.userId = userId; }
 }

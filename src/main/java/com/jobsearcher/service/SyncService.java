@@ -21,6 +21,19 @@ public class SyncService {
 
     private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
 
+    /**
+     * Safety margin subtracted from {@code syncedAt} before it's returned as the client's new
+     * cursor for {@link #buildRemovedJobIds}. Vacancy delivery itself no longer uses a timestamp
+     * cursor (see {@link #buildVacancyDelta}), but archived-vacancy pruning still does — "Compact
+     * Vacancies" archives a batch inside one transaction, and a row isn't visible to other
+     * connections until that transaction commits. Without this buffer, a sync landing mid-compact
+     * could advance the cursor past an {@code archivedAt} that was about to commit but wasn't
+     * visible yet, permanently skipping it (the next removedJobIds query only looks for rows newer
+     * than the cursor). The buffer must exceed the longest expected compact-batch transaction
+     * duration.
+     */
+    private static final long SYNC_CURSOR_SAFETY_BUFFER_SECONDS = 60;
+
     private final JobPostingManager jobPostingManager;
     private final NoteManager noteManager;
     private final FilterStateManager filterStateManager;
@@ -42,12 +55,13 @@ public class SyncService {
     public SyncResponse sync(SyncRequest request) {
         LocalDateTime lastSyncAt = parseDateTime(request.getLastSyncAt());
 
+        applyVacancyDeliveryAcks(request.getAcknowledgedVacancyJobIds());
         applyVacancyStatusUpdates(request.getVacancyStatusUpdates());
         applyFilterChanges(request.getFilterAdds(), request.getFilterRemoves());
         applyNoteChanges(request.getNoteUpserts(), request.getNoteDeletes());
         applyMarkedChanges(request.getMarkedUpdates());
 
-        LocalDateTime syncedAt = LocalDateTime.now();
+        LocalDateTime syncedAt = LocalDateTime.now().minusSeconds(SYNC_CURSOR_SAFETY_BUFFER_SECONDS);
         CvMatchService.Thresholds thresholds = cvMatchService.getThresholds();
         return new SyncResponse(
             formatDateTime(syncedAt),
@@ -60,6 +74,16 @@ public class SyncService {
             thresholds.yellowHigh(),
             generatedCvManager.findAllJobIds()
         );
+    }
+
+    /**
+     * Confirms sync for jobIds Android reports as durably applied from a previous response's
+     * {@code vacancies} delta. Must run before {@link #buildVacancyDelta} so newly-confirmed rows
+     * are correctly excluded from this response. See {@code JobPostingRepository.confirmAndroidSynced}
+     * for why a stale ack (row changed again since delivery) is safely ignored rather than applied.
+     */
+    private void applyVacancyDeliveryAcks(List<String> acknowledgedJobIds) {
+        jobPostingManager.confirmAndroidSynced(acknowledgedJobIds);
     }
 
     private void applyVacancyStatusUpdates(List<VacancyStatusUpdateDto> updates) {
@@ -170,10 +194,23 @@ public class SyncService {
         }
     }
 
+    /**
+     * Delivers every row not yet confirmed synced to Android (flag-based, not a timestamp cursor
+     * — see {@code JobPostingRepository.findPendingAndroidSync}), then marks exactly those rows as
+     * delivered (not synced — see {@code JobPosting.androidDeliveredAt}). They're only confirmed
+     * synced once Android acks the jobId in a later request (see {@link #applyVacancyDeliveryAcks}),
+     * so a response lost in transit (dropped connection, app crash) doesn't permanently mark rows
+     * delivered without Android ever having durably applied them — they simply get resent.
+     * {@code since == null} (first sync / reinstall) still does a full dump, marked delivered the
+     * same way.
+     */
     private List<VacancyDto> buildVacancyDelta(LocalDateTime since) {
         List<JobPosting> jobs = since == null
             ? jobPostingManager.findAll()
-            : jobPostingManager.findSyncDelta(since);
+            : jobPostingManager.findPendingAndroidSync();
+        if (!jobs.isEmpty()) {
+            jobPostingManager.markAndroidDelivered(jobs.stream().map(JobPosting::getJobId).collect(Collectors.toList()));
+        }
         return jobs.stream().map(this::toVacancyDto).collect(Collectors.toList());
     }
 

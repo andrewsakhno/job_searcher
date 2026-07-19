@@ -25,6 +25,7 @@ import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.prefs.SyncPreferences;
+import com.jobsearcher.android.ui.FilterTypeLabels;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -130,6 +131,10 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
     private List<VacancyEntity> items = new ArrayList<>();
     private FilterContext filters = new FilterContext();
     private ActionListener actionListener;
+    // jobIds whose "%" pill was tapped and the POST /api/jobs/cv-match request succeeded — shown
+    // with a yellow background until the score arrives with a later sync (cvMatchScore becomes
+    // non-null, at which point the unscored branch below no longer runs for that row).
+    private final Set<String> pendingScoreRequests = new HashSet<>();
     // Pill colors depend on `filters` as well as the entity itself, so a filter change must
     // force a rebind of every surviving row even though the VacancyEntity content is unchanged —
     // see setItems().
@@ -179,6 +184,22 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         this.actionListener = listener;
     }
 
+    /** Used by VacanciesFragment's swipe-to-dismiss ItemTouchHelper to inspect a row before allowing the swipe. */
+    public VacancyEntity getItem(int position) {
+        return position >= 0 && position < items.size() ? items.get(position) : null;
+    }
+
+    /** Marks a vacancy's "%" pill as request-sent (yellow background) and rebinds its row. */
+    public void markScoreRequested(String jobId) {
+        pendingScoreRequests.add(jobId);
+        for (int i = 0; i < items.size(); i++) {
+            if (items.get(i).jobId.equals(jobId)) {
+                notifyItemChanged(i);
+                break;
+            }
+        }
+    }
+
     @NonNull
     @Override
     public VacancyViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
@@ -199,7 +220,7 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
 
     class VacancyViewHolder extends RecyclerView.ViewHolder {
         final FlexboxLayout flTitle, flCompanySource, flLocation, flSalary, flSkills;
-        final TextView tvDiscovered, tvStatus, tvApply, tvDismiss;
+        final TextView tvDiscovered, tvStatus, tvApply;
         final View llActions;
         final int defaultCardBg;
 
@@ -214,7 +235,6 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             tvStatus        = itemView.findViewById(R.id.tv_status);
             llActions       = itemView.findViewById(R.id.ll_actions);
             tvApply         = itemView.findViewById(R.id.tv_apply);
-            tvDismiss       = itemView.findViewById(R.id.tv_dismiss);
             defaultCardBg   = ((MaterialCardView) itemView).getCardBackgroundColor().getDefaultColor();
         }
 
@@ -256,7 +276,10 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                 scorePill.setOnClickListener(v2 -> showCvMatchDialog(ctx, v));
                 flTitle.addView(scorePill);
             } else {
-                TextView scorePill = makePill(ctx, "%", SKILL_BG, BORDER_DEFAULT, 1, MUTED_TEXT, 12);
+                boolean requestSent = pendingScoreRequests.contains(v.jobId);
+                TextView scorePill = requestSent
+                    ? makePill(ctx, "%", SCORE_YELLOW_BG, 0, 0, SCORE_YELLOW_TEXT, 12)
+                    : makePill(ctx, "%", SKILL_BG, BORDER_DEFAULT, 1, MUTED_TEXT, 12);
                 scorePill.setOnClickListener(v2 -> {
                     if (actionListener != null) actionListener.onRequestScore(v);
                 });
@@ -342,11 +365,11 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                 card.setCardBackgroundColor(defaultCardBg);
             }
             if (applied) {
-                tvStatus.setText("Applied");
+                tvStatus.setText(R.string.status_applied);
                 tvStatus.setVisibility(View.VISIBLE);
                 llActions.setVisibility(View.GONE);
             } else if (dismissed) {
-                tvStatus.setText("Dismissed");
+                tvStatus.setText(R.string.status_dismissed);
                 tvStatus.setVisibility(View.VISIBLE);
                 llActions.setVisibility(View.GONE);
             } else {
@@ -355,10 +378,6 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                 tvApply.setOnClickListener(v2 -> {
                     pulse(v2);
                     if (actionListener != null) actionListener.onApply(v);
-                });
-                tvDismiss.setOnClickListener(v2 -> {
-                    pulse(v2);
-                    if (actionListener != null) actionListener.onDismiss(v);
                 });
             }
 
@@ -395,7 +414,12 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             if (actionListener == null) return;
             Context ctx = itemView.getContext();
             boolean marked = Boolean.TRUE.equals(v.marked);
-            String[] options = {"Apply", "Dismiss", "Open URL", marked ? "Unmark" : "Mark"};
+            String[] options = {
+                ctx.getString(R.string.action_apply),
+                ctx.getString(R.string.action_dismiss),
+                ctx.getString(R.string.action_open_url),
+                ctx.getString(marked ? R.string.action_unmark : R.string.action_mark)
+            };
             new android.app.AlertDialog.Builder(ctx)
                 .setTitle(v.title)
                 .setItems(options, (dialog, which) -> {
@@ -412,19 +436,19 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
 
         private void showCvMatchDialog(Context ctx, VacancyEntity v) {
             StringBuilder sb = new StringBuilder();
-            sb.append("Matches:\n");
+            sb.append(ctx.getString(R.string.cv_match_matches_label)).append(":\n");
             List<String> matches = splitLines(v.cvMatchMatches);
             if (matches.isEmpty()) sb.append("—\n");
             else for (String m : matches) sb.append("✓ ").append(m).append("\n");
-            sb.append("\nDifferences:\n");
+            sb.append("\n").append(ctx.getString(R.string.cv_match_differences_label)).append(":\n");
             List<String> diffs = splitLines(v.cvMatchDifferences);
             if (diffs.isEmpty()) sb.append("—\n");
             else for (String d : diffs) sb.append("✗ ").append(d).append("\n");
 
             new android.app.AlertDialog.Builder(ctx)
-                .setTitle("CV match: " + v.cvMatchScore + "%")
+                .setTitle(ctx.getString(R.string.cv_match_dialog_title, v.cvMatchScore))
                 .setMessage(sb.toString().trim())
-                .setPositiveButton("Close", null)
+                .setPositiveButton(R.string.action_close, null)
                 .show();
         }
 
@@ -457,11 +481,11 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
 
     private void showFilterDialog(Context ctx, String filterType, String value) {
         new android.app.AlertDialog.Builder(ctx)
-            .setTitle(value)
-            .setMessage(capitalize(filterType) + " filter")
-            .setPositiveButton("Exclude", (d, w) -> saveFilter(ctx, filterType, value, false))
-            .setNeutralButton("Include", (d, w) -> saveFilter(ctx, filterType, value, true))
-            .setNegativeButton("Cancel", null)
+            .setTitle(ctx.getString(R.string.filter_dialog_message, FilterTypeLabels.forType(ctx, filterType)))
+            .setMessage(value)
+            .setPositiveButton(R.string.action_exclude, (d, w) -> saveFilter(ctx, filterType, value, false))
+            .setNeutralButton(R.string.action_include, (d, w) -> saveFilter(ctx, filterType, value, true))
+            .setNegativeButton(R.string.action_cancel, null)
             .show();
     }
 
@@ -479,10 +503,6 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             entry.pendingRemove = false;
             AppDatabase.get(appCtx).filterEntryDao().upsert(entry);
         });
-    }
-
-    private static String capitalize(String s) {
-        return s == null || s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 
     // --- pill helpers ---

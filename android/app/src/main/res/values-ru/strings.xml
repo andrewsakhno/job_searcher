@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sync_status_not_synced">Не синхронизировано</string>
+    <string name="sync_status_searching">Поиск веб-приложения…</string>
+    <string name="sync_status_not_found">Веб-приложение не найдено в локальной сети</string>
+    <string name="sync_status_syncing_with">Синхронизация с %1$s…</string>
+    <string name="sync_status_sync_failed_http">Ошибка синхронизации: HTTP %1$d</string>
+    <string name="sync_status_synced_at">Синхронизировано в %1$s</string>
+    <string name="sync_status_sync_error">Ошибка синхронизации: %1$s</string>
+    <string name="notification_new_vacancy_singular">Найдена 1 новая вакансия</string>
+    <string name="notification_new_vacancies_plural">Найдено новых вакансий: %1$d</string>
+    <string name="notification_channel_name">Новые вакансии</string>
+    <string name="notification_channel_description">Оповещения, когда синхронизация находит новые вакансии</string>
+
+    <string name="nav_vacancies">Вакансии</string>
+    <string name="nav_filters">Фильтры</string>
+    <string name="nav_notes">Заметки</string>
+    <string name="nav_settings">Настройки</string>
+
+    <string name="tailscale_host_hint">например, 100.x.y.z или host.tailnet.ts.net</string>
+    <string name="tailscale_host_title">Резервный хост Tailscale</string>
+    <string name="tailscale_host_message">Используется для подключения к веб-приложению, когда оно не найдено в локальной сети (например, телефон в мобильной сети вне дома).</string>
+    <string name="action_save">Сохранить</string>
+    <string name="action_clear">Очистить</string>
+    <string name="action_cancel">Отмена</string>
+
+    <string name="search_hint">Поиск вакансий…</string>
+    <string name="hide_applied_deleted">Скрыть отклики и удалённые</string>
+    <string name="new_vacancies_banner">Найдены новые вакансии! Потяните вниз, чтобы обновить.</string>
+
+    <string name="toast_connecting_webapp">Подключение к веб-приложению…</string>
+    <string name="toast_webapp_unreachable">Веб-приложение недоступно — проверьте Wi-Fi или хост Tailscale</string>
+    <string name="toast_webapp_error_code">Ошибка веб-приложения: HTTP %1$d</string>
+    <string name="toast_error_generic">Ошибка: %1$s</string>
+    <string name="cv_match_request_message">Запросить оценку соответствия резюме на веб-приложении? Оценка появится при следующей синхронизации.</string>
+    <string name="action_request">Запросить</string>
+    <string name="toast_score_requested">Оценка запрошена — она появится после следующей синхронизации</string>
+    <string name="generated_cv_title">Сгенерированное резюме</string>
+    <string name="action_download_pdf">Скачать PDF</string>
+    <string name="action_close">Закрыть</string>
+    <string name="toast_downloading_pdf">Скачивание PDF в папку «Загрузки»…</string>
+    <string name="toast_download_failed">Ошибка загрузки: %1$s</string>
+    <string name="generate_cv_title">Сгенерировать резюме под вакансию</string>
+    <string name="action_generate">Сгенерировать</string>
+    <string name="toast_cv_generation_requested">Генерация резюме запрошена (%1$s) — откройте значок CV через несколько минут</string>
+    <string name="toast_generation_rejected">Генерация отклонена: %1$s</string>
+
+    <string name="action_apply">Откликнуться</string>
+    <string name="action_dismiss">Удалить</string>
+    <string name="action_open_url">Открыть ссылку</string>
+    <string name="action_mark">Отметить</string>
+    <string name="action_unmark">Снять отметку</string>
+    <string name="status_applied">Откликнулись</string>
+    <string name="status_dismissed">Удалено</string>
+    <string name="cv_match_matches_label">Совпадения</string>
+    <string name="cv_match_differences_label">Различия</string>
+    <string name="cv_match_dialog_title">Соответствие резюме: %1$d%%</string>
+    <string name="filter_dialog_message">Фильтр: %1$s</string>
+    <string name="action_exclude">Исключить</string>
+    <string name="action_include">Включить</string>
+
+    <string name="filter_type_title">Тип фильтра</string>
+    <string name="action_next">Далее</string>
+    <string name="add_filter_title">Добавить фильтр: %1$s</string>
+    <string name="fab_add_filter_desc">Добавить фильтр</string>
+    <string name="filter_value_hint">Значение фильтра</string>
+    <string name="filter_type_companies">Компании</string>
+    <string name="filter_type_locations">Локации</string>
+    <string name="filter_type_titles">Названия</string>
+    <string name="filter_type_skills">Навыки</string>
+    <string name="filter_type_sources">Источники</string>
+    <string name="filter_type_actions">Действия</string>
+    <string name="search_filters_hint">Поиск по всем фильтрам…</string>
+
+    <string name="note_text_hint">Текст заметки…</string>
+    <string name="save_note_desc">Сохранить заметку</string>
+    <string name="delete_note_desc">Удалить заметку</string>
+    <string name="fab_add_note_desc">Добавить заметку</string>
+
+    <string name="settings_language_label">Язык приложения</string>
+    <string name="settings_swipe_label">Направление свайпа для удаления</string>
+    <string name="settings_swipe_left">Свайп влево</string>
+    <string name="settings_swipe_right">Свайп вправо</string>
+</resources>

@@ -97,10 +97,44 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
             """)
     List<String> findSkillTokensDiscoveredSince(@Param("since") LocalDateTime since);
 
-    @Query("SELECT j FROM JobPosting j WHERE j.discoveredAt > :since " +
-           "OR (j.lastModifiedAt IS NOT NULL AND j.lastModifiedAt > :since) " +
-           "OR (j.cvMatchComputedAt IS NOT NULL AND j.cvMatchComputedAt > :since)")
-    List<JobPosting> findSyncDelta(@Param("since") LocalDateTime since);
+    /**
+     * Rows not yet confirmed synced by the Android app (whether never delivered, or delivered with
+     * an ack still outstanding — see {@code JobPosting.androidDeliveredAt}). Filtering on the flag
+     * (set null by every create/update — see {@code JobPosting.markPendingAndroidSync}) rather than
+     * on a timestamp cursor means a row becomes eligible the instant its transaction commits, with
+     * no race against concurrent scraper batches still mid-transaction (unlike a
+     * {@code discoveredAt > :since} comparison, where the cursor could advance past rows that
+     * existed-but-weren't-committed-yet at query time).
+     */
+    @Query("SELECT j FROM JobPosting j WHERE j.androidSyncedAt IS NULL")
+    List<JobPosting> findPendingAndroidSync();
+
+    /** Marks rows as sent in a sync response, awaiting Android's ack — not yet confirmed synced. */
+    @Modifying
+    @Transactional
+    @Query("UPDATE JobPosting j SET j.androidDeliveredAt = :now WHERE j.jobId IN :jobIds")
+    void markAndroidDelivered(@Param("jobIds") List<String> jobIds, @Param("now") LocalDateTime now);
+
+    /**
+     * Confirms sync only for jobIds still marked "delivered" — a row that changed again after
+     * delivery (its {@code androidDeliveredAt} reset to null by
+     * {@code JobPosting.markPendingAndroidSync}) is silently skipped instead of being wrongly
+     * confirmed for a stale version, so it naturally gets redelivered on the next response instead.
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE JobPosting j SET j.androidSyncedAt = :now WHERE j.jobId IN :jobIds AND j.androidDeliveredAt IS NOT NULL")
+    void confirmAndroidSynced(@Param("jobIds") List<String> jobIds, @Param("now") LocalDateTime now);
+
+    /**
+     * One-time backfill for rows created before the {@code user_id} column existed (Hibernate
+     * {@code ddl-auto=update} adds the column but leaves existing rows NULL). No-op once every row
+     * has a value. See {@code UserIdBackfillRunner}.
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE JobPosting j SET j.userId = :userId WHERE j.userId IS NULL")
+    int backfillMissingUserId(@Param("userId") String userId);
 
     @Modifying
     @Transactional

@@ -18,7 +18,7 @@
         app:layout_constraintEnd_toEndOf="parent">
 
         <TextView
-            android:text="Job Searcher"
+            android:text="@string/app_name"
             android:textAppearance="?attr/textAppearanceTitleMedium"
             android:layout_width="0dp"
             android:layout_weight="1"
@@ -29,21 +29,13 @@
         <TextView
             android:id="@+id/tv_sync_status"
             android:layout_width="0dp"
-            android:layout_weight="2"
+            android:layout_weight="1"
             android:layout_height="wrap_content"
             android:textSize="11sp"
-            android:gravity="center_vertical"
+            android:gravity="center_vertical|end"
             android:maxLines="1"
             android:ellipsize="end"
-            android:text="Not synced"/>
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_sync"
-            style="@style/Widget.Material3.Button.IconButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            app:icon="@android:drawable/ic_popup_sync"
-            android:contentDescription="Sync"/>
+            android:text="@string/sync_status_not_synced"/>
     </LinearLayout>
 
     <FrameLayout

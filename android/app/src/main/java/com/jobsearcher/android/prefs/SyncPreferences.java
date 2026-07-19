@@ -3,6 +3,11 @@ package com.jobsearcher.android.prefs;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+
 public class SyncPreferences {
 
     private static final String PREFS_NAME = "sync_prefs";
@@ -14,6 +19,9 @@ public class SyncPreferences {
     private static final String KEY_CV_MATCH_THRESHOLD_YELLOW_LOW = "cv_match_threshold_yellow_low";
     private static final String KEY_CV_MATCH_THRESHOLD_YELLOW_HIGH = "cv_match_threshold_yellow_high";
     private static final String KEY_HIDE_APPLIED_DELETED = "hide_applied_deleted";
+    private static final String KEY_APP_LANGUAGE = "app_language";
+    private static final String KEY_DISMISS_SWIPE_DIRECTION = "dismiss_swipe_direction";
+    private static final String KEY_PENDING_ACK_JOB_IDS = "pending_ack_job_ids";
     private static final int DEFAULT_THRESHOLD_GREEN = 80;
     private static final int DEFAULT_THRESHOLD_YELLOW_LOW = 40;
     private static final int DEFAULT_THRESHOLD_YELLOW_HIGH = 60;
@@ -91,6 +99,41 @@ public class SyncPreferences {
 
     public void setHideAppliedDeleted(boolean value) {
         prefs.edit().putBoolean(KEY_HIDE_APPLIED_DELETED, value).apply();
+    }
+
+    /** UI language ("en"/"ru"), applied via LocaleHelper.wrap() in MainActivity.attachBaseContext.
+     *  Local-only, like the other device-specific prefs in this class. Defaults to the device's
+     *  own language when it's Russian, English otherwise. */
+    public String getAppLanguage() {
+        String deviceDefault = "ru".equals(Locale.getDefault().getLanguage()) ? "ru" : "en";
+        return prefs.getString(KEY_APP_LANGUAGE, deviceDefault);
+    }
+
+    public void setAppLanguage(String language) {
+        prefs.edit().putString(KEY_APP_LANGUAGE, language).apply();
+    }
+
+    /** Which swipe direction dismisses a vacancy card on the Vacancies tab ("LEFT"/"RIGHT"). */
+    public String getDismissSwipeDirection() {
+        return prefs.getString(KEY_DISMISS_SWIPE_DIRECTION, "LEFT");
+    }
+
+    public void setDismissSwipeDirection(String direction) {
+        prefs.edit().putString(KEY_DISMISS_SWIPE_DIRECTION, direction).apply();
+    }
+
+    /**
+     * jobIds from the last sync response's {@code vacancies} delta, not yet confirmed applied to
+     * the webapp (sent back as {@code acknowledgedVacancyJobIds} on the next request). Left
+     * untouched if a sync attempt fails after this was set, so the same set is resent on the next
+     * attempt — matches the server's at-least-once, idempotent-apply delivery design.
+     */
+    public Set<String> getPendingAckJobIds() {
+        return new HashSet<>(prefs.getStringSet(KEY_PENDING_ACK_JOB_IDS, Collections.emptySet()));
+    }
+
+    public void setPendingAckJobIds(Set<String> jobIds) {
+        prefs.edit().putStringSet(KEY_PENDING_ACK_JOB_IDS, jobIds).apply();
     }
 
     public String buildBaseUrl(String host) {

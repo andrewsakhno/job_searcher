@@ -78,8 +78,18 @@ public class JobPostingManager {
         return toArchive.size();
     }
 
-    public List<JobPosting> findSyncDelta(java.time.LocalDateTime since) {
-        return repository.findSyncDelta(since);
+    public List<JobPosting> findPendingAndroidSync() {
+        return repository.findPendingAndroidSync();
+    }
+
+    public void markAndroidDelivered(List<String> jobIds) {
+        if (jobIds.isEmpty()) return;
+        repository.markAndroidDelivered(jobIds, java.time.LocalDateTime.now());
+    }
+
+    public void confirmAndroidSynced(List<String> jobIds) {
+        if (jobIds == null || jobIds.isEmpty()) return;
+        repository.confirmAndroidSynced(jobIds, java.time.LocalDateTime.now());
     }
 
     public List<JobPosting> findAll() {

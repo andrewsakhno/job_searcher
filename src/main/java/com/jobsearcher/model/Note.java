@@ -26,6 +26,9 @@ public class Note {
     @Column(name = "android_id")
     private String androidId;
 
+    @Column(name = "user_id")
+    private String userId = DefaultUser.ID;
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
     public String getText() { return text; }
@@ -40,4 +43,6 @@ public class Note {
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
     public String getAndroidId() { return androidId; }
     public void setAndroidId(String androidId) { this.androidId = androidId; }
+    public String getUserId() { return userId; }
+    public void setUserId(String userId) { this.userId = userId; }
 }

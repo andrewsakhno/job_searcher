@@ -13,6 +13,8 @@ import androidx.core.app.NotificationCompat;
 
 import com.jobsearcher.android.MainActivity;
 import com.jobsearcher.android.R;
+import com.jobsearcher.android.prefs.SyncPreferences;
+import com.jobsearcher.android.util.LocaleHelper;
 
 /**
  * Posts a system notification when a sync (foreground or background {@link
@@ -30,7 +32,12 @@ public final class NotificationHelper {
     public static void notifyNewVacancies(Context context, int count) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
-        ensureChannel(manager, context);
+
+        // Wrapped fresh (not cached) so the notification always reflects the current app-language
+        // pref, even when posted from a background SyncWorker tick that never touched an Activity.
+        Context localized = LocaleHelper.wrap(context, new SyncPreferences(context).getAppLanguage());
+
+        ensureChannel(manager, localized);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && ActivityCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS)
@@ -43,11 +50,13 @@ public final class NotificationHelper {
         PendingIntent pendingIntent = PendingIntent.getActivity(
             context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-        String text = count == 1 ? "1 new vacancy found" : count + " new vacancies found";
+        String text = count == 1
+            ? localized.getString(R.string.notification_new_vacancy_singular)
+            : localized.getString(R.string.notification_new_vacancies_plural, count);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Job Searcher")
+            .setContentTitle(localized.getString(R.string.app_name))
             .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
@@ -56,10 +65,10 @@ public final class NotificationHelper {
         manager.notify(NOTIFICATION_ID, builder.build());
     }
 
-    private static void ensureChannel(NotificationManager manager, Context context) {
+    private static void ensureChannel(NotificationManager manager, Context localized) {
         NotificationChannel channel = new NotificationChannel(
-            CHANNEL_ID, "New vacancies", NotificationManager.IMPORTANCE_DEFAULT);
-        channel.setDescription("Alerts when a sync finds new vacancies");
+            CHANNEL_ID, localized.getString(R.string.notification_channel_name), NotificationManager.IMPORTANCE_DEFAULT);
+        channel.setDescription(localized.getString(R.string.notification_channel_description));
         manager.createNotificationChannel(channel);
     }
 }

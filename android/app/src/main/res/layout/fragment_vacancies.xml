@@ -9,7 +9,7 @@
         android:id="@+id/et_search"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="Search vacancies…"
+        android:hint="@string/search_hint"
         android:inputType="text"
         android:padding="12dp"
         android:background="?attr/colorSurface"
@@ -19,7 +19,7 @@
         android:id="@+id/cb_hide_applied_deleted"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Hide applied &amp; deleted"
+        android:text="@string/hide_applied_deleted"
         android:paddingStart="12dp"
         android:paddingEnd="12dp"
         android:paddingTop="4dp"
@@ -29,7 +29,7 @@
         android:id="@+id/tv_new_vacancies_banner"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="New vacancies found! Pull down to refresh."
+        android:text="@string/new_vacancies_banner"
         android:textColor="#FFFFFF"
         android:textStyle="bold"
         android:background="@color/sync_ok"
@@ -43,12 +43,26 @@
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/rv_vacancies"
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:paddingVertical="4dp"/>
+            android:layout_height="match_parent">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rv_vacancies"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingVertical="4dp"/>
+
+            <!-- Purely decorative: hosts the one-shot CardShatterView spawned over a
+                 just-swiped card's vacated position (see VacanciesFragment.spawnShatterEffect). -->
+            <FrameLayout
+                android:id="@+id/shatter_overlay"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clickable="false"
+                android:focusable="false"/>
+        </FrameLayout>
     </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
 </LinearLayout>

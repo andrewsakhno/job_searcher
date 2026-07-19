@@ -14,6 +14,8 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import org.hibernate.annotations.BatchSize;
@@ -114,7 +116,44 @@ public class JobPosting {
     @Column(name = "marked_at")
     private LocalDateTime markedAt;
 
+    /**
+     * Null means "not yet sent to the Android app in a sync response"; set to the send time once
+     * included in a {@code SyncResponse} (see {@code SyncService.buildVacancyDelta}). Distinct
+     * from {@link #androidSyncedAt} (Android's confirmed receipt) — a row can be delivered but not
+     * yet synced while its ack is in flight.
+     */
+    @Column(name = "android_delivered_at")
+    private LocalDateTime androidDeliveredAt;
+
+    /**
+     * Null means "not yet confirmed applied by the Android app"; set once Android acks the jobId
+     * in a later {@code SyncRequest} (see {@code JobPostingRepository.confirmAndroidSynced}). The
+     * Android delta query filters on this flag being null rather than on any wall-clock cursor, so
+     * a row becomes eligible the instant its insert/update transaction commits — no race with
+     * concurrent scraper transactions (see {@link #markPendingAndroidSync()}).
+     */
+    @Column(name = "android_synced_at")
+    private LocalDateTime androidSyncedAt;
+
+    @Column(name = "user_id")
+    private String userId = DefaultUser.ID;
+
     public JobPosting() {}
+
+    /**
+     * Any create or field change marks the row as needing (re)delivery to Android — this cancels
+     * both an unconfirmed sync and an in-flight delivery whose ack hasn't arrived yet, so a stale
+     * ack for the pre-change content can't wrongly confirm it (see
+     * {@code JobPostingRepository.confirmAndroidSynced}). Bulk-marking a row as delivered/synced
+     * is done via JPQL {@code UPDATE}s, which bypass entity lifecycle callbacks entirely — so they
+     * aren't undone by this hook.
+     */
+    @PrePersist
+    @PreUpdate
+    private void markPendingAndroidSync() {
+        this.androidSyncedAt = null;
+        this.androidDeliveredAt = null;
+    }
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
@@ -198,6 +237,15 @@ public class JobPosting {
 
     public LocalDateTime getMarkedAt() { return markedAt; }
     public void setMarkedAt(LocalDateTime markedAt) { this.markedAt = markedAt; }
+
+    public LocalDateTime getAndroidSyncedAt() { return androidSyncedAt; }
+    public void setAndroidSyncedAt(LocalDateTime androidSyncedAt) { this.androidSyncedAt = androidSyncedAt; }
+
+    public LocalDateTime getAndroidDeliveredAt() { return androidDeliveredAt; }
+    public void setAndroidDeliveredAt(LocalDateTime androidDeliveredAt) { this.androidDeliveredAt = androidDeliveredAt; }
+
+    public String getUserId() { return userId; }
+    public void setUserId(String userId) { this.userId = userId; }
 
     public String getDuplicateOf() { return duplicateOf; }
     public void setDuplicateOf(String duplicateOf) { this.duplicateOf = duplicateOf; }

@@ -3,6 +3,8 @@ package com.jobsearcher.android.ui.vacancies;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
@@ -15,16 +17,19 @@ import android.view.ViewGroup;
 import android.webkit.WebView;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
+import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
+import com.jobsearcher.android.MainActivity;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.VacancyEntity;
@@ -59,6 +64,7 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     private EditText etSearch;
     private TextView tvBanner;
     private CheckBox cbHideAppliedDeleted;
+    private FrameLayout shatterOverlay;
 
     private List<VacancyEntity> rawVacancies = new ArrayList<>();
     private List<FilterEntryEntity> filterEntries = new ArrayList<>();
@@ -83,6 +89,8 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         RecyclerView rv = view.findViewById(R.id.rv_vacancies);
         rv.setLayoutManager(new LinearLayoutManager(requireContext()));
         rv.setAdapter(adapter);
+        shatterOverlay = view.findViewById(R.id.shatter_overlay);
+        attachSwipeToDismiss(rv);
 
         tvBanner = view.findViewById(R.id.tv_new_vacancies_banner);
 
@@ -93,12 +101,20 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
             recompute();
         });
 
-        // Pull-down: reload from DB + hide banner — deliberately does NOT trigger a sync.
+        // Pull-down: run a real sync against the webapp, then reload from DB + hide banner.
+        // The spinner stays up for the whole round-trip so it doubles as sync progress feedback.
         SwipeRefreshLayout swipeRefresh = view.findViewById(R.id.swipe_refresh);
         swipeRefresh.setOnRefreshListener(() -> {
             tvBanner.setVisibility(View.GONE);
-            reloadWithKeyword(etSearch.getText().toString().trim());
-            swipeRefresh.setRefreshing(false);
+            Runnable finishRefresh = () -> {
+                reloadWithKeyword(etSearch.getText().toString().trim());
+                swipeRefresh.setRefreshing(false);
+            };
+            if (getActivity() instanceof MainActivity) {
+                ((MainActivity) getActivity()).requestSync(finishRefresh);
+            } else {
+                finishRefresh.run();
+            }
         });
         swipeRefresh.setOnChildScrollUpCallback((parent, child) -> rv.canScrollVertically(-1));
         // Default trigger distance fires on a small accidental downward drag while scrolling the
@@ -146,6 +162,69 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     private void recompute() {
         VacancyAdapter.FilterContext ctx = VacancyAdapter.FilterContext.from(filterEntries);
         adapter.setItems(VacancyFilter.apply(rawVacancies, ctx, cbHideAppliedDeleted.isChecked()));
+    }
+
+    /**
+     * Swiping a card triggers the same dismiss flow as the card's "Dismiss" text link — dismissed
+     * vacancies stay in the list (re-styled, actions row hidden) rather than being removed. The
+     * `dismissed` flag is flipped on the shared VacancyEntity and recompute() runs synchronously,
+     * inside onSwiped, before the async DB write: ItemTouchHelper resets the row's swipe offset
+     * right after onSwiped returns, so if that reset happened before the row's filtered/restyled
+     * state caught up, the card would flash back to its pre-swipe look and only then update once
+     * the DB round trip finished. Only one direction is active at a time, per the user's Settings
+     * choice (read live, so a settings change takes effect without restarting); already-applied/
+     * dismissed cards (no visible Apply/Dismiss row) aren't swipeable.
+     */
+    private void attachSwipeToDismiss(RecyclerView rv) {
+        ItemTouchHelper helper = new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(0, 0) {
+            @Override
+            public int getSwipeDirs(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder viewHolder) {
+                int position = viewHolder.getBindingAdapterPosition();
+                VacancyEntity v = position == RecyclerView.NO_POSITION ? null : adapter.getItem(position);
+                if (v == null || v.appliedAt != null || Boolean.TRUE.equals(v.dismissed)) return 0;
+                return "RIGHT".equals(prefs.getDismissSwipeDirection()) ? ItemTouchHelper.RIGHT : ItemTouchHelper.LEFT;
+            }
+
+            @Override
+            public boolean onMove(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder viewHolder,
+                                   @NonNull RecyclerView.ViewHolder target) {
+                return false;
+            }
+
+            @Override
+            public void onSwiped(@NonNull RecyclerView.ViewHolder viewHolder, int direction) {
+                int position = viewHolder.getBindingAdapterPosition();
+                if (position == RecyclerView.NO_POSITION) return;
+                VacancyEntity v = adapter.getItem(position);
+                if (v == null) return;
+                spawnShatterEffect(viewHolder.itemView);
+                v.dismissed = true;
+                recompute();
+                onDismiss(v);
+            }
+        });
+        helper.attachToRecyclerView(rv);
+    }
+
+    /**
+     * Purely decorative: captures the swiped card's last on-screen appearance (undoing
+     * ItemTouchHelper's swipe translation, since View.draw() ignores a view's own transform) and
+     * plays it as a one-shot "shattering" overlay positioned over the row's vacated spot. No
+     * bearing on the dismiss flow — it's fired-and-forgotten alongside it.
+     */
+    private void spawnShatterEffect(View itemView) {
+        int w = itemView.getWidth();
+        int h = itemView.getHeight();
+        if (w <= 0 || h <= 0) return;
+        Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        itemView.draw(new Canvas(bitmap));
+        CardShatterView shatter = new CardShatterView(requireContext(), bitmap);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
+        lp.leftMargin = itemView.getLeft();
+        lp.topMargin = itemView.getTop();
+        shatter.setLayoutParams(lp);
+        shatterOverlay.addView(shatter);
+        shatter.start(() -> shatterOverlay.removeView(shatter));
     }
 
     @Override
@@ -205,11 +284,11 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
 
     @Override
     public void onCvPill(VacancyEntity vacancy) {
-        toast("Connecting to webapp…");
+        toast(getString(R.string.toast_connecting_webapp));
         networkExecutor.execute(() -> {
             String host = syncManager.resolveHost();
             if (host == null) {
-                toastOnUi("Webapp unreachable — check WiFi or the Tailscale host");
+                toastOnUi(getString(R.string.toast_webapp_unreachable));
                 return;
             }
             try {
@@ -221,10 +300,10 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
                 } else if (resp.code() == 404) {
                     runOnUi(() -> showGenerateCvDialog(host, vacancy));
                 } else {
-                    toastOnUi("Webapp error: HTTP " + resp.code());
+                    toastOnUi(getString(R.string.toast_webapp_error_code, resp.code()));
                 }
             } catch (Exception e) {
-                toastOnUi("Error: " + e.getMessage());
+                toastOnUi(getString(R.string.toast_error_generic, e.getMessage()));
             }
         });
     }
@@ -233,26 +312,27 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     public void onRequestScore(VacancyEntity vacancy) {
         new AlertDialog.Builder(requireContext())
             .setTitle(vacancy.title)
-            .setMessage("Request CV-match scoring on the webapp? The score will arrive with the next sync.")
-            .setPositiveButton("Request", (d, w) -> networkExecutor.execute(() -> {
+            .setMessage(R.string.cv_match_request_message)
+            .setPositiveButton(R.string.action_request, (d, w) -> networkExecutor.execute(() -> {
                 String host = syncManager.resolveHost();
                 if (host == null) {
-                    toastOnUi("Webapp unreachable — check WiFi or the Tailscale host");
+                    toastOnUi(getString(R.string.toast_webapp_unreachable));
                     return;
                 }
                 try {
                     Response<Map<String, Object>> resp =
                         syncManager.apiFor(host).requestCvMatch(vacancy.jobId).execute();
                     if (resp.isSuccessful()) {
-                        toastOnUi("Score requested — it will appear after the next sync");
+                        runOnUi(() -> adapter.markScoreRequested(vacancy.jobId));
+                        toastOnUi(getString(R.string.toast_score_requested));
                     } else {
-                        toastOnUi("Webapp error: HTTP " + resp.code());
+                        toastOnUi(getString(R.string.toast_webapp_error_code, resp.code()));
                     }
                 } catch (Exception e) {
-                    toastOnUi("Error: " + e.getMessage());
+                    toastOnUi(getString(R.string.toast_error_generic, e.getMessage()));
                 }
             }))
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(R.string.action_cancel, null)
             .show();
     }
 
@@ -267,10 +347,10 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         webView.loadUrl(htmlUrl);
 
         new AlertDialog.Builder(requireContext())
-            .setTitle("Generated CV")
+            .setTitle(R.string.generated_cv_title)
             .setView(webView)
-            .setPositiveButton("Download PDF", (d, w) -> downloadPdf(pdfUrl, vacancy, candidateName))
-            .setNegativeButton("Close", null)
+            .setPositiveButton(R.string.action_download_pdf, (d, w) -> downloadPdf(pdfUrl, vacancy, candidateName))
+            .setNegativeButton(R.string.action_close, null)
             .show();
     }
 
@@ -297,9 +377,9 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
             DownloadManager dm = (DownloadManager) requireContext().getSystemService(Context.DOWNLOAD_SERVICE);
             dm.enqueue(request);
-            toast("Downloading PDF to Downloads…");
+            toast(getString(R.string.toast_downloading_pdf));
         } catch (Exception e) {
-            toast("Download failed: " + e.getMessage());
+            toast(getString(R.string.toast_download_failed, e.getMessage()));
         }
     }
 
@@ -313,9 +393,9 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         if (getContext() == null) return;
         final int[] selected = {0};
         new AlertDialog.Builder(requireContext())
-            .setTitle("Generate tailored CV")
+            .setTitle(R.string.generate_cv_title)
             .setSingleChoiceItems(CV_LANGUAGES, 0, (d, which) -> selected[0] = which)
-            .setPositiveButton("Generate", (d, w) -> networkExecutor.execute(() -> {
+            .setPositiveButton(R.string.action_generate, (d, w) -> networkExecutor.execute(() -> {
                 String language = CV_LANGUAGES[selected[0]];
                 try {
                     Map<String, String> body = new HashMap<>();
@@ -324,16 +404,15 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
                     Response<Map<String, Object>> resp =
                         syncManager.apiFor(host).requestCvGenerate(body).execute();
                     if (resp.isSuccessful()) {
-                        toastOnUi("CV generation requested (" + language
-                            + ") — open the CV pill again in a few minutes");
+                        toastOnUi(getString(R.string.toast_cv_generation_requested, language));
                     } else {
-                        toastOnUi("Generation rejected: " + errorMessage(resp));
+                        toastOnUi(getString(R.string.toast_generation_rejected, errorMessage(resp)));
                     }
                 } catch (Exception e) {
-                    toastOnUi("Error: " + e.getMessage());
+                    toastOnUi(getString(R.string.toast_error_generic, e.getMessage()));
                 }
             }))
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(R.string.action_cancel, null)
             .show();
     }
 

@@ -14,9 +14,11 @@ import com.jobsearcher.android.network.model.SyncRequest;
 import com.jobsearcher.android.network.model.SyncResponse;
 import com.jobsearcher.android.network.model.VacancyDto;
 import com.jobsearcher.android.network.model.VacancyStatusUpdateDto;
+import com.jobsearcher.android.R;
 import com.jobsearcher.android.notifications.NotificationHelper;
 import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.ui.vacancies.VacancyFilter;
+import com.jobsearcher.android.util.LocaleHelper;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -66,18 +68,18 @@ public class SyncManager {
      * {@link SyncWorker} to drive the adaptive backoff.
      */
     public boolean syncNow() {
-        notifyStatus(SyncStatus.SCANNING, "Searching for webapp…");
+        notifyStatus(SyncStatus.SCANNING, localized().getString(R.string.sync_status_searching));
 
         String host = resolveHost();
 
         if (host == null) {
             prefs.setWebappHost(null);
-            notifyStatus(SyncStatus.ERROR_NO_WEBAPP, "Webapp not found on local network");
+            notifyStatus(SyncStatus.ERROR_NO_WEBAPP, localized().getString(R.string.sync_status_not_found));
             return false;
         }
 
         prefs.setWebappHost(host);
-        notifyStatus(SyncStatus.SYNCING, "Syncing with " + host + "…");
+        notifyStatus(SyncStatus.SYNCING, localized().getString(R.string.sync_status_syncing_with, host));
 
         try {
             SyncApiService api = buildApi(host);
@@ -85,20 +87,32 @@ public class SyncManager {
             Response<SyncResponse> response = api.sync(request).execute();
 
             if (!response.isSuccessful() || response.body() == null) {
-                notifyStatus(SyncStatus.ERROR_SYNC_FAILED, "Sync failed: HTTP " + response.code());
+                notifyStatus(SyncStatus.ERROR_SYNC_FAILED,
+                        localized().getString(R.string.sync_status_sync_failed_http, response.code()));
                 return false;
             }
 
             applyResponse(response.body());
+            // Only now, after the vacancies delta above was durably applied, do we consider this
+            // response's jobIds confirmable — sent back as acknowledgedVacancyJobIds on the *next*
+            // request, so the webapp can safely mark them android_synced_at (see SyncService).
+            prefs.setPendingAckJobIds(extractJobIds(response.body().vacancies));
             prefs.setLastSyncAt(response.body().syncedAt);
-            notifyStatus(SyncStatus.SUCCESS, "Synced at " + response.body().syncedAt);
+            notifyStatus(SyncStatus.SUCCESS, localized().getString(R.string.sync_status_synced_at, response.body().syncedAt));
             return true;
 
         } catch (Exception e) {
             Log.e(TAG, "Sync error", e);
-            notifyStatus(SyncStatus.ERROR_SYNC_FAILED, "Sync error: " + e.getMessage());
+            notifyStatus(SyncStatus.ERROR_SYNC_FAILED, localized().getString(R.string.sync_status_sync_error, e.getMessage()));
             return false;
         }
+    }
+
+    /** Wraps the stored application Context with the user's chosen app language on every call
+     *  (rather than caching it once) so a language change takes effect immediately, even for
+     *  background-thread callers (SyncWorker ticks) that never go through an Activity. */
+    private Context localized() {
+        return LocaleHelper.wrap(context, prefs.getAppLanguage());
     }
 
     /**
@@ -146,6 +160,7 @@ public class SyncManager {
         AppDatabase db = AppDatabase.get(context);
         SyncRequest req = new SyncRequest();
         req.lastSyncAt = prefs.getLastSyncAt();
+        req.acknowledgedVacancyJobIds = new ArrayList<>(prefs.getPendingAckJobIds());
 
         // Pending vacancy status updates
         List<VacancyEntity> pendingVacancies = db.vacancyDao().findPendingStatusUpdates();
@@ -340,6 +355,14 @@ public class SyncManager {
             if (listener != null) listener.onNewVacanciesFound(finalCount);
             NotificationHelper.notifyNewVacancies(context, finalCount);
         }
+    }
+
+    private static Set<String> extractJobIds(List<VacancyDto> vacancies) {
+        Set<String> jobIds = new HashSet<>();
+        if (vacancies != null) {
+            for (VacancyDto dto : vacancies) jobIds.add(dto.jobId);
+        }
+        return jobIds;
     }
 
     private static List<FilterEntryEntity> toFilterEntities(List<FilterEntryDto> dtos) {

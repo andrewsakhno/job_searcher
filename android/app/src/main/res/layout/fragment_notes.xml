@@ -19,6 +19,6 @@
         android:layout_gravity="bottom|end"
         android:layout_margin="16dp"
         app:srcCompat="@android:drawable/ic_input_add"
-        android:contentDescription="Add note"/>
+        android:contentDescription="@string/fab_add_note_desc"/>
 
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

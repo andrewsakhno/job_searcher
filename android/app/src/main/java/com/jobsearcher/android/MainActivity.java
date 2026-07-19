@@ -1,6 +1,7 @@
 package com.jobsearcher.android;
 
 import android.Manifest;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -13,7 +14,6 @@ import android.view.MenuItem;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -33,7 +33,9 @@ import com.jobsearcher.android.network.SyncScheduler;
 import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.ui.filters.FiltersFragment;
 import com.jobsearcher.android.ui.notes.NotesFragment;
+import com.jobsearcher.android.ui.settings.SettingsFragment;
 import com.jobsearcher.android.ui.vacancies.VacanciesFragment;
+import com.jobsearcher.android.util.LocaleHelper;
 
 public class MainActivity extends AppCompatActivity implements SyncManager.SyncListener {
 
@@ -42,6 +44,12 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
 
     private final ActivityResultLauncher<String> notificationPermissionLauncher =
         registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {});
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        String language = new SyncPreferences(newBase).getAppLanguage();
+        super.attachBaseContext(LocaleHelper.wrap(newBase, language));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -60,6 +68,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             if (id == R.id.nav_vacancies) fragment = new VacanciesFragment();
             else if (id == R.id.nav_filters) fragment = new FiltersFragment();
             else if (id == R.id.nav_notes)   fragment = new NotesFragment();
+            else if (id == R.id.nav_settings) fragment = new SettingsFragment();
             if (fragment != null) {
                 getSupportFragmentManager().beginTransaction()
                     .replace(R.id.fragment_container, fragment)
@@ -82,12 +91,6 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
 
         registerWifiCallback();
 
-        // Manual sync button in toolbar
-        findViewById(R.id.btn_sync).setOnClickListener(v -> {
-            Toast.makeText(this, "Starting sync…", Toast.LENGTH_SHORT).show();
-            requestSync();
-        });
-
         // Long-press the sync status to configure a Tailscale fallback host, used when the
         // subnet scan can't find the webapp (e.g. away from home on mobile data).
         tvSyncStatus.setOnLongClickListener(v -> {
@@ -100,7 +103,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
         SyncPreferences prefs = new SyncPreferences(this);
 
         EditText input = new EditText(this);
-        input.setHint("e.g. 100.x.y.z or host.tailnet.ts.net");
+        input.setHint(R.string.tailscale_host_hint);
         String current = prefs.getTailscaleHost();
         if (current != null) input.setText(current);
 
@@ -108,16 +111,15 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
         input.setPadding(pad, pad, pad, pad);
 
         new AlertDialog.Builder(this)
-            .setTitle("Tailscale fallback host")
-            .setMessage("Used to reach the webapp when it's not found on the local network "
-                + "(e.g. this phone is on mobile data, away from home).")
+            .setTitle(R.string.tailscale_host_title)
+            .setMessage(R.string.tailscale_host_message)
             .setView(input)
-            .setPositiveButton("Save", (dialog, which) -> {
+            .setPositiveButton(R.string.action_save, (dialog, which) -> {
                 String value = input.getText().toString().trim();
                 prefs.setTailscaleHost(TextUtils.isEmpty(value) ? null : value);
             })
-            .setNeutralButton("Clear", (dialog, which) -> prefs.setTailscaleHost(null))
-            .setNegativeButton("Cancel", null)
+            .setNeutralButton(R.string.action_clear, (dialog, which) -> prefs.setTailscaleHost(null))
+            .setNegativeButton(R.string.action_cancel, null)
             .show();
     }
 
@@ -173,6 +175,18 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
     /** Triggers a sync on a background thread; status flows back via {@link #onStatusChanged}. */
     public void requestSync() {
         new Thread(() -> syncManager.startSync()).start();
+    }
+
+    /**
+     * Runs a sync synchronously on a background thread and invokes {@code onComplete} on the UI
+     * thread once it finishes (success or failure) — used by pull-to-refresh so the refresh
+     * spinner and vacancy list only update once the webapp round-trip is done.
+     */
+    public void requestSync(Runnable onComplete) {
+        new Thread(() -> {
+            syncManager.syncNow();
+            runOnUiThread(onComplete);
+        }).start();
     }
 
     @Override

@@ -11,4 +11,5 @@ public class SyncRequest {
     @SerializedName("noteUpserts")           public List<NoteDto> noteUpserts;
     @SerializedName("noteDeletes")           public List<Long> noteDeletes;
     @SerializedName("markedUpdates")         public List<MarkedUpdateDto> markedUpdates;
+    @SerializedName("acknowledgedVacancyJobIds") public List<String> acknowledgedVacancyJobIds;
 }

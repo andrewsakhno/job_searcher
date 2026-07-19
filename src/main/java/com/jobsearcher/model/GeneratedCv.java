@@ -53,6 +53,9 @@ public class GeneratedCv {
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 
+    @Column(name = "user_id")
+    private String userId = DefaultUser.ID;
+
     public GeneratedCv() {}
 
     public GeneratedCv(String jobId, String language, String contentJson, String provider) {
@@ -93,4 +96,7 @@ public class GeneratedCv {
 
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+
+    public String getUserId() { return userId; }
+    public void setUserId(String userId) { this.userId = userId; }
 }

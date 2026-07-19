@@ -28,4 +28,9 @@ public interface ArchivedJobPostingRepository extends JpaRepository<ArchivedJobP
     @Modifying
     @Query("UPDATE ArchivedJobPosting a SET a.archivedAt = CURRENT_TIMESTAMP WHERE a.archivedAt IS NULL")
     int backfillMissingArchivedAt();
+
+    /** One-time backfill for rows created before {@code user_id} existed. See {@code UserIdBackfillRunner}. */
+    @Modifying
+    @Query("UPDATE ArchivedJobPosting a SET a.userId = :userId WHERE a.userId IS NULL")
+    int backfillMissingUserId(@Param("userId") String userId);
 }
