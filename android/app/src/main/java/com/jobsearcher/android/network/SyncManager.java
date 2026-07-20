@@ -20,6 +20,9 @@ import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.ui.vacancies.VacancyFilter;
 import com.jobsearcher.android.util.LocaleHelper;
 
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -36,6 +39,9 @@ public class SyncManager {
     private static final String TAG = "SyncManager";
 
     public enum SyncStatus { IDLE, SCANNING, SYNCING, SUCCESS, ERROR_NO_WEBAPP, ERROR_SYNC_FAILED }
+
+    /** Display format for the "Synced at …" status text — the backend sends ISO_LOCAL_DATE_TIME. */
+    private static final DateTimeFormatter SYNCED_AT_DISPLAY_FMT = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm");
 
     public interface SyncListener {
         void onStatusChanged(SyncStatus status, String message);
@@ -98,13 +104,24 @@ public class SyncManager {
             // request, so the webapp can safely mark them android_synced_at (see SyncService).
             prefs.setPendingAckJobIds(extractJobIds(response.body().vacancies));
             prefs.setLastSyncAt(response.body().syncedAt);
-            notifyStatus(SyncStatus.SUCCESS, localized().getString(R.string.sync_status_synced_at, response.body().syncedAt));
+            notifyStatus(SyncStatus.SUCCESS,
+                    localized().getString(R.string.sync_status_synced_at, formatSyncedAt(response.body().syncedAt)));
             return true;
 
         } catch (Exception e) {
             Log.e(TAG, "Sync error", e);
             notifyStatus(SyncStatus.ERROR_SYNC_FAILED, localized().getString(R.string.sync_status_sync_error, e.getMessage()));
             return false;
+        }
+    }
+
+    /** Renders the backend's raw ISO {@code syncedAt} as "dd.MM.yyyy HH:mm"; falls back to the raw string if it doesn't parse. */
+    private static String formatSyncedAt(String isoSyncedAt) {
+        if (isoSyncedAt == null) return "";
+        try {
+            return LocalDateTime.parse(isoSyncedAt, DateTimeFormatter.ISO_LOCAL_DATE_TIME).format(SYNCED_AT_DISPLAY_FMT);
+        } catch (DateTimeParseException e) {
+            return isoSyncedAt;
         }
     }
 
@@ -143,6 +160,55 @@ public class SyncManager {
     /** Base URL for {@code host}'s sync port, e.g. for WebView/DownloadManager URLs. */
     public String baseUrlFor(String host) {
         return prefs.buildBaseUrl(host);
+    }
+
+    public enum ReloadResult { OK, NOT_FOUND, ERROR }
+
+    /**
+     * Long-press "Reload": pulls one vacancy's current state straight from the webapp (plain read,
+     * no scraper refresh) and overwrites just the webapp-owned fields of its local Room row —
+     * unlike a full sync's {@code upsertAll} (which REPLACEs the whole row), this preserves any
+     * not-yet-synced local pending edits (pending apply/dismiss/marked) and the has_generated_cv
+     * flag by updating the existing entity in place. Must not run on the main thread.
+     */
+    public ReloadResult reloadVacancy(String host, String jobId) {
+        try {
+            Response<VacancyDto> response = buildApi(host).getVacancy(jobId).execute();
+            if (response.code() == 404) return ReloadResult.NOT_FOUND;
+            if (!response.isSuccessful() || response.body() == null) return ReloadResult.ERROR;
+
+            VacancyDto dto = response.body();
+            AppDatabase db = AppDatabase.get(context);
+            VacancyEntity existing = db.vacancyDao().findByJobId(jobId);
+            if (existing == null) return ReloadResult.NOT_FOUND;
+
+            existing.title = dto.title;
+            existing.company = dto.company;
+            existing.locations = dto.locations != null ? String.join(", ", dto.locations) : null;
+            existing.url = dto.url;
+            existing.source = dto.source;
+            existing.salary = dto.salary;
+            existing.skills = dto.skills != null ? String.join(", ", dto.skills) : null;
+            existing.discoveredAt = dto.discoveredAt;
+            existing.appliedAt = dto.appliedAt;
+            existing.dismissed = dto.dismissed;
+            existing.recruiter = dto.recruiter;
+            existing.lastModifiedAt = dto.lastModifiedAt;
+            existing.duplicateOf = dto.duplicateOf;
+            existing.postedAtLabel = dto.postedAtLabel;
+            existing.cvMatchScore = dto.cvMatchScore;
+            existing.cvMatchMatches = dto.cvMatchMatches != null ? String.join("\n", dto.cvMatchMatches) : null;
+            existing.cvMatchDifferences = dto.cvMatchDifferences != null ? String.join("\n", dto.cvMatchDifferences) : null;
+            existing.cvMatchComputedAt = dto.cvMatchComputedAt;
+            existing.marked = dto.marked;
+            existing.markedAt = dto.markedAt;
+
+            db.vacancyDao().update(existing);
+            return ReloadResult.OK;
+        } catch (Exception e) {
+            Log.e(TAG, "Reload vacancy error", e);
+            return ReloadResult.ERROR;
+        }
     }
 
     private boolean verifyHost(String host) {

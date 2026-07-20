@@ -215,6 +215,15 @@ public class SyncService {
     }
 
     /**
+     * Current webapp-authoritative state of a single vacancy, for Android's long-press "Reload"
+     * action — a plain read, unlike {@link #buildVacancyDelta} it does not touch the
+     * android_delivered_at/android_synced_at bookkeeping. Null if the jobId doesn't exist.
+     */
+    public VacancyDto getVacancy(String jobId) {
+        return jobPostingManager.findByJobId(jobId).map(this::toVacancyDto).orElse(null);
+    }
+
+    /**
      * jobIds compacted into {@code archived_vacancies} (via "Compact Vacancies") since the
      * device's last sync — Android deletes these from its local mirror. Null on first sync
      * (nothing local yet to prune).

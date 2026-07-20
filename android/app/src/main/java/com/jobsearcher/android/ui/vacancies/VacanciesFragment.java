@@ -278,6 +278,34 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         });
     }
 
+    @Override
+    public void onReload(VacancyEntity vacancy) {
+        String keyword = etSearch.getText().toString().trim();
+        networkExecutor.execute(() -> {
+            String host = syncManager.resolveHost();
+            if (host == null) {
+                toastOnUi(getString(R.string.toast_webapp_unreachable));
+                return;
+            }
+            SyncManager.ReloadResult result = syncManager.reloadVacancy(host, vacancy.jobId);
+            switch (result) {
+                case OK:
+                    List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);
+                    runOnUi(() -> {
+                        rawVacancies = updated != null ? updated : new ArrayList<>();
+                        recompute();
+                    });
+                    toastOnUi(getString(R.string.toast_vacancy_reloaded));
+                    break;
+                case NOT_FOUND:
+                    toastOnUi(getString(R.string.toast_vacancy_not_found));
+                    break;
+                default:
+                    toastOnUi(getString(R.string.toast_reload_failed));
+            }
+        });
+    }
+
     // --- direct webapp calls (CV pill / score pill) ---
     // These talk to the webapp's sync port straight away (LAN or Tailscale — see
     // SyncManager.resolveHost), so they work even when the phone is on a different network.

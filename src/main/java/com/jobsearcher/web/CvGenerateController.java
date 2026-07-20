@@ -123,7 +123,12 @@ public class CvGenerateController {
             CvDocument doc = generationService.parse(contentJson);
             byte[] pdf = renderService.renderPdf(doc);
             String candidateName = doc.name();
-            String filename = sanitizeFilename((candidateName == null || candidateName.isBlank() ? "CV" : candidateName) + " - CV.pdf");
+            String vacancyTitle = doc.vacancyTitle();
+            String filename = sanitizeFilename(
+                    (candidateName == null || candidateName.isBlank() ? "CV" : candidateName)
+                            + " - CV"
+                            + (vacancyTitle == null || vacancyTitle.isBlank() ? "" : " (" + vacancyTitle + ")")
+                            + ".pdf");
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_PDF);
             headers.setContentDisposition(ContentDisposition.attachment().filename(filename, StandardCharsets.UTF_8).build());

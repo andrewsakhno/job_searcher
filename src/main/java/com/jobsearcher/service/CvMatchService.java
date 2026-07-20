@@ -243,15 +243,46 @@ public class CvMatchService {
         String url = job.getUrl();
         if (url == null || url.isBlank()) return job;
 
+        JobScraper primary = null;
         for (JobScraper scraper : scrapers) {
             if (!scraper.getName().equals(job.getSource())) continue;
+            primary = scraper;
             try {
                 var fresh = scraper.fetchSingleJob(job.getJobId(), url);
                 if (fresh.isPresent()) {
-                    return jobPostingManager.refreshJobInPlace(job, fresh.get());
+                    job = jobPostingManager.refreshJobInPlace(job, fresh.get());
                 }
             } catch (Exception e) {
                 log.warn("CV-match: refresh-before-score failed for jobId={}: {}", job.getJobId(), e.getMessage());
+            }
+            break;
+        }
+
+        if (job.getDescription() == null || job.getDescription().isBlank()) {
+            job = refreshDescriptionFromOriginSite(job, url, primary);
+        }
+        return job;
+    }
+
+    /**
+     * Some aggregators (e.g. FreeHire) surface a job whose own API has no description text, even
+     * though the URL points to a site this app scrapes directly and has full content for (e.g.
+     * NoFluffJobs). When the job's own scraper leaves the description blank, try any other
+     * registered scraper that recognizes the URL ({@link JobScraper#supportsUrl}) and borrow its
+     * description — only the description, so the job's jobId/source/title stay as discovered.
+     */
+    private JobPosting refreshDescriptionFromOriginSite(JobPosting job, String url, JobScraper exclude) {
+        for (JobScraper scraper : scrapers) {
+            if (scraper == exclude || !scraper.supportsUrl(url)) continue;
+            try {
+                var fresh = scraper.fetchSingleJob(job.getJobId(), url);
+                if (fresh.isPresent() && fresh.get().getDescription() != null && !fresh.get().getDescription().isBlank()) {
+                    job.setDescription(fresh.get().getDescription());
+                    return jobPostingManager.save(job);
+                }
+            } catch (Exception e) {
+                log.warn("CV-match: origin-site description fallback failed for jobId={} via {}: {}",
+                        job.getJobId(), scraper.getName(), e.getMessage());
             }
             break;
         }

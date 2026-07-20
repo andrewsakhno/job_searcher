@@ -120,6 +120,8 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
                 <button type="button" class="title-filter-btn" data-title="${escapeAttr(job.title || '')}" title="Add to filter">&#9660;</button>
                 ${renderCvMatchButton(job, cvMatchQueuedJobIds, cvMatchQueueTooltips)}
             </div>
+            ${job.salary ? `<div class="mt-1"><span class="badge bg-success salary-badge">${escapeHtml(job.salary)}</span></div>` : ''}
+            ${job.duplicateOf ? `<div class="mt-1"><a href="/vacancy?id=${escapeAttr(job.duplicateOf)}" class="badge bg-warning text-dark text-decoration-none">дубликат</a></div>` : ''}
         </td>
         <td class="clickable-company" data-company="${escapeAttr(job.company || '')}">
             <span class="company-badge${prefCompanies.has(job.company || '') ? ' preferred-badge' : ''}">${escapeHtml(job.company || '')}</span>
@@ -130,14 +132,10 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
             return `<span class="location-badge clickable-location${cls}" data-location="${escapeAttr(token)}">${escapeHtml(token)}</span>`;
         }).join('')}</td>
         <td>
-            ${job.salary ? `<span class="badge bg-success salary-badge">${escapeHtml(job.salary)}</span>` : '<span class="text-muted small">—</span>'}
-        </td>
-        <td>
             <span class="badge bg-secondary">${escapeHtml(job.source || '')}</span>
             ${job.postedAtLabel ? `<div class="text-muted small mt-1">${escapeHtml(job.postedAtLabel)}</div>` : ''}
         </td>
         <td class="skills-cell">${skillsHtml}</td>
-        <td>${job.duplicateOf ? `<a href="/vacancy?id=${escapeAttr(job.duplicateOf)}" class="badge bg-warning text-dark text-decoration-none">дубликат</a>` : ''}</td>
         ${recruiterCell}
         <td class="${discoveredCellClass}">
             <strong>${formatDiscoveredTime(job.discoveredEpochMs)}</strong>

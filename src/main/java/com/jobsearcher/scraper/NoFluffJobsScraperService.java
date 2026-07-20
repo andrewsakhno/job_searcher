@@ -81,6 +81,11 @@ public class NoFluffJobsScraperService implements JobScraper {
     public boolean isRefreshAvailable() { return true; }
 
     @Override
+    public boolean supportsUrl(String url) {
+        return url != null && url.contains("nofluffjobs.com");
+    }
+
+    @Override
     public List<JobPosting> fetchJobs() {
         JobSearcherProperties.ScraperConfig config = properties.getScrapers().getNofluffjobs();
         if (!config.isEnabled()) return List.of();

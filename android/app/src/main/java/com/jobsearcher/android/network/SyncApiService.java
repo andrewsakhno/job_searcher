@@ -2,6 +2,7 @@ package com.jobsearcher.android.network;
 
 import com.jobsearcher.android.network.model.SyncRequest;
 import com.jobsearcher.android.network.model.SyncResponse;
+import com.jobsearcher.android.network.model.VacancyDto;
 
 import java.util.Map;
 
@@ -9,6 +10,7 @@ import retrofit2.Call;
 import retrofit2.http.Body;
 import retrofit2.http.GET;
 import retrofit2.http.POST;
+import retrofit2.http.Path;
 import retrofit2.http.Query;
 
 /**
@@ -35,4 +37,8 @@ public interface SyncApiService {
     /** Fire-and-forget CV-match scoring request; the score arrives with a later sync. */
     @POST("api/jobs/cv-match")
     Call<Map<String, Object>> requestCvMatch(@Query("jobId") String jobId);
+
+    /** Current webapp state of a single vacancy — backs the long-press "Reload" action. 404 if the jobId doesn't exist. */
+    @GET("api/sync/job/{jobId}")
+    Call<VacancyDto> getVacancy(@Path("jobId") String jobId);
 }

@@ -55,7 +55,7 @@ public class JobPostingManager {
         if (fresh.getSkills() != null)  existing.setSkills(fresh.getSkills());
         if (fresh.getLocations() != null && !fresh.getLocations().isEmpty())
             existing.setLocations(fresh.getLocations());
-        if (fresh.getDescription() != null) existing.setDescription(fresh.getDescription());
+        if (fresh.getDescription() != null && !fresh.getDescription().isBlank()) existing.setDescription(fresh.getDescription());
         if (fresh.getPostedAtLabel() != null) existing.setPostedAtLabel(fresh.getPostedAtLabel());
         existing.setLastModifiedAt(java.time.LocalDateTime.now());
         return repository.save(existing);

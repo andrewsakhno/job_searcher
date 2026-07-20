@@ -89,6 +89,9 @@ public class DouScraperService implements JobScraper {
                 }
             }
 
+            Element descriptionEl = doc.selectFirst("div.company--description.job");
+            job.setDescription(descriptionEl != null ? descriptionEl.html() : null);
+
             return Optional.of(job);
         } catch (IOException e) {
             log.warn("DOU: fetchSingleJob failed for {}: {}", url, e.getMessage());

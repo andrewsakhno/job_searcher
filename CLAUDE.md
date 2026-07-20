@@ -13,16 +13,15 @@ Break down the overarching goal into discrete, atomic tasks. Outline the archite
 </planning>
 
 3. <delegation>
-For each task in your plan, formulate a delegation request. You must assign exactly ONE specific task per sub-agent using the following routing rules:
-- Target "Claude 3.5 Sonnet": For complex implementation tasks, architecture design, and multi-file refactoring.
-- Target "Claude 3.5 Haiku": For mechanical tasks, basic edits, codebase searches, or web retrieval.
-Output each delegation request in the following format:
-<delegate model="MODEL_NAME">Task description here</delegate>
-</delegation>
+  Для каждой задачи из плана вызови Agent tool с подходящим model:
+  - model: "opus" — сложная реализация, архитектура, multi-file рефакторинг
+  - model: "haiku" — механическая работа: точечные правки, поиск по коду, web-запросы
+  </delegation>
 
-4. <review>
-PAUSE EXECUTION. Wait for the external system to inject the sub-agents' results. Once the results are provided in the context, review the output. Ensure it aligns with your architectural plan before formulating the next step or finalizing the response.
-</review>
+  4. <review>
+  Дождись завершения агента (синхронно или через уведомление о фоновом агенте), затем сверь результат с
+  планом.
+  </review>
 
 ## Reading code
 

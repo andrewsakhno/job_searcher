@@ -49,10 +49,12 @@
     <string name="toast_generation_rejected">Generation rejected: %1$s</string>
 
     <string name="action_apply">Apply</string>
-    <string name="action_dismiss">Dismiss</string>
-    <string name="action_open_url">Open URL</string>
     <string name="action_mark">Mark</string>
     <string name="action_unmark">Unmark</string>
+    <string name="action_reload">Reload</string>
+    <string name="toast_vacancy_reloaded">Vacancy reloaded from webapp</string>
+    <string name="toast_vacancy_not_found">Vacancy not found on webapp</string>
+    <string name="toast_reload_failed">Reload failed — try again</string>
     <string name="status_applied">Applied</string>
     <string name="status_dismissed">Dismissed</string>
     <string name="cv_match_matches_label">Matches</string>

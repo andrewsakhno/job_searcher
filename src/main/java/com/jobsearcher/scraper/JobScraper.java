@@ -16,6 +16,17 @@ public interface JobScraper {
         return Optional.empty();
     }
 
+    /**
+     * True if this scraper can fetch a single-job description directly from the given URL,
+     * regardless of which scraper originally discovered the posting. Used as a fallback by
+     * {@code CvMatchService.refreshBeforeScore} when an aggregator (e.g. FreeHire) surfaces a
+     * job whose own API has no description text, but whose URL points to a site this app
+     * scrapes directly (e.g. NoFluffJobs) and can pull the real description from.
+     */
+    default boolean supportsUrl(String url) {
+        return false;
+    }
+
     default String getName() {
         return getClass().getSimpleName().replace("ScraperService", "");
     }

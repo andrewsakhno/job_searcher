@@ -156,7 +156,6 @@
                         <th>Title</th>
                         <th>Company</th>
                         <th>Location</th>
-                        <th>Salary</th>
                         <th>
                             <span>Source</span>
                             <div class="dropdown d-inline-block">
@@ -195,7 +194,6 @@
                         <th>
                             <span>Skills</span>
                         </th>
-                        <th></th>
                         <th th:if="${columnVisibility.get('Recruiter')}">Recruiter</th>
                         <th class="sticky-r sticky-r-discovered">Discovered</th>
                         <th class="sticky-r sticky-r-actions text-center">
@@ -258,6 +256,13 @@
                                     <span th:if="${!cvQueued and job.cvMatchScore != null}" th:text="${job.cvMatchScore + '%'}"></span>
                                 </button>
                             </div>
+                            <div th:if="${job.salary != null and !#strings.isEmpty(job.salary)}" class="mt-1">
+                                <span class="badge bg-success salary-badge" th:text="${job.salary}"></span>
+                            </div>
+                            <div th:if="${job.duplicateOf != null}" class="mt-1">
+                                <a th:href="@{/vacancy(id=${job.duplicateOf})}"
+                                   class="badge bg-warning text-dark text-decoration-none">дубликат</a>
+                            </div>
                         </td>
                         <td class="clickable-company" th:attr="data-company=${job.company}">
                             <span class="company-badge"
@@ -272,12 +277,6 @@
                                       th:classappend="${preferredLocationNames.contains(locToken)} ? ' preferred-badge' : (${excludedLocationNames.contains(locToken)} ? ' excluded-location-badge' : '')"
                                       th:text="${locToken}"></span>
                             </th:block>
-                        </td>
-                        <td>
-                            <span th:if="${job.salary != null and !#strings.isEmpty(job.salary)}"
-                                  class="badge bg-success salary-badge" th:text="${job.salary}"></span>
-                            <span th:unless="${job.salary != null and !#strings.isEmpty(job.salary)}"
-                                  class="text-muted small">—</span>
                         </td>
                         <td>
                             <span class="badge bg-secondary" th:text="${job.source}"></span>
@@ -296,11 +295,6 @@
                             </span>
                             <span th:unless="${job.skills != null and !#strings.isEmpty(job.skills)}"
                                   class="text-muted small">—</span>
-                        </td>
-                        <td>
-                            <a th:if="${job.duplicateOf != null}"
-                               th:href="@{/vacancy(id=${job.duplicateOf})}"
-                               class="badge bg-warning text-dark text-decoration-none">дубликат</a>
                         </td>
                         <td th:if="${columnVisibility.get('Recruiter')}">
                             <input type="text" class="form-control form-control-sm recruiter-input"
@@ -349,7 +343,7 @@
                         </td>
                     </tr>
                     <tr th:if="${jobs.totalElements == 0}">
-                        <td th:attr="colspan=${columnVisibility.get('Recruiter') ? 11 : 10}" class="text-center text-muted py-4">No vacancies match the current filters</td>
+                        <td th:attr="colspan=${columnVisibility.get('Recruiter') ? 9 : 8}" class="text-center text-muted py-4">No vacancies match the current filters</td>
                     </tr>
                     </tbody>
                 </table>

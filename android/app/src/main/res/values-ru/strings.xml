@@ -46,10 +46,12 @@
     <string name="toast_generation_rejected">Генерация отклонена: %1$s</string>
 
     <string name="action_apply">Откликнуться</string>
-    <string name="action_dismiss">Удалить</string>
-    <string name="action_open_url">Открыть ссылку</string>
     <string name="action_mark">Отметить</string>
     <string name="action_unmark">Снять отметку</string>
+    <string name="action_reload">Обновить</string>
+    <string name="toast_vacancy_reloaded">Вакансия обновлена с веб-приложения</string>
+    <string name="toast_vacancy_not_found">Вакансия не найдена на веб-приложении</string>
+    <string name="toast_reload_failed">Не удалось обновить — попробуйте снова</string>
     <string name="status_applied">Откликнулись</string>
     <string name="status_dismissed">Удалено</string>
     <string name="cv_match_matches_label">Совпадения</string>

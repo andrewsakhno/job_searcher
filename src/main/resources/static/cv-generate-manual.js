@@ -116,8 +116,12 @@ function openPreviewModal(contentJson, html) {
             if (!resp.ok) throw new Error('Status ' + resp.status);
             const blob = await resp.blob();
             const disposition = resp.headers.get('Content-Disposition') || '';
-            const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
-            const filename = match ? decodeURIComponent(match[1]) : 'CV.pdf';
+            // Prefer the RFC 5987 filename*=UTF-8''... parameter (percent-encoded, unambiguous) over the
+            // plain filename="..." one — Spring emits both, but the plain one is a quoted-printable
+            // (=?UTF-8?Q?...?=) fallback for legacy user agents, not something meant to be read literally.
+            const starMatch = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+            const plainMatch = disposition.match(/filename="?([^";]+)"?/i);
+            const filename = starMatch ? decodeURIComponent(starMatch[1]) : (plainMatch ? plainMatch[1] : 'CV.pdf');
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;

@@ -47,6 +47,8 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         void onCvPill(VacancyEntity vacancy);
         /** Tap on the score pill of a not-yet-scored vacancy — request webapp-side scoring. */
         void onRequestScore(VacancyEntity vacancy);
+        /** Long-press menu "Reload" — pulls this vacancy's current data straight from the webapp. */
+        void onReload(VacancyEntity vacancy);
     }
 
     // Pill colors mirror the webapp (vacancies.css).
@@ -415,21 +417,14 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             Context ctx = itemView.getContext();
             boolean marked = Boolean.TRUE.equals(v.marked);
             String[] options = {
-                ctx.getString(R.string.action_apply),
-                ctx.getString(R.string.action_dismiss),
-                ctx.getString(R.string.action_open_url),
-                ctx.getString(marked ? R.string.action_unmark : R.string.action_mark)
+                ctx.getString(marked ? R.string.action_unmark : R.string.action_mark),
+                ctx.getString(R.string.action_reload)
             };
             new android.app.AlertDialog.Builder(ctx)
                 .setTitle(v.title)
                 .setItems(options, (dialog, which) -> {
-                    if (which == 0) actionListener.onApply(v);
-                    else if (which == 1) actionListener.onDismiss(v);
-                    else if (which == 2 && v.url != null) {
-                        ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(v.url)));
-                    } else if (which == 3) {
-                        actionListener.onMark(v, !marked);
-                    }
+                    if (which == 0) actionListener.onMark(v, !marked);
+                    else if (which == 1) actionListener.onReload(v);
                 })
                 .show();
         }

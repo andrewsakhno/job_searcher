@@ -127,17 +127,15 @@ createApp({
                 <td class="${ageClass}">
                     <a href="${escapeAttr(job.url)}" target="_blank" rel="noopener noreferrer" class="fw-semibold text-decoration-none">${escapeHtml(job.title)}</a>
                     <button type="button" class="title-filter-btn title-exclude-btn ms-1" data-title="${escapeAttr(job.title)}" title="Exclude">&#10007;</button>
+                    ${job.salary ? `<div class="mt-1"><span class="badge bg-success salary-badge">${escapeHtml(job.salary)}</span></div>` : ''}
+                    ${job.duplicateOf ? `<div class="mt-1"><a href="/vacancy?id=${escapeAttr(job.duplicateOf)}" class="badge bg-warning text-dark text-decoration-none">дубликат</a></div>` : ''}
                 </td>
                 <td class="clickable-company" data-company="${escapeAttr(job.company || '')}"><span class="company-badge">${escapeHtml(job.company || '')}</span></td>
                 <td class="clickable-location" data-location="${escapeAttr(job.location || '')}"><span class="location-badge">${escapeHtml(job.location || '')}</span></td>
-                <td>
-                    ${job.salary ? `<span class="badge bg-success salary-badge">${escapeHtml(job.salary)}</span>` : '<span class="text-muted small">—</span>'}
-                </td>
                 <td><span class="badge bg-secondary">${escapeHtml(job.source)}</span></td>
                 <td class="skills-cell">
                     ${job.skills ? `<span>${job.skills.split(',').map(s => `<span class="badge bg-light text-dark border skill-badge clickable-skill" data-skill="${escapeAttr(s.trim())}">${escapeHtml(s.trim())}</span>`).join('')}</span>` : '<span class="text-muted small">—</span>'}
                 </td>
-                <td>${job.duplicateOf ? `<a href="/vacancy?id=${escapeAttr(job.duplicateOf)}" class="badge bg-warning text-dark text-decoration-none">дубликат</a>` : ''}</td>
                 <td>
                     <input type="text" class="form-control form-control-sm recruiter-input" value="${escapeAttr(job.recruiter || '')}" data-id="${escapeAttr(job.jobId)}" data-original-value="${escapeAttr(job.recruiter || '')}" placeholder="Agency / recruiter..." style="min-width:130px">
                 </td>

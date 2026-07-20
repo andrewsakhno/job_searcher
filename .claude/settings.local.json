@@ -427,7 +427,11 @@
       "Bash(xxd)",
       "Bash(sqlite3 -readonly /c/Users/asakh/AppData/Local/Temp/claude/E--projects-IdeaProjects-job-searcher/28f0b579-6e9f-49cb-a24e-8f5c667ca09a/scratchpad/job_searcher_check.db 'SELECT MAX\\(discovered_at\\) FROM vacancies;')",
       "Bash(sqlite3 -readonly /c/Users/asakh/AppData/Local/Temp/claude/E--projects-IdeaProjects-job-searcher/28f0b579-6e9f-49cb-a24e-8f5c667ca09a/scratchpad/job_searcher_check.db 'SELECT COUNT\\(*\\) FROM vacancies WHERE job_id='\\\\''rocketjobs-500b7f0c-63b1-431b-ab36-e47821198627'\\\\'';')",
-      "Bash(sqlite3 -readonly /c/Users/asakh/AppData/Local/Temp/claude/E--projects-IdeaProjects-job-searcher/28f0b579-6e9f-49cb-a24e-8f5c667ca09a/scratchpad/job_searcher_check.db 'SELECT MAX\\(discovered_at\\) FROM vacancies; SELECT COUNT\\(*\\) FROM vacancies WHERE job_id='\\\\''rocketjobs-500b7f0c-63b1-431b-ab36-e47821198627'\\\\'';')"
+      "Bash(sqlite3 -readonly /c/Users/asakh/AppData/Local/Temp/claude/E--projects-IdeaProjects-job-searcher/28f0b579-6e9f-49cb-a24e-8f5c667ca09a/scratchpad/job_searcher_check.db 'SELECT MAX\\(discovered_at\\) FROM vacancies; SELECT COUNT\\(*\\) FROM vacancies WHERE job_id='\\\\''rocketjobs-500b7f0c-63b1-431b-ab36-e47821198627'\\\\'';')",
+      "Bash(./mvnw.cmd -q compile)",
+      "Bash(mvn -q -o compile)",
+      "mcp__idea__get_file_problems",
+      "mcp__idea__build_project"
     ]
   },
   "enabledMcpjsonServers": [

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.content.res.Configuration;
 import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Bundle;
@@ -23,7 +24,9 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.fragment.app.Fragment;
 
 import com.google.android.material.bottomnavigation.BottomNavigationView;
@@ -57,6 +60,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
         setContentView(R.layout.activity_main);
 
         applyWindowInsets();
+        applyStatusBarIconAppearance();
         requestNotificationPermission();
 
         tvSyncStatus = findViewById(R.id.tv_sync_status);
@@ -145,6 +149,19 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), bars.bottom);
             return insets;
         });
+    }
+
+    /**
+     * Material3 DayNight doesn't set {@code windowLightStatusBar} on its own once insets are
+     * handled manually, so on a light background the status-bar icons stayed light-on-light
+     * (effectively invisible). Match icon color to the current night mode instead.
+     */
+    private void applyStatusBarIconAppearance() {
+        boolean nightMode = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        controller.setAppearanceLightStatusBars(!nightMode);
     }
 
     /** Android 13+ requires runtime consent before any notification (incl. new-vacancies alerts) can show. */
