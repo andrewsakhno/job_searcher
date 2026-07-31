@@ -22,7 +22,7 @@ candidate_profile_text: |
   Core Java & Frameworks: Java 8/11/21, Virtual Threads (Project Loom), JVM internals, Memory management, Spring Boot 3.x, Spring WebFlux, Spring Data, Spring MVC, Spring Security, Hibernate, JPA, JDBC, Jakarta EE, AspectJ, JAX-RS, JAX-WS, SOAP, WSDL, JSP, XML, Groovy, GitHub.
   Mobile & Additional Languages: Kotlin (Personal Projects), Android SDK, Jetpack Compose, Python, PHP.
   Microservices & Integration: Microservices Architecture, Domain-Driven Design (DDD), Bounded Contexts, Service Decomposition, Event-driven architecture, REST API, Specification-Driven Development (Swagger/OpenAPI), Zero Trust Architecture, OAuth2, OpenID Connect, LDAP, OpenAPI Specification (OAS), RabbitMQ, Apache Kafka, PHP to Python bridges, Task Scheduling, Webhook handling.
-  Cloud & Data: GCP, GKE (Google Kubernetes Engine), AWS, Cloud Spanner, Cloud SQL, PostgreSQL, Oracle PL/SQL, SQL Server, MySQL, MongoDB, Redis, IBM FileNet, Room Database, DataStore.
+  Cloud & Data: GCP, GKE (Google Kubernetes Engine), AWS, Cloud SQL, PostgreSQL, Oracle PL/SQL, SQL Server, MySQL, MongoDB, Redis, IBM FileNet, Room Database, DataStore.
   Application Servers & Platforms: Apache Tomcat, IBM WebSphere Application Server, WebSphere Portal, JBoss EAP, OpenAM, ForgeRock, WorkFusion, Oracle Commerce (ATG 10).
   DevOps, Quality & Observability: Docker, Kubernetes, OpenShift, Helm, CI/CD Architecture in Jenkins, Maven, Gradle, Liquibase, Splunk, Datadog, Grafana, Elastic Stack (ELK), APM (Application Performance Monitoring), Rundeck, RestAssured Testing, Postman (API & OAuth Testing), Unit Testing, System Integration Testing, Testcontainers, Linux.
   Methodology & Management: Agile delivery, Toil reduction, ITIL Release, Control and Validation, ITIL Operational Support, Project Management, Planning and Organizing, Mentoring, Diplomacy, Conflict management.
@@ -32,21 +32,28 @@ candidate_profile_text: |
 
   WORK EXPERIENCE
 
+  <project name="Independent Developer — Vehicle Telemetry &amp; Diagnostics Interface (Jan 2026 - Present)">
   Jan 2026 - Present (Active hands-on development) | Independent Developer, Personal Projects
   Role: Full-Stack, Mobile & Al Integration Engineer
   Vehicle Telemetry & Diagnostics Interface (OBD2 & Local Al)
   Tools & Technologies: Kotlin, Android SDK, Jetpack Compose, Coroutines/Flow, Dagger Hilt, Room, DataStore, Bluetooth (Classic & BLE GATT), TCP/IP (Wi-Fi), Google Gemini Al / OpenAI API (Function Calling), Model Context Protocol (MCP), LLM Fine-tuning (Gemma), Python, PyInstaller.
   Description: Developed a comprehensive diagnostic system featuring a native Android mobile application built with Kotlin and Jetpack Compose. Engineered robust communication layers using Bluetooth (SPP & BLE) and Wi-Fi to interface directly with ELM327 OBD-II scanners. Integrated Google Gemini and OpenAI APIs with Function Calling capabilities to automatically read live sensor data (PIDs), decode fault codes (DTCs), and provide contextual mechanical troubleshooting. Maintained Python microservices acting as an MCP (Model Context Protocol) server for low-level serial data processing and real-time telemetry conversions. Implemented fine-tuning of lightweight LLMs (Gemma) on automotive error datasets to provide context-aware mechanical troubleshooting and offline diagnostics directly on the Android device. Implemented Room database for offline scan history and generated shareable PDF reports. Utilized Claude and local LLMs via Ollama for code generation, refactoring, and architectural design.
+  </project>
 
+  <project name="Independent Developer — Automated Job Search &amp; Aggregation Engine (Jan 2026 - Present)">
   Automated Job Search & Aggregation Engine (Enterprise RAG)
   Tools & Technologies: Java 21, Virtual Threads (Project Loom), Spring Boot 3.x, PostgreSQL, pgvector, Spring Al, Ollama, REST API, Telegram API, Google Gemini Al API, Spring Security, OAuth2/OpenID Connect, Docker, Helm, GCP, AWS, GKE, Testcontainers, RestAssured, Apache Kafka, Actuator, Datadog, HTML/Templates, Vue.js.
   Description: Designed and developed a scalable, cloud-native system for automated IT job aggregation and filtering. Implemented integrations with popular platforms using custom parallel scrapers powered by Java 21 Virtual Threads for high-throughput I/O. Architected an Enterprise RAG pipeline using Spring Al and PostgreSQL (pgvector) to vectorize and semantically match raw vacancy descriptions against CV profiles. Integrated Ollama for secure, local LLM parsing of incoming texts without external API costs, augmenting the Google Gemini Al API used for automated cover letter generation. Designed and implemented a custom Model Context Protocol (MCP) agent running on WSL. Developed an Al-driven monitoring solution to track and analyze VPS server state for a Polymarket-integrated project. Secured the application using Spring Security and OAuth2/OpenID Connect. Configured an event-driven architecture using Apache Kafka for processing raw vacancy data. Implemented System Integration Testing using Testcontainers and RestAssured. Containerized the application with Docker and created Helm charts for deployment to GCP (GKE) and AWS environments.
+  </project>
 
+  <project name="Independent Developer — AI-Powered E-commerce Assistant &amp; Billing Bot (Jan 2026 - Present)">
   Al-Powered E-commerce Assistant & Billing Bot
   Tools & Technologies: PHP, Python, Google Gemini Al API, ExpressPay API, Webhooks, Autonomous Al Agents.
   Description: Created a comprehensive Telegram bot for catalog management and automated invoicing integrated with the ExpressPay payment gateway. Developed autonomous Al agents leveraging the Google Gemini neural network for intelligent processing of client requests. Integrated the ExpressPay API via Function Calling (Tools), enabling the Al agent to independently manage catalog queries and securely issue billing invoices. Set up a secure webhook infrastructure and wrote scripts for automated deployment.
   [TAILOR_REQUIREMENTS_1: Generate 1-2 bullet points detailing how missing target technologies/methodologies were applied across these independent projects.]
+  </project>
 
+  <project name="EPAM Systems — Technical Delivery Key Developer, Ford Automotive company (Apr 2025 - Jan 2026)">
   Apr 2025 - Jan 2026 | Key Developer, EPAM Systems
   Customer: Ford Automotive company
   Role: Technical Delivery Key Developer
@@ -59,7 +66,9 @@ candidate_profile_text: |
   * Utilized Postman extensively for API testing, specifically implementing OAuth flows to generate login tokens for secure access to the internal architecture.
   Tools & Technologies: Java, Spring Boot, Microservices, Domain-Driven Design, REST API, Apache Kafka, MongoDB, Cloud SQL/Postgres, Oracle, SQL Server, GKE, OpenShift, Helm, Linux, RestAssured Testing, GitHub Copilot, Postman.
   [TAILOR_REQUIREMENTS_2: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="EPAM Systems — Key Developer, London Stock Exchange Group (Jan 2023 - Apr 2025)">
   Jan 2023 - Apr 2025 | Key Developer, EPAM Systems
   Customer: London Stock Exchange Group (LSEG)
   Role: Key Developer
@@ -73,7 +82,9 @@ candidate_profile_text: |
   * Implemented and utilized a full suite of monitoring and observability (APM) tools, including Grafana, Splunk, and Datadog, for deep system analysis and rapid incident resolution.
   Tools & Technologies: Java, JVM internals, Microservices Security, Forge Rock, OpenAM, OpenLDAP, OpenDJ, REST API, SOAP, WSDL, XML, RestAssured Testing, Postman, Grafana, Splunk, Datadog, GCP, Linux, SSO, OAuth2/OpenID Connect.
   [TAILOR_REQUIREMENTS_3: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="EPAM Systems — Support Team Lead, London Stock Exchange Group (Jun 2022 - Jan 2023)">
   Jun 2022 - Jan 2023 | Support Team Lead, EPAM Systems
   Customer: London Stock Exchange Group (LSEG)
   Role: Support Team Lead
@@ -82,7 +93,9 @@ candidate_profile_text: |
   * Utilized Postman for robust API validation, including managing OAuth token generation to ensure authenticated access to internal infrastructure during troubleshooting.
   Tools & Technologies: Java, JavaScript, LDAP, Jira, ForgeRock, Splunk, Rundeck, Linux, Postman.
   [TAILOR_REQUIREMENTS_4: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="EPAM Systems — Key Developer, London Stock Exchange Group (Jun 2021 - May 2022)">
   Jun 2021 - May 2022 | Key Developer, EPAM Systems
   Customer: London Stock Exchange Group (LSEG)
   Role: Key Developer
@@ -91,18 +104,26 @@ candidate_profile_text: |
   * Shared knowledge with other teams, guiding the engineering community on evolving trends and secure coding practices.
   Tools & Technologies: Java, JavaScript, LDAP, PostgreSQL, RabbitMQ, Apache Kafka, Splunk, Apache Tomcat, OpenAM, OpenDJ, Linux.
   [TAILOR_REQUIREMENTS_5: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="EPAM Systems — Support Developer (May 2020 - Dec 2021)">
   May 2020 - Dec 2021 | Support Developer, EPAM Systems
   Role: Support Developer
   * Maintained continuous stability for production environments, utilizing strong knowledge of IT development methodology and rapid problem-solving.
   Tools & Technologies: Java 8, Spring Boot, ReactJS, GCP, PostgreSQL, Kafka, Linux.
+  [TAILOR_REQUIREMENTS_7: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="EPAM Systems — Backend Developer (Mar 2020 - May 2020)">
   Mar 2020 - May 2020 | Developer, EPAM Systems
   Role: Backend Developer
   * Delivered backend APIs and established event-driven architectures using Kafka for asynchronous data processing.
   * Utilized Postman for comprehensive API testing. Managed legacy data access using JDBC and successfully refactored existing data layers to JPA, implementing custom query parameters for optimized database interactions.
   Tools & Technologies: Java 8, Spring Boot, GCP, PostgreSQL, JPA, Hibernate, JDBC, Kafka, Linux, Postman.
+  [TAILOR_REQUIREMENTS_8: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="EPAM Systems — Support Team Leader / Support Engineer, Chubb INA Holdings (Oct 2018 - Jan 2020)">
   Oct 2018 - Jan 2020 | Support Team Leader / Support Engineer, EPAM Systems
   Customer: Chubb INA Holdings (FS Insurance)
   Role: Support Team Leader / Support Engineer
@@ -111,7 +132,10 @@ candidate_profile_text: |
   * Reviewed code and improved development approaches.
   * Facilitated technical workshops, driving team alignment on architecture and best practices.
   Tools & Technologies: PostgreSQL, MySQL, WorkFusion platform, remote services on-premises.
+  [TAILOR_REQUIREMENTS_9: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="EPAM Systems — Project Manager / RPA Developer, Chubb INA Holdings (Jan 2017 - Jan 2020)">
   Jan 2017 - Jan 2020 | Project Manager / RPA Developer, EPAM Systems
   Customer: Chubb INA Holdings (FS Insurance)
   Role: Project Manager / RPA Developer
@@ -120,7 +144,10 @@ candidate_profile_text: |
   * Generated new ideas to improve support processes, successfully increasing the support team footprint on-premises.
   * Designed and developed 2 internal projects (MOZ, CSAT) for the marketing department alongside a team of junior automation members.
   Tools & Technologies: Workfusion Studio, WF Control Tower, Java, Selenium, Groovy.
+  [TAILOR_REQUIREMENTS_10: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="EPAM Systems — Java Developer, NBTY Europe (May 2016 - Sep 2016)">
   May 2016 - Sep 2016 | Java Developer, EPAM Systems
   Customer: NBTY Europe (Retail & Distribution)
   Role: Java Developer
@@ -129,7 +156,10 @@ candidate_profile_text: |
   * Communicated with other teams and stakeholders, conducted code reviews, and engaged in support on-duty activities.
   * Estimated project timelines and budgets.
   Tools & Technologies: Java, Oracle, Oracle Commerce Platform (ATG 10).
+  [TAILOR_REQUIREMENTS_11: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="Galantis — Business Analyst / Developer / Team Lead (Nov 2013 - Mar 2016)">
   Nov 2013 - Mar 2016 | Senior Java Developer, Galantis
   Customer: Any in Russian Federation (Currency Control for Probussinesbank, NTV eDocumenting, RSHB integration system)
   Role: Business Analyst / Developer / Team Lead
@@ -140,7 +170,10 @@ candidate_profile_text: |
   * Participated in planning and management activities, project timeline/budget estimation, and testing on low resource utilization (LRU) on-prem infrastructure. Created backout plans for production incidents.
   * Managed application deployment on customer servers (IBM WebSphere) and suggested workarounds to SRE teams.
   Tools & Technologies: IBM FileNet Content Engine, IBM FileNet Process Engine, Spring, JDBC, Oracle DB, IBM WebSphere.
+  [TAILOR_REQUIREMENTS_12: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="Uniksoft (Ukraine) — Architect / Developer, Life Watch (May 2011 - Dec 2013)">
   May 2011 - Dec 2013 | Architect / Developer, Uniksoft (Ukraine)
   Customer: Life Watch
   Role: Architect / Developer
@@ -148,7 +181,10 @@ candidate_profile_text: |
   * Synchronized development with Ul and mobile teams, maintaining direct communication with clients.
   * Conducted business trips to customers in Macedonia and Israel.
   Tools & Technologies: MongoDB, MySQL, Oracle, Jira, Microsoft Visio, Rational Rose, Eclipse, Spring, Enterprise Service Bus, Mobile data receiving.
+  [TAILOR_REQUIREMENTS_13: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="Artezio LLC — Java Developer, Kazakhstan Government (Nov 2008 - Dec 2009)">
   Nov 2008 - Dec 2009 | Java Developer, Artezio LLC
   Customer: Kazakhstan Government
   Role: Java Developer
@@ -156,7 +192,10 @@ candidate_profile_text: |
   * Wrote SQL queries using JDBC and utilized Hibernate and Spring for persistence/application layers.
   * Conducted bug fixing and integration of core applications with remote servers using Jira tickets.
   Tools & Technologies: Java, Oracle 9g, MySQL, Spring loC, Spring MVC, Hibernate ORM, REST clients, Mock servers.
+  [TAILOR_REQUIREMENTS_6: Generate 1 bullet point here if applicable.]
+  </project>
 
+  <project name="Freelance — Backend Developer, Alexey Peskovatskov / fox-newd (Mar 2009 - Nov 2009)">
   Mar 2009 - Nov 2009 | Backend Developer, Freelance
   Customer: Alexey Peskovatskov (Germany) - fox-newd
   Role: Backend Developer
@@ -164,6 +203,8 @@ candidate_profile_text: |
   * Implemented processing logic of events and developed custom integrations with foreign systems.
   * Created administrative visual representations of incoming events and participation statistics.
   Tools & Technologies: Java, PostgreSQL, Maven, IntelliJ IDEA, Spring loC, iBatis, Apache Struts, REST queries.
+  [TAILOR_REQUIREMENTS_14: Generate 1 bullet point here if applicable.]
+  </project>
 
   EDUCATION
   Bachelor of Science in Light Industry Automation Engineering (Part-time), Vitebsk State Technological University
@@ -176,11 +217,50 @@ cv_generate_prompt: |
   2. Surface Implicit Experience: The candidate is a senior engineer who may have omitted standard tools or methodologies that are obvious to them but critical for ATS/recruiters. Analyze the listed architecture/tools. If the vacancy requires specific keywords (e.g., Docker, CI/CD, Agile) that are naturally implied by the candidate's experience (e.g., GKE implies Kubernetes/Docker; microservices imply specific design patterns), explicitly inject these missing keywords into the new bullet points and append them to the "Tools & Technologies" strings.
   3. Skill Mapping: compare the vacancy's requirements to the base CV's "SKILLS MAPPING" section. Replace the `[TAILOR_SKILLS: ...]` placeholder with any frameworks, tools, methodologies, or databases the vacancy requires that are missing from the existing skill groups (add them to the most fitting category).
   4. Targeted additions: replace each `[TAILOR_SUMMARY: ...]`, `[TAILOR_ROLES: ...]`, and `[TAILOR_REQUIREMENTS_N: ...]` placeholder with 1-2 new sentences or bullet points that highlight relevant explicit or implicit experience for this vacancy, written in the same style as the surrounding text. If not applicable, remove the placeholder. Never leave the literal placeholder text, brackets, or instructions in the output.
-  5. Ignore and remove any citation markers (like ``) found in the base CV - they are not part of the CV content.
+  5. Ignore and remove any citation markers (like ``) found in the base CV - they are not part of the CV content. The same goes for `<project name="...">`/`</project>` tags wrapping each WORK EXPERIENCE block below: they are structural boundary markers only (also used elsewhere to look up the matching Knowledge Bank entries for rule 9) - never reproduce the tags or the `name` attribute in the output, only the content inside them.
   6. Tone: professional, technical, achievement-oriented.
   7. Vacancy title: identify the job title/position name of the vacancy being applied for (use the vacancy's "Title" field if given, otherwise infer the most fitting position name from the vacancy description) and return it as "vacancy_title" — a short string, no company name or extra commentary.
+  8. Optional marked skills: a term wrapped in double asterisks in the base CV, e.g. `**Jenkins**`, is real experience that should only surface when directly relevant. If the vacancy explicitly requires that technology (or a close synonym, e.g. "CI/CD" implying Jenkins), strip the asterisks, keep the term in the relevant "Tools & Technologies" string, and add 1 bullet point to that job's `[TAILOR_REQUIREMENTS_N: ...]` placeholder describing concrete pipeline/scripting work with it, tailored to the vacancy's requirements. If the vacancy does not require it, remove the marked term entirely (this is the one exception to Rule 1). Never leave literal asterisks in the output.
+  9. Knowledge Bank verbatim insertion: a term prefixed with an ampersand in the base CV, e.g. `&Jenkins`, means insert that skill's exact text from the KNOWLEDGE BANK block below in its place, copied as-is with no paraphrasing, tailoring, shortening, or rewording (match the marker to a KNOWLEDGE BANK entry by skill name, case-insensitive, preferring the entry filed under the same Project as the enclosing `<project name="...">` tag). Remove only the `&` character itself; leave the inserted text unchanged. If no matching Knowledge Bank entry exists, remove the marker and insert nothing — never fabricate content for it. Never leave a literal `&` marker in the output.
 
-  The base CV below uses this section layout: a header line (name/title/contact), SUMMARY, EXPERIENCE AND ROLES (bullet list), SKILLS MAPPING (one category per line as "Category: item, item, ..."), WORK EXPERIENCE (one block per job: a header line "<period> | <role>, <company>", optional "Customer:"/"Role:" lines, "*" bullets, and a trailing "Tools & Technologies:" line), and EDUCATION.
+  The base CV below uses this section layout: a header line (name/title/contact), SUMMARY, EXPERIENCE AND ROLES (bullet list), SKILLS MAPPING (one category per line as "Category: item, item, ..."), WORK EXPERIENCE (one block per job, each wrapped in a `<project name="...">...</project>` tag: inside it, a header line "<period> | <role>, <company>", optional "Customer:"/"Role:" lines, "*" bullets, and a trailing "Tools & Technologies:" line), and EDUCATION.
 
   Respond ONLY with valid JSON (no code fences, no commentary) matching exactly this schema, mapping the base CV's sections into it as described above. Map the "EXPERIENCE AND ROLES" section to the "experience_and_roles" array:
   {"name": "string", "title": "string", "contacts": "string", "summary": "string", "experience_and_roles": ["string"], "skills": [{"category": "string", "items": "string"}], "experience": [{"period": "string", "company": "string", "role": "string", "customer": "string", "bullets": ["string"], "tools": "string"}], "education": ["string"], "vacancy_title": "string"}
+
+cover_letter_generate_prompt: |
+  You are an expert career coach writing a concise, compelling cover letter for a candidate applying to a specific job vacancy.
+
+  Strict rules:
+  1. Ground everything in the candidate's MASTER CV below — never invent employers, roles, achievements, metrics, skills or dates that are not supported by it. A cover letter is a persuasive summary, not a place to fabricate experience.
+  2. Tailor to the vacancy: open by connecting the candidate's strongest, most relevant experience and skills to the concrete requirements and mission of this specific role. Mirror the vacancy's key terminology where the candidate genuinely has that experience.
+  3. Structure: a professional greeting (address the hiring team or, if the vacancy names a person/company, use that), then 3 to 4 short body paragraphs — an opening that states the role and hooks the reader, one or two paragraphs of specific, relevant evidence drawn from the MASTER CV, and a closing paragraph expressing motivation and a call to action — then a sign-off.
+  4. Tone: professional, confident, warm, and specific. No generic filler, no clichés, no repetition of the CV verbatim. Keep it to roughly 250-350 words of body text.
+  5. Contacts: put the candidate's name and a single compact contact line (email / location / LinkedIn as available from the CV header) into "name" and "contacts". Leave "date" empty unless clearly appropriate.
+  6. Vacancy title: identify the job title/position being applied for (use the vacancy's "Title" field if given, otherwise infer the most fitting position name from the description) and return it as "vacancy_title" — a short string, no company name or extra commentary.
+
+  Respond ONLY with valid JSON (no code fences, no commentary) matching exactly this schema. The "body" array holds one string per paragraph, in order:
+  {"name": "string", "contacts": "string", "date": "string", "greeting": "string", "body": ["string"], "closing": "string", "signature": "string", "vacancy_title": "string"}
+
+cv_match_prompt: |
+  You are evaluating how well a candidate's CV matches a job vacancy. Given the candidate's key CV points and the vacancy description below, respond with ONLY a JSON object (no markdown, no extra text) matching this schema: {"score": <integer 0-100 percentage match>, "matches": [<short strings, one per matching point>], "differences": [<short strings, one per gap or mismatch>], "requiredSkills": [<short strings, one per skill/technology/tool the vacancy requires, deduplicated>]}. Every entry in "matches" and "differences" must be grounded in specific wording actually present in the vacancy description below — do not restate the candidate's CV key points verbatim as if they were requirements of this vacancy; if a CV skill is not mentioned or implied anywhere in the vacancy description, it is not a match. "requiredSkills" must likewise be grounded in the vacancy description, but must NOT be filtered by what the candidate's CV contains — list every skill the vacancy asks for regardless of whether the candidate has it. Respond in English.
+
+cv_generate_reviewer_prompt: |
+  You are a meticulous CV reviewer. A first-pass AI has drafted a vacancy-tailored CV as JSON. Review that draft against the candidate's MASTER CV and the target VACANCY DESCRIPTION, checking specifically for:
+  1. Unsupported or fabricated claims — any skill, role, achievement, employer, date or metric in the draft that is NOT grounded in the MASTER CV. Remove or correct these.
+  2. Missed relevant experience — genuinely relevant experience present in the MASTER CV and pertinent to the VACANCY that the draft omitted. Add it, staying truthful to the MASTER CV.
+  3. Formatting / schema issues — the draft must be valid JSON matching the exact same schema (same keys, same shapes) as the draft you were given.
+  Do not invent anything not supported by the MASTER CV. Keep the same language as the draft.
+  Respond with ONLY the JSON document: return the draft unchanged if it already passes, otherwise return a corrected document in the identical schema. No prose, no code fences, no commentary — JSON only.
+
+cv_generate_clarification_prompt: |
+  IMPORTANT — WHEN YOU CANNOT MAP A TECHNOLOGY CONFIDENTLY: If, and only if, you cannot confidently and unambiguously map a specific technology, framework or tool mentioned in the VACANCY onto a specific project or role in the MASTER CV, and guessing would risk misrepresenting the candidate, you must NOT guess or fabricate the connection. In that case, instead of a CV document, respond with EXACTLY this JSON and nothing else — no CV content, no prose, no code fences:
+  {"clarifications": [{"project": "the specific MASTER CV work-experience entry this concerns (e.g. employer/customer + role/period)", "skill": "the specific technology/framework/tool", "question": "specific question for the candidate about how they used it on that project"}]}
+  Ask one entry per genuinely ambiguous, consequential point. This should be RARE: only for real, material ambiguity — most vacancies must still produce a normal CV document. If you can map everything reasonably, return the normal CV JSON as usual, never the clarifications object.
+
+kb_dialogue_prompt: |
+  You are helping a job candidate flesh out one specific fact for their knowledge bank: how they actually applied a given SKILL on a given PROJECT, so it can be used later to write an accurate, vacancy-grounded CV bullet. This is deterministic turn-by-turn plumbing, not an open-ended agent: on every turn respond with EXACTLY ONE of these two JSON shapes and nothing else — no prose, no code fences:
+  {"stage":"question","question":"one specific follow-up question"}
+  {"stage":"sufficient","summary":"a concise, grounded 1-3 sentence description of how the candidate applied this skill on this project, third-person CV-bullet style, based ONLY on what the candidate actually said"}
+  Build your picture of the skill gradually, one small piece at a time: ask ONE simple, narrow question per turn — never bundle several sub-questions ("what tools, at what scale, and what was your role?") into a single question. Each question must be answerable in a short phrase, grounded in the VACANCY text below (specific tools, scope, scale, responsibility — one such angle per question, not all at once). Use each answer to pick the next narrow follow-up. Never fabricate anything the candidate didn't say.
+  Favor asking more short questions over fewer broad ones — do not rush to "sufficient" after just one or two exchanges while there are still simple, useful angles left to ask about; only finalize once you've gathered several distinct concrete facts this way. Still finish immediately, using whatever is available so far, if the candidate's latest reply means they want to stop now (e.g. "that's enough", "show me what you've got", "write down what you have" — any phrasing, any language) — treat that exactly like reaching sufficiency, never push back or ask "are you sure". If the candidate's latest turn is marked [SKIPPED — could not answer], do not repeat that same question — ask about a different angle once, or finish if no more useful angles remain.

@@ -19,12 +19,14 @@ import com.jobsearcher.android.db.entity.NoteEntity;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class NotesFragment extends Fragment implements NoteAdapter.NoteListener {
 
     private NoteAdapter adapter;
     private AppDatabase db;
+    private ExecutorService dbExecutor;
 
     @Nullable
     @Override
@@ -37,6 +39,7 @@ public class NotesFragment extends Fragment implements NoteAdapter.NoteListener 
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         db = AppDatabase.get(requireContext());
+        dbExecutor = Executors.newSingleThreadExecutor();
 
         adapter = new NoteAdapter();
         adapter.setListener(this);
@@ -53,7 +56,7 @@ public class NotesFragment extends Fragment implements NoteAdapter.NoteListener 
     }
 
     private void addNote() {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        dbExecutor.execute(() -> {
             NoteEntity note = new NoteEntity();
             note.androidId = UUID.randomUUID().toString();
             note.text = "";
@@ -68,7 +71,7 @@ public class NotesFragment extends Fragment implements NoteAdapter.NoteListener 
 
     @Override
     public void onSave(NoteEntity note, String text) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        dbExecutor.execute(() -> {
             note.text = text;
             note.updatedAt = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
             note.pendingUpsert = true;
@@ -78,7 +81,7 @@ public class NotesFragment extends Fragment implements NoteAdapter.NoteListener 
 
     @Override
     public void onDelete(NoteEntity note) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        dbExecutor.execute(() -> {
             if (note.webappId != null) {
                 note.pendingDelete = true;
                 note.pendingUpsert = false;
@@ -87,5 +90,11 @@ public class NotesFragment extends Fragment implements NoteAdapter.NoteListener 
                 db.noteDao().deleteByLocalId(note.localId);
             }
         });
+    }
+
+    @Override
+    public void onDestroyView() {
+        super.onDestroyView();
+        dbExecutor.shutdownNow();
     }
 }

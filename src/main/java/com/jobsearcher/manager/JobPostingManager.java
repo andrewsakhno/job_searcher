@@ -38,6 +38,12 @@ public class JobPostingManager {
         return repository.existsByMarkedTrue();
     }
 
+    /** Every vacancy the user has applied to ({@code appliedAt} set), newest application first — for the `/applications` page. */
+    @Transactional(readOnly = true)
+    public List<JobPosting> findApplied() {
+        return repository.findByAppliedAtIsNotNullOrderByAppliedAtDesc();
+    }
+
     public JobPosting save(JobPosting job) {
         return repository.save(job);
     }
@@ -109,6 +115,11 @@ public class JobPostingManager {
         return archivedRepository.findJobIdsArchivedSince(since);
     }
 
+    /** Every jobId currently in {@code job_postings} — full reconciliation list for Android sync. */
+    public List<String> findAllJobIds() {
+        return repository.findAllJobIds();
+    }
+
     public List<String> findDistinctLocations(String keyword) {
         return repository.findDistinctLocations(keyword);
     }
@@ -129,7 +140,4 @@ public class JobPostingManager {
         return repository.findActiveSkillTokens();
     }
 
-    public List<String> findSkillTokensDiscoveredSince(java.time.LocalDateTime since) {
-        return repository.findSkillTokensDiscoveredSince(since);
-    }
 }

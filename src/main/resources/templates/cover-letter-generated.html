@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title th:text="${letter.name != null ? letter.name + ' — Cover Letter' : 'Cover Letter'}">Cover Letter</title>
+    <!-- Conservative CSS only (no flexbox/grid): this same template is printed to PDF by openhtmltopdf. -->
+    <style>
+        @page {
+            size: A4;
+            margin: 22mm 20mm;
+        }
+        body {
+            font-family: 'DejaVu Sans', 'Segoe UI', Arial, sans-serif;
+            font-size: 10.5pt;
+            line-height: 1.55;
+            color: #1a1a1a;
+            margin: 0 auto;
+            max-width: 720px;
+            padding: 16px;
+        }
+        .letter-name {
+            font-size: 17pt;
+            font-weight: bold;
+            letter-spacing: 0.5px;
+            margin: 0;
+        }
+        .letter-contacts {
+            font-size: 9pt;
+            color: #444444;
+            margin: 3px 0 0 0;
+        }
+        .letter-date {
+            font-size: 9.5pt;
+            color: #333333;
+            margin: 18px 0 0 0;
+        }
+        .divider {
+            border: 0;
+            border-top: 1px solid #cccccc;
+            margin: 10px 0 18px 0;
+        }
+        .letter-greeting {
+            margin: 0 0 12px 0;
+        }
+        p.letter-body {
+            margin: 0 0 11px 0;
+            text-align: justify;
+        }
+        .letter-closing {
+            margin: 18px 0 0 0;
+        }
+        .letter-signature {
+            font-weight: bold;
+            margin: 4px 0 0 0;
+        }
+    </style>
+</head>
+<body>
+
+<h1 class="letter-name" th:text="${letter.name}">Name</h1>
+<p class="letter-contacts" th:if="${letter.contacts != null and !letter.contacts.isBlank()}" th:text="${letter.contacts}">Contacts</p>
+<p class="letter-date" th:if="${letter.date != null and !letter.date.isBlank()}" th:text="${letter.date}">Date</p>
+
+<hr class="divider"/>
+
+<p class="letter-greeting" th:if="${letter.greeting != null and !letter.greeting.isBlank()}" th:text="${letter.greeting}">Dear Hiring Manager,</p>
+
+<th:block th:if="${letter.body != null and !letter.body.isEmpty()}">
+    <p class="letter-body" th:each="para : ${letter.body}" th:text="${para}">Paragraph</p>
+</th:block>
+
+<p class="letter-closing" th:if="${letter.closing != null and !letter.closing.isBlank()}" th:text="${letter.closing}">Sincerely,</p>
+<p class="letter-signature" th:if="${letter.signature != null and !letter.signature.isBlank()}" th:text="${letter.signature}">Signature</p>
+
+</body>
+</html>

@@ -41,6 +41,9 @@ public interface VacancyDao {
     @Query("SELECT * FROM vacancies WHERE job_id = :jobId LIMIT 1")
     VacancyEntity findByJobId(String jobId);
 
+    @Query("SELECT * FROM vacancies WHERE applied_at IS NOT NULL ORDER BY applied_at DESC")
+    LiveData<List<VacancyEntity>> findAppliedLive();
+
     @Query("SELECT * FROM vacancies WHERE " +
            "pending_applied_at IS NOT NULL OR pending_dismiss = 1 OR pending_recruiter IS NOT NULL")
     List<VacancyEntity> findPendingStatusUpdates();
@@ -68,6 +71,15 @@ public interface VacancyDao {
 
     @Query("UPDATE vacancies SET has_generated_cv = 1 WHERE job_id IN (:jobIds)")
     void markGeneratedCv(List<String> jobIds);
+
+    @Query("SELECT pdf_bytes FROM vacancies WHERE job_id = :jobId")
+    byte[] getPdfBytes(String jobId);
+
+    @Query("UPDATE vacancies SET pdf_bytes = :bytes WHERE job_id = :jobId")
+    void updatePdfBytes(String jobId, byte[] bytes);
+
+    @Query("SELECT job_id FROM vacancies")
+    List<String> getAllJobIds();
 
     @Query("DELETE FROM vacancies")
     void deleteAll();

@@ -14,6 +14,7 @@ import android.text.TextUtils;
 import android.view.MenuItem;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.TextView;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -34,6 +35,8 @@ import com.google.android.material.navigation.NavigationBarView;
 import com.jobsearcher.android.network.SyncManager;
 import com.jobsearcher.android.network.SyncScheduler;
 import com.jobsearcher.android.prefs.SyncPreferences;
+import com.jobsearcher.android.ui.aiassistant.AiAssistantFragment;
+import com.jobsearcher.android.ui.applications.ApplicationsFragment;
 import com.jobsearcher.android.ui.filters.FiltersFragment;
 import com.jobsearcher.android.ui.notes.NotesFragment;
 import com.jobsearcher.android.ui.settings.SettingsFragment;
@@ -72,7 +75,8 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             if (id == R.id.nav_vacancies) fragment = new VacanciesFragment();
             else if (id == R.id.nav_filters) fragment = new FiltersFragment();
             else if (id == R.id.nav_notes)   fragment = new NotesFragment();
-            else if (id == R.id.nav_settings) fragment = new SettingsFragment();
+            else if (id == R.id.nav_applications) fragment = new ApplicationsFragment();
+            else if (id == R.id.nav_ai_assistant) fragment = new AiAssistantFragment();
             if (fragment != null) {
                 getSupportFragmentManager().beginTransaction()
                     .replace(R.id.fragment_container, fragment)
@@ -81,6 +85,11 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             }
             return false;
         });
+
+        ImageButton btnSettings = findViewById(R.id.btn_settings);
+        btnSettings.setOnClickListener(v -> getSupportFragmentManager().beginTransaction()
+            .replace(R.id.fragment_container, new SettingsFragment())
+            .commit());
 
         // Initial fragment
         getSupportFragmentManager().beginTransaction()
@@ -147,6 +156,17 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
         ViewCompat.setOnApplyWindowInsetsListener(bottomNav, (v, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
             v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), bars.bottom);
+            return insets;
+        });
+
+        // Edge-to-edge (forced on target SDK 35) makes the decor stop fitting system windows on
+        // its own, so android:windowSoftInputMode="adjustResize" no longer has anything to
+        // resize automatically. Shrink the fragment host by the IME height ourselves so on-screen
+        // content (e.g. the AI assistant's input row) isn't hidden behind the keyboard.
+        View fragmentContainer = findViewById(R.id.fragment_container);
+        ViewCompat.setOnApplyWindowInsetsListener(fragmentContainer, (v, insets) -> {
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), ime.bottom);
             return insets;
         });
     }

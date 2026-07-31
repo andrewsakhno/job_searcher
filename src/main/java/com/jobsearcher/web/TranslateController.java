@@ -1,16 +1,16 @@
 package com.jobsearcher.web;
 
 import com.jobsearcher.config.JobSearcherProperties;
+import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.RateLimiterService;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
+import com.jobsearcher.service.llm.LLMAbstractEngine;
+import com.jobsearcher.service.llm.LlmProvider;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.client.RestTemplate;
 
 import java.util.HashMap;
 import java.util.List;
@@ -22,14 +22,18 @@ public class TranslateController {
 
     private static final Logger log = LoggerFactory.getLogger(TranslateController.class);
 
-    private final JobSearcherProperties props;
-    private final RestTemplate restTemplate;
-    private final RateLimiterService rateLimiterService;
+    /** Per-request-type model override for translation — {@code "PROVIDER|MODEL"} composite (see {@link RateLimiterService#splitModelOverride}), resolved and fixed into the queue payload at enqueue time. */
+    public static final String MODEL_OVERRIDE_KEY = "translate_model_override";
 
-    public TranslateController(JobSearcherProperties props, RestTemplate restTemplate, RateLimiterService rateLimiterService) {
+    private final JobSearcherProperties props;
+    private final RateLimiterService rateLimiterService;
+    private final JsPropertyManager jsPropertyManager;
+
+    public TranslateController(JobSearcherProperties props, RateLimiterService rateLimiterService,
+                               JsPropertyManager jsPropertyManager) {
         this.props = props;
-        this.restTemplate = restTemplate;
         this.rateLimiterService = rateLimiterService;
+        this.jsPropertyManager = jsPropertyManager;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.TRANSLATE, this::runTranslate);
     }
 
@@ -54,13 +58,17 @@ public class TranslateController {
             return ResponseEntity.badRequest().body(Map.of("error", "Unknown prompt key: " + promptKey));
         }
 
-        String apiKey = translateConfig.getApiKey();
-        if (apiKey == null || apiKey.isBlank()) {
-            return ResponseEntity.internalServerError().body(Map.of("error", "GEMINI_API_KEY not configured"));
-        }
-
         log.info("Translate: promptKey={}, textLength={}", promptKey, text.length());
-        String id = rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.TRANSLATE, Map.of("text", text, "promptKey", promptKey));
+        String[] override = RateLimiterService.splitModelOverride(
+                jsPropertyManager.findById(MODEL_OVERRIDE_KEY).map(JsProperty::getValue).orElse(""));
+        Map<String, String> payload = new HashMap<>();
+        payload.put("text", text);
+        payload.put("promptKey", promptKey);
+        if (!override[0].isEmpty()) {
+            payload.put("llmProvider", override[0]);
+            payload.put("llmModel", override[1]);
+        }
+        String id = rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.TRANSLATE, payload);
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
     }
 
@@ -80,38 +88,23 @@ public class TranslateController {
                 .orElse(ResponseEntity.ok(Map.of("status", "PENDING")));
     }
 
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> runTranslate(Map<String, String> payload) {
+    private Map<String, Object> runTranslate(Map<String, String> payload) throws Exception {
         String text = payload.get("text");
         String promptKey = payload.get("promptKey");
 
-        var translateConfig = props.getTranslate();
-        var promptConfig = translateConfig.getPrompts().get(promptKey);
-        String apiKey = translateConfig.getApiKey();
-
+        var promptConfig = props.getTranslate().getPrompts().get(promptKey);
         String fullPrompt = promptConfig.getText() + "\n\n" + text;
-        String url = "https://generativelanguage.googleapis.com/v1beta/models/"
-                + translateConfig.getModel() + ":generateContent?key=" + apiKey;
 
-        Map<String, Object> requestBody = Map.of(
-                "contents", List.of(Map.of("parts", List.of(Map.of("text", fullPrompt))))
-        );
+        // Provider+model override fixed into the payload at enqueue time; use it if present, else the
+        // globally-active engine. Routes through the same LLMAbstractEngine cascade as every other
+        // request type instead of a direct Gemini REST call.
+        LLMAbstractEngine engine = payload.containsKey("llmProvider")
+                ? rateLimiterService.getEngine(LlmProvider.valueOf(payload.get("llmProvider")))
+                : rateLimiterService.getEngine();
+        String model = payload.getOrDefault("llmModel", "");
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-
-        Map<String, Object> response = restTemplate.postForObject(
-                url, new HttpEntity<>(requestBody, headers), Map.class);
-        String result = extractText(response);
-        log.debug("Translate OK: {} chars → {} chars", text.length(), result.length());
+        String result = engine.submitFrom(fullPrompt, model);
+        log.debug("Translate OK: {} chars -> {} chars", text.length(), result.length());
         return Map.of("result", result);
-    }
-
-    @SuppressWarnings("unchecked")
-    private String extractText(Map<String, Object> response) {
-        var candidates = (List<Map<String, Object>>) response.get("candidates");
-        var content = (Map<String, Object>) candidates.get(0).get("content");
-        var parts = (List<Map<String, Object>>) content.get("parts");
-        return (String) parts.get(0).get("text");
     }
 }

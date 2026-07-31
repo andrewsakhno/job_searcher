@@ -74,6 +74,12 @@ public class VacancyEntity {
     @ColumnInfo(name = "has_generated_cv")
     public Boolean hasGeneratedCv;
 
+    /** Locally-cached bytes of the tailored-CV PDF, fetched on demand so a re-download needs no
+     *  network. Deliberately excluded from equals()/hashCode() below: it is a local-only cache and
+     *  must never trigger a VacancyAdapter DiffUtil row re-render. */
+    @ColumnInfo(name = "pdf_bytes")
+    public byte[] pdfBytes;
+
     /** Full field-value equality — lets VacancyAdapter's DiffUtil tell a genuinely changed row
      *  apart from an unchanged one it just needs to reposition (see VacancyAdapter.setItems). */
     @Override

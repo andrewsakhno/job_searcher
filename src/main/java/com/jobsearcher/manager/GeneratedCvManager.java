@@ -37,6 +37,7 @@ public class GeneratedCvManager {
                     existing.setStatus("OK");
                     existing.setHtmlText(null);
                     existing.setPdfBytes(null);
+                    existing.setAtsWarning(null);
                     existing.setUpdatedAt(LocalDateTime.now());
                     return existing;
                 })
@@ -46,17 +47,66 @@ public class GeneratedCvManager {
 
     /**
      * Records a generation failure as an ERROR row (no PDF, {@code errorHtml} served in place of a
-     * real CV) — but only if this vacancy has no {@code generated_cvs} row yet. A failed retry never
-     * clobbers a pre-existing row, successful or not — regeneration only replaces what's there on
-     * its own success (see {@link #upsert}), so a working CV/PDF is never lost to a later failure.
+     * real CV) — but never clobbers a <em>working</em> CV: it writes only when the vacancy has no
+     * {@code generated_cvs} row yet or the existing row's status is not {@code OK} (NULL counts as
+     * {@code OK}). A working CV/PDF is thus never lost to a later failure (regeneration replaces it
+     * only on its own success, see {@link #upsert}), while a prior {@code NEEDS_INPUT} (or earlier
+     * {@code ERROR}) row is freely overwritten by a fresh failure — the two non-OK terminal states
+     * overwrite each other, symmetric with {@link #markNeedsInput}.
      */
     @Transactional
     public void markErrorIfAbsent(String jobId, String language, String provider, String errorHtml) {
-        if (repository.findByJobId(jobId).isPresent()) return;
-        GeneratedCv cv = new GeneratedCv(jobId, language, null, provider);
+        Optional<GeneratedCv> existing = repository.findByJobId(jobId);
+        if (existing.isPresent() && isOk(existing.get().getStatus())) return;
+        GeneratedCv cv = existing.orElseGet(() -> new GeneratedCv(jobId, language, null, provider));
+        cv.setLanguage(language);
+        cv.setProvider(provider);
         cv.setStatus("ERROR");
+        cv.setContentJson(null);
         cv.setHtmlText(errorHtml);
+        cv.setPdfBytes(null);
+        cv.setAtsWarning(null);
+        cv.setPendingClarifications(null);
+        cv.setUpdatedAt(LocalDateTime.now());
         repository.save(cv);
+    }
+
+    /**
+     * Records a "needs candidate input" row (status {@code NEEDS_INPUT}, no CV content — the LLM asked
+     * clarifying questions carried in {@code pendingClarificationsJson}). Same never-clobber-a-working-CV
+     * rule as {@link #markErrorIfAbsent}: writes only when the vacancy has no row yet or the existing
+     * row's status is not {@code OK} (NULL counts as {@code OK}) — so a working CV is preserved, but a
+     * prior {@code ERROR}/{@code NEEDS_INPUT} row is overwritten by this fresh request for input.
+     */
+    @Transactional
+    public void markNeedsInput(String jobId, String language, String provider, String pendingClarificationsJson) {
+        Optional<GeneratedCv> existing = repository.findByJobId(jobId);
+        if (existing.isPresent() && isOk(existing.get().getStatus())) return;
+        GeneratedCv cv = existing.orElseGet(() -> new GeneratedCv(jobId, language, null, provider));
+        cv.setLanguage(language);
+        cv.setProvider(provider);
+        cv.setStatus("NEEDS_INPUT");
+        cv.setContentJson(null);
+        cv.setHtmlText(null);
+        cv.setPdfBytes(null);
+        cv.setAtsWarning(null);
+        cv.setPendingClarifications(pendingClarificationsJson);
+        cv.setUpdatedAt(LocalDateTime.now());
+        repository.save(cv);
+    }
+
+    /** Nulls the {@code pending_clarifications} column — called once a fresh attempt runs, whether it succeeds or asks again. No-op if the row is gone. */
+    @Transactional
+    public void clearPendingClarifications(String jobId) {
+        repository.findByJobId(jobId).ifPresent(cv -> {
+            cv.setPendingClarifications(null);
+            repository.save(cv);
+        });
+    }
+
+    /** NULL status predates the ERROR/NEEDS_INPUT states and counts as a working CV. */
+    private boolean isOk(String status) {
+        return status == null || "OK".equals(status);
     }
 
     /** Saves user-edited JSON content, keeping language/provider as-is; clears the now-stale rendered HTML/PDF. */
@@ -67,17 +117,22 @@ public class GeneratedCvManager {
             cv.setStatus("OK");
             cv.setHtmlText(null);
             cv.setPdfBytes(null);
+            cv.setAtsWarning(null);
             cv.setUpdatedAt(LocalDateTime.now());
             return repository.save(cv);
         });
     }
 
-    /** Stores the rendered HTML/PDF pair for an existing generated CV (no-op if the row is gone). */
+    /**
+     * Stores the rendered HTML/PDF pair for an existing generated CV plus the ATS-verification
+     * outcome ({@code atsWarning} null = passed / not applicable), no-op if the row is gone.
+     */
     @Transactional
-    public void updateRendered(String jobId, String htmlText, byte[] pdfBytes) {
+    public void updateRendered(String jobId, String htmlText, byte[] pdfBytes, String atsWarning) {
         repository.findByJobId(jobId).ifPresent(cv -> {
             cv.setHtmlText(htmlText);
             cv.setPdfBytes(pdfBytes);
+            cv.setAtsWarning(atsWarning);
             repository.save(cv);
         });
     }
@@ -92,6 +147,18 @@ public class GeneratedCvManager {
     @Transactional(readOnly = true)
     public java.util.List<String> findErrorJobIds() {
         return repository.findErrorJobIds();
+    }
+
+    /** jobIds of successful CVs whose rendered PDF tripped the ATS-readability check — for the webapp table's warning icon. */
+    @Transactional(readOnly = true)
+    public java.util.List<String> findAtsWarningJobIds() {
+        return repository.findAtsWarningJobIds();
+    }
+
+    /** jobIds whose last attempt asked the candidate to clarify (status=NEEDS_INPUT) — for the webapp table's clarification-pending icon. */
+    @Transactional(readOnly = true)
+    public java.util.List<String> findNeedsInputJobIds() {
+        return repository.findNeedsInputJobIds();
     }
 
     @Transactional

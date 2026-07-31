@@ -31,6 +31,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
@@ -43,6 +44,7 @@ public class FiltersFragment extends Fragment {
     private LinearLayout container;
     private List<FilterEntryEntity> allEntries = List.of();
     private String searchQuery = "";
+    private ExecutorService dbExecutor;
 
     @Nullable
     @Override
@@ -55,6 +57,7 @@ public class FiltersFragment extends Fragment {
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         db = AppDatabase.get(requireContext());
+        dbExecutor = Executors.newSingleThreadExecutor();
         container = view.findViewById(R.id.filter_sections_container);
 
         FloatingActionButton fab = view.findViewById(R.id.fab_add_filter);
@@ -175,7 +178,7 @@ public class FiltersFragment extends Fragment {
     }
 
     private void removeFilter(FilterEntryEntity entry) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        dbExecutor.execute(() -> {
             if (entry.pendingAdd) {
                 // Was pending add — just delete locally, no need to sync remove
                 db.filterEntryDao().delete(entry.filterType, entry.value);
@@ -220,7 +223,7 @@ public class FiltersFragment extends Fragment {
 
     private void addFilter(String filterType, String value, boolean preferred) {
         if (value.isEmpty()) return;
-        Executors.newSingleThreadExecutor().execute(() -> {
+        dbExecutor.execute(() -> {
             FilterEntryEntity entry = new FilterEntryEntity();
             entry.filterType = filterType;
             entry.value = value;
@@ -232,4 +235,9 @@ public class FiltersFragment extends Fragment {
         });
     }
 
+    @Override
+    public void onDestroyView() {
+        super.onDestroyView();
+        dbExecutor.shutdownNow();
+    }
 }

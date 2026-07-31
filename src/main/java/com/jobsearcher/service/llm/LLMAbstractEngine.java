@@ -10,7 +10,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -18,9 +20,12 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Base class for a single LLM provider (Gemini, Ollama, ...): serializes calls through its own
- * FIFO {@link Lane} enforcing a minimum delay between consecutive calls (subclass-configured), and
- * steps through {@link #configuredModels()} heaviest-to-lightest on a retryable failure
+ * Base class for a single LLM provider (Gemini, Ollama, ...): serializes calls through a per-model
+ * FIFO {@link Lane} (one lane per configured model name, created on demand in {@link #laneFor}) so
+ * calls to <em>different</em> models never serialize against, or share rate-limit/backoff state with,
+ * each other — while calls to the <em>same</em> model stay strictly FIFO on that model's own single
+ * worker. Each lane enforces a minimum delay between consecutive calls (subclass-configured), and the
+ * cascade steps through {@link #configuredModels()} heaviest-to-lightest on a retryable failure
  * ({@link #isRetryable}) — same heavy&rarr;light&rarr;one-final-probe-on-heaviest algorithm
  * previously in {@code RateLimiterService.Lane.callWithQuotaBackoffCascade}, now provider-agnostic
  * so each engine only supplies the parts that actually differ between providers: how to build/send
@@ -43,11 +48,17 @@ public abstract class LLMAbstractEngine {
     protected static final long MAX_BACKOFF_SECS = 5 * 3600L;
 
     protected final JsPropertyManager jsPropertyManager;
-    private final Lane lane;
+    /** One FIFO lane per model name — created lazily by {@link #laneFor(String)} so per-model pacing/backoff state never bleeds across models. */
+    private final Map<String, Lane> lanesByModel = new ConcurrentHashMap<>();
 
     protected LLMAbstractEngine(JsPropertyManager jsPropertyManager) {
         this.jsPropertyManager = jsPropertyManager;
-        this.lane = new Lane(getProviderId().name().toLowerCase(Locale.ROOT) + "-llm-lane");
+    }
+
+    /** The lane dedicated to {@code model}, created on first use (thread name {@code <provider>-<model>-llm-lane}). */
+    private Lane laneFor(String model) {
+        return lanesByModel.computeIfAbsent(model,
+                m -> new Lane(getProviderId().name().toLowerCase(Locale.ROOT) + "-" + m + "-llm-lane"));
     }
 
     /** Which provider this engine implements — also the {@code llm_active_provider} value ({@link RateLimiterService#getEngine()}) that selects it. */
@@ -79,6 +90,24 @@ public abstract class LLMAbstractEngine {
         return false;
     }
 
+    /**
+     * Models currently flagged as unavailable (e.g. retired/renamed by the provider — see
+     * {@link LLMGeminiEngine#onModelFailed}), for the `/llm-config` UI to mark red. Default: none —
+     * only Gemini currently distinguishes "this model doesn't exist anymore" from an ordinary
+     * transient failure.
+     */
+    public List<String> unavailableModels() {
+        return List.of();
+    }
+
+    /** Called whenever a single attempt on {@code model} fails, whether or not the cascade steps down as a result. Default: no-op; Gemini overrides this to flag a retired model (see {@link #unavailableModels()}). */
+    protected void onModelFailed(String model, Throwable e) {
+    }
+
+    /** Called when {@code model} answers successfully — Gemini uses this to clear a stale unavailable-flag if the model starts working again. Default: no-op. */
+    protected void onModelSucceeded(String model) {
+    }
+
     /** Epoch millis until which {@link #isQuotaExhausted()} holds; 0 if not applicable/not recorded. */
     public long getQuotaExhaustedUntilMillis() {
         return 0L;
@@ -94,59 +123,130 @@ public abstract class LLMAbstractEngine {
                 getProviderId(), configuredModels().size(), RateLimiterService.responseBodyOrMessage(finalError));
     }
 
-    /** Current effective inter-call delay, in seconds, for display on the config page. */
+    /** Current effective inter-call delay, in seconds, for display on the config page — the max across all per-model lanes, or the configured base if no lane has been created yet. */
     public long getEffectiveIntervalSecs() {
-        return lane.getEffectiveIntervalSecs();
+        if (lanesByModel.isEmpty()) {
+            return getIntervalSecs();
+        }
+        long max = 0L;
+        for (Lane lane : lanesByModel.values()) {
+            max = Math.max(max, lane.getEffectiveIntervalSecs());
+        }
+        return max;
     }
 
-    /** Number of calls currently queued or in-flight on this engine's lane. */
+    /** Number of calls currently queued or in-flight across this engine's per-model lanes. */
     public int getQueueSize() {
-        return lane.size();
+        int total = 0;
+        for (Lane lane : lanesByModel.values()) {
+            total += lane.size();
+        }
+        return total;
     }
 
     /**
      * Enqueues {@code prompt} for FIFO execution on this engine's lane and blocks until it has
      * actually run (after waiting out the rate-limit interval and any retries/cascade steps),
-     * returning the extracted answer text.
+     * returning the extracted answer text. Starts the cascade on the heaviest configured model.
      */
     public final String submit(String prompt) throws Exception {
+        return runOnLane(() -> runCascade(prompt, null, false)).text();
+    }
+
+    /**
+     * The answer text plus the model that actually produced it — which is <em>not</em> necessarily the
+     * requested/preferred one, since {@link #runCascade} may have stepped down (or probed back up)
+     * through {@link #configuredModels()} on retryable failures. Callers that only need the text use
+     * {@link #submit}/{@link #submitFrom}; callers that must record provenance (e.g. the LoRA
+     * fine-tuning capture in {@code CvMatchService}/{@code RetrainService}) use {@link #submitFromWithModel}.
+     */
+    public record LlmAnswer(String text, String model) {}
+
+    /**
+     * Same as {@link #submit}, but starts on the <em>lightest</em> configured model instead of the
+     * heaviest — for calls cheap/simple enough that the heaviest model is overkill (e.g. a one-word
+     * classification), so they don't spend the same expensive top-tier model as CV generation/matching.
+     * Falls back exactly like {@link #submit} does: if the lightest model exhausts its attempts, it
+     * gets one final probe on the heaviest model before giving up — same resilience, just flipped
+     * starting point, reusing {@link #runCascade}'s existing step logic unchanged.
+     */
+    public final String submitPreferLightest(String prompt) throws Exception {
+        return runOnLane(() -> runCascade(prompt, null, true)).text();
+    }
+
+    /**
+     * Same cascade as {@link #submit}, but starts at {@code preferredModel} if it is currently one
+     * of {@link #configuredModels()} — falls back to exactly {@link #submit}'s behavior (heaviest,
+     * index 0) when {@code preferredModel} is blank or not in the current cascade. Still steps down
+     * through the remaining lighter models on a retryable failure, same resilience as {@link #submit}.
+     */
+    public final String submitFrom(String prompt, String preferredModel) throws Exception {
+        return submitFrom(prompt, preferredModel, false);
+    }
+
+    /** Same as {@link #submitFrom(String, String)} but falls back to {@code preferLightest} (see {@link #submitPreferLightest}) instead of always the heaviest model when {@code preferredModel} is blank or not currently configured — used by EMAIL_CLASSIFY's model override, which otherwise prefers the lightest model. */
+    public final String submitFrom(String prompt, String preferredModel, boolean preferLightest) throws Exception {
+        return runOnLane(() -> runCascade(prompt, preferredModel, preferLightest)).text();
+    }
+
+    /**
+     * Exactly {@link #submitFrom(String, String)}, but also reports which model the cascade actually
+     * landed on — the requested {@code preferredModel} only when the very first attempt succeeded,
+     * otherwise whichever model {@link #runCascade} stepped down (or probed back up) to. Recording
+     * the *stated* preferred model instead would mislabel a captured bad answer whenever the cascade
+     * moved, which is exactly the case a fine-tuning dataset must not get wrong.
+     */
+    public final LlmAnswer submitFromWithModel(String prompt, String preferredModel) throws Exception {
+        return runOnLane(() -> runCascade(prompt, preferredModel, false));
+    }
+
+    private interface CascadeCall {
+        LlmAnswer run() throws Exception;
+    }
+
+    private LlmAnswer runOnLane(CascadeCall call) throws Exception {
         if (isQuotaExhausted()) {
             throw new IllegalStateException(getProviderId() + " is in cooldown; not attempting a call");
         }
-        CompletableFuture<String> future = new CompletableFuture<>();
-        lane.add(() -> {
-            try {
-                future.complete(runCascade(prompt));
-            } catch (Exception e) {
-                future.completeExceptionally(e);
-            }
-        });
-        try {
-            return future.get();
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof Exception ex) throw ex;
-            throw e;
-        }
+        // Per-model lane dispatch happens inside runCascade (via Lane#callAttempt), not here — the
+        // engine-wide cooldown check above still guards the whole call.
+        return call.run();
     }
 
-    private String runCascade(String prompt) throws Exception {
+    /**
+     * @param preferredModel when non-null, non-blank, and currently one of {@link #configuredModels()},
+     *                       the cascade starts at that model — this takes priority over
+     *                       {@code preferLightest} ({@link #submitFrom}); otherwise the starting point
+     *                       falls back to {@code preferLightest}.
+     * @param preferLightest {@code false} starts at the heaviest model (index 0, {@link #submit}'s
+     *                       behavior); {@code true} starts at the lightest (last index,
+     *                       {@link #submitPreferLightest}) — everything else (per-model retry/backoff,
+     *                       stepping through the remaining models, the final probe once the starting
+     *                       direction's models are exhausted) is unchanged either way.
+     */
+    private LlmAnswer runCascade(String prompt, String preferredModel, boolean preferLightest) throws Exception {
         List<String> models = configuredModels();
         if (models.isEmpty()) {
             throw new IllegalStateException("No model configured for " + getProviderId());
         }
 
-        int level = 0;
+        int level;
+        if (preferredModel != null && !preferredModel.isBlank() && models.contains(preferredModel)) {
+            level = models.indexOf(preferredModel);
+        } else {
+            level = preferLightest ? models.size() - 1 : 0;
+        }
         int attemptsOnCurrentModel = 0;
         boolean triedFallbackProbe = false;
         while (true) {
             String model = models.get(level);
-            lane.waitForNextSlot();
+            Lane lane = laneFor(model);
             try {
-                Map<String, Object> response = callModel(model, prompt);
-                lane.onCallSucceeded();
-                return extractText(response);
+                Map<String, Object> response = lane.callAttempt(() -> callModel(model, prompt));
+                onModelSucceeded(model);
+                return new LlmAnswer(extractText(response), model);
             } catch (Exception e) {
+                onModelFailed(model, e);
                 if (!isRetryable(e)) throw e;
 
                 if (triedFallbackProbe) {
@@ -183,14 +283,15 @@ public abstract class LLMAbstractEngine {
 
     @PreDestroy
     public void shutdown() {
-        lane.shutdown();
+        lanesByModel.values().forEach(Lane::shutdown);
     }
 
     /**
-     * A single FIFO worker enforcing this engine's own minimum inter-call delay, independent of
-     * any other engine's lane — mirrors {@code RateLimiterService.Lane} but reads its configured
-     * base interval from the owning engine ({@link LLMAbstractEngine#getIntervalSecs()}) instead of
-     * a fixed Gemini-only setting.
+     * A single FIFO worker for one model, enforcing that model's own minimum inter-call delay and
+     * backoff state independently of every other model's lane (and of any other engine's lanes) —
+     * mirrors {@code RateLimiterService.Lane} but reads its configured base interval from the owning
+     * engine ({@link LLMAbstractEngine#getIntervalSecs()}) instead of a fixed Gemini-only setting.
+     * One instance exists per configured model name (see {@link LLMAbstractEngine#laneFor(String)}).
      */
     private final class Lane {
         private final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
@@ -209,6 +310,33 @@ public abstract class LLMAbstractEngine {
 
         void add(Runnable task) {
             queue.add(task);
+        }
+
+        /**
+         * Runs one attempt on this lane's own worker thread — waits out the inter-call interval,
+         * invokes {@code attempt}, and (on success) applies the lane's backoff-recovery bookkeeping
+         * before returning — while the calling thread blocks on the result. Queues FIFO behind any
+         * other attempts already pending on this same (per-model) lane.
+         */
+        <T> T callAttempt(Callable<T> attempt) throws Exception {
+            CompletableFuture<T> future = new CompletableFuture<>();
+            add(() -> {
+                try {
+                    waitForNextSlot();
+                    T result = attempt.call();
+                    onCallSucceeded();
+                    future.complete(result);
+                } catch (Exception e) {
+                    future.completeExceptionally(e);
+                }
+            });
+            try {
+                return future.get();
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Exception ex) throw ex;
+                throw e;
+            }
         }
 
         int size() {

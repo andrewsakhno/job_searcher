@@ -41,4 +41,9 @@ public interface SyncApiService {
     /** Current webapp state of a single vacancy — backs the long-press "Reload" action. 404 if the jobId doesn't exist. */
     @GET("api/sync/job/{jobId}")
     Call<VacancyDto> getVacancy(@Path("jobId") String jobId);
+
+    /** Raw tailored-CV PDF bytes for a vacancy — top-level path (not under /api/); fetched via the
+     *  app's own Retrofit client so the app's cleartext-HTTP permission applies, then cached locally. */
+    @GET("cv-generate/pdf")
+    Call<okhttp3.ResponseBody> getGeneratedCvPdf(@Query("jobId") String jobId);
 }

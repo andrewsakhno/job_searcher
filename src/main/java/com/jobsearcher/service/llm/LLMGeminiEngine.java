@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -26,8 +27,12 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
 
     public static final String API_KEY_KEY = "gemini_api_key";
     public static final String MODELS_KEY = "gemini_models";
+    /** Full model catalog from the last successful "Verify" (CSV, sorted) — separate from {@link #MODELS_KEY}'s chosen/ordered subset, so the picker can be re-shown without re-verifying. */
+    public static final String VERIFIED_MODELS_KEY = "gemini_verified_models";
     public static final String ALL_MODELS_EXHAUSTED_WAIT_HOURS_KEY = "gemini_all_models_exhausted_wait_hours";
     public static final long DEFAULT_ALL_MODELS_EXHAUSTED_WAIT_HOURS = 6L;
+    /** CSV of models (same {@code models/}-prefixed form as {@link #MODELS_KEY}) that most recently 404'd — "no longer available" per Google — so `/llm-config` can mark them red. Cleared per-model the moment it answers successfully again. */
+    public static final String UNAVAILABLE_MODELS_KEY = "gemini_unavailable_models";
 
     /** Persisted state (not a user-editable setting): epoch millis until which new work is blocked. */
     public static final String QUOTA_EXHAUSTED_UNTIL_KEY = "gemini_quota_exhausted_until_millis";
@@ -69,6 +74,11 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
                 .toList();
     }
 
+    /** Public mirror of {@link #configuredModels()} — the Android sync endpoint needs the same stripped cascade to call Gemini's {@code generateContent} directly from the phone. */
+    public List<String> publicConfiguredModels() {
+        return configuredModels();
+    }
+
     @SuppressWarnings("unchecked")
     @Override
     protected Map<String, Object> callModel(String model, String prompt) throws Exception {
@@ -93,12 +103,13 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
 
     /**
      * Everything worth retrying/stepping down for: a 429 quota error, a 503 ("high demand, try
-     * again later"), or a connect/read timeout — all typically transient, unlike a genuinely
-     * exhausted quota.
+     * again later"), a 404 (model retired/renamed by Google — no point retrying that same model,
+     * but the cascade should still fall through to the next configured one), or a connect/read
+     * timeout — all typically transient or model-specific, unlike a genuinely exhausted quota.
      */
     @Override
     protected boolean isRetryable(Throwable e) {
-        return isQuotaExceeded(e) || isServiceUnavailable(e) || isTimeout(e);
+        return isQuotaExceeded(e) || isServiceUnavailable(e) || isModelNotFound(e) || isTimeout(e);
     }
 
     private boolean isQuotaExceeded(Throwable e) {
@@ -107,6 +118,52 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
 
     private boolean isServiceUnavailable(Throwable e) {
         return e instanceof HttpStatusCodeException httpEx && httpEx.getStatusCode().value() == 503;
+    }
+
+    /** A model Google has retired/renamed (e.g. "is no longer available to new users") returns 404 from generateContent — not worth retrying on the same model, but shouldn't kill the whole cascade either. */
+    private boolean isModelNotFound(Throwable e) {
+        return e instanceof HttpStatusCodeException httpEx && httpEx.getStatusCode().value() == 404;
+    }
+
+    @Override
+    protected void onModelFailed(String model, Throwable e) {
+        if (isModelNotFound(e)) {
+            markModelUnavailable(model);
+        }
+    }
+
+    @Override
+    protected void onModelSucceeded(String model) {
+        unmarkModelUnavailable(model);
+    }
+
+    @Override
+    public List<String> unavailableModels() {
+        return jsPropertyManager.findById(UNAVAILABLE_MODELS_KEY).map(JsProperty::getValue).stream()
+                .flatMap(csv -> Arrays.stream(csv.split(",")))
+                .map(String::trim)
+                .filter(m -> !m.isEmpty())
+                .toList();
+    }
+
+    /** {@code model} arrives stripped (see {@link #configuredModels()}) — re-add the {@code models/} prefix so this matches the exact strings {@link #MODELS_KEY}/{@link #VERIFIED_MODELS_KEY} use, which is what the `/llm-config` picker compares against. */
+    private void markModelUnavailable(String model) {
+        String prefixed = "models/" + model;
+        List<String> current = unavailableModels();
+        if (!current.contains(prefixed)) {
+            List<String> updated = new ArrayList<>(current);
+            updated.add(prefixed);
+            jsPropertyManager.save(new JsProperty(UNAVAILABLE_MODELS_KEY, String.join(",", updated)));
+        }
+    }
+
+    private void unmarkModelUnavailable(String model) {
+        String prefixed = "models/" + model;
+        List<String> current = unavailableModels();
+        if (current.contains(prefixed)) {
+            List<String> updated = current.stream().filter(m -> !m.equals(prefixed)).toList();
+            jsPropertyManager.save(new JsProperty(UNAVAILABLE_MODELS_KEY, String.join(",", updated)));
+        }
     }
 
     private boolean isTimeout(Throwable e) {

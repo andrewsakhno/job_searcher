@@ -51,6 +51,12 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
     @Query("SELECT j.jobId FROM JobPosting j WHERE j.jobId IN :ids")
     List<String> findExistingIds(@Param("ids") List<String> ids);
 
+    @Query("SELECT j.jobId FROM JobPosting j")
+    List<String> findAllJobIds();
+
+    /** Every vacancy the user has applied to ({@code appliedAt} set), newest application first — backs the `/applications` page. */
+    List<JobPosting> findByAppliedAtIsNotNullOrderByAppliedAtDesc();
+
     @Query("""
             SELECT DISTINCT j.company FROM JobPosting j
             WHERE (:keyword = '' OR LOWER(j.title) LIKE CONCAT('%', LOWER(:keyword), '%'))
@@ -88,14 +94,6 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
               AND s IS NOT NULL AND s <> ''
             """)
     List<String> findActiveSkillTokens();
-
-    @Query("""
-            SELECT s FROM JobPosting j
-            JOIN j.skillList s
-            WHERE j.discoveredAt >= :since
-              AND s IS NOT NULL AND s <> ''
-            """)
-    List<String> findSkillTokensDiscoveredSince(@Param("since") LocalDateTime since);
 
     /**
      * Rows not yet confirmed synced by the Android app (whether never delivered, or delivered with

@@ -92,24 +92,46 @@ public class RateLimiterService {
     public static final String ACTIVE_PROVIDER_KEY = "llm_active_provider";
     public static final LlmProvider DEFAULT_ACTIVE_PROVIDER = LlmProvider.GEMINI;
 
-    public enum RequestType { CV_MATCH, TRANSLATE, VERIFY_KEY, CV_GENERATE }
+    public enum RequestType { CV_MATCH, TRANSLATE, VERIFY_KEY, CV_GENERATE, COVER_LETTER_GENERATE, EMAIL_CLASSIFY, KB_DIALOGUE, KB_COMBINE }
+
+    /**
+     * Sentinel key a {@link RequestHandler} may put ({@code -> Boolean.TRUE}) in its returned map to
+     * signal a third terminal outcome, "needs input" — a normal (non-exception) return that must be
+     * recorded as {@link PersistedResult#needsInput} ({@code status "NEEDS_INPUT"}) rather than
+     * {@code DONE}. Lets a handler ask for human input without changing the {@link RequestHandler}
+     * interface (every other request type keeps working unchanged). Currently used only by
+     * {@code CvGenerationService} for CV-generation clarification questions, which also carries the
+     * questions under the {@code "clarifications"} key alongside this sentinel.
+     */
+    public static final String NEEDS_INPUT_SENTINEL_KEY = "__needsInput";
 
     @FunctionalInterface
     public interface RequestHandler {
         Map<String, Object> handle(Map<String, String> payload) throws Exception;
     }
 
+    /**
+     * A finished persisted-request outcome, polled via {@link #pollResult}. Three terminal statuses:
+     * {@code "DONE"} (success, {@link #result} carries the handler's map), {@code "FAILED"}
+     * ({@link #error} carries the message), and {@code "NEEDS_INPUT"} — a handler that returned
+     * normally with the {@link #NEEDS_INPUT_SENTINEL_KEY} sentinel set, i.e. it needs human input
+     * before it can finish (its {@link #result} map still carries whatever it returned, e.g. the
+     * clarification questions). {@code NEEDS_INPUT} is a terminal poll outcome like the other two — the
+     * queue row is removed either way (see {@link #runPersisted}); it is neither success nor failure.
+     */
     public record PersistedResult(String status, Map<String, Object> result, String error) {
         public static PersistedResult done(Map<String, Object> result) { return new PersistedResult("DONE", result, null); }
         public static PersistedResult failed(String error) { return new PersistedResult("FAILED", null, error); }
+        public static PersistedResult needsInput(Map<String, Object> result) { return new PersistedResult("NEEDS_INPUT", result, null); }
     }
 
     private record CachedResult(PersistedResult result, long completedAtMillis) {}
 
     /**
      * One currently-queued request, with its 0-indexed FIFO position across the <em>whole</em>
-     * queue (every request type) and a rough ETA based on that position — approximate only,
-     * doesn't account for in-flight call latency.
+     * queue (every request type) and an ETA for that position — position times the lane's
+     * in-memory EMA of the actually observed per-request interval, so it does factor in real
+     * in-flight call latency (see {@link Lane#getObservedAvgIntervalSecs}).
      */
     public record QueueItem(String id, RequestType type, String jobId, int position, long etaSeconds) {}
 
@@ -214,7 +236,12 @@ public class RateLimiterService {
         try {
             if (handler == null) throw new IllegalStateException("No handler registered for " + type);
             Map<String, Object> result = queueLane.callWithQuotaBackoff(() -> handler.handle(payload));
-            resultCache.put(id, new CachedResult(PersistedResult.done(result), System.currentTimeMillis()));
+            // A handler may return normally yet signal "needs human input" via the sentinel key —
+            // a third terminal outcome recorded as NEEDS_INPUT instead of DONE (queue row still removed).
+            PersistedResult persisted = Boolean.TRUE.equals(result.get(NEEDS_INPUT_SENTINEL_KEY))
+                    ? PersistedResult.needsInput(result)
+                    : PersistedResult.done(result);
+            resultCache.put(id, new CachedResult(persisted, System.currentTimeMillis()));
         } catch (Exception e) {
             log.warn("Persisted LLM request {} ({}) failed: {}", id, type, responseBodyOrMessage(e));
             resultCache.put(id, new CachedResult(PersistedResult.failed(e.getMessage()), System.currentTimeMillis()));
@@ -248,6 +275,27 @@ public class RateLimiterService {
      */
     private boolean isRetryableGeminiError(Throwable e) {
         return isQuotaExceeded(e) || isServiceUnavailable(e) || isTimeout(e);
+    }
+
+    /**
+     * Splits a "PROVIDER|MODEL" composite model-override string (see {@code LlmConfigController}'s
+     * per-request-type model-override tabs on {@code /llm-config}) into {@code {providerName, model}}.
+     * Uses {@code |} as the separator (not {@code :}) because Ollama model tags themselves contain a
+     * colon (e.g. {@code llama3.1:8b}). Returns {@code {"", ""}} if {@code composite} is null/blank,
+     * has no separator, or the provider half isn't a valid {@link LlmProvider} — callers treat that as
+     * "no override, use the normal default".
+     */
+    public static String[] splitModelOverride(String composite) {
+        if (composite == null || composite.isBlank() || !composite.contains("|")) return new String[]{"", ""};
+        int idx = composite.indexOf('|');
+        String provider = composite.substring(0, idx).trim();
+        String model = composite.substring(idx + 1).trim();
+        try {
+            LlmProvider.valueOf(provider);
+        } catch (IllegalArgumentException e) {
+            return new String[]{"", ""};
+        }
+        return new String[]{provider, model};
     }
 
     /** The raw Gemini error body for an HTTP error response, or the exception message for anything else. Also used by {@link LLMAbstractEngine} subclasses for retry/exhaustion logging. */
@@ -291,12 +339,12 @@ public class RateLimiterService {
 
     /**
      * Every currently-queued request across all types, oldest (next to run) first, each annotated
-     * with its position in the shared FIFO queue and an approximate ETA (position times
-     * {@link #getEffectiveIntervalSecs()}).
+     * with its position in the shared FIFO queue and an ETA (position times the lane's in-memory
+     * EMA of the actually observed per-request interval — see {@link Lane#getObservedAvgIntervalSecs}).
      */
     public List<QueueItem> queueSnapshot() {
         List<LlmProcessingQueueEntry> ordered = queueManager.findAllOrdered();
-        long intervalSecs = getEffectiveIntervalSecs();
+        long intervalSecs = queueLane.getObservedAvgIntervalSecs();
         List<QueueItem> result = new ArrayList<>();
         for (int i = 0; i < ordered.size(); i++) {
             LlmProcessingQueueEntry entry = ordered.get(i);
@@ -314,9 +362,10 @@ public class RateLimiterService {
         return paused.get();
     }
 
-    /** Stops any further draining and wipes every pending row of every type (does not affect a computation already in flight). */
+    /** Stops any further draining and wipes every pending row of every type (does not affect a computation already in flight). Also drops the lane's elevated quota-exceeded backoff, so the next call isn't stuck waiting out a stale multi-minute interval from before the clear. */
     public void clearQueue() {
         queueManager.clear();
+        queueLane.resetBackoff();
     }
 
     /** Reads the configured inter-call delay in seconds from `js_properties`, defaulting to {@link #DEFAULT_INTERVAL_SECS}. */
@@ -384,6 +433,12 @@ public class RateLimiterService {
         private final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
         private final ExecutorService worker;
         private volatile long lastRunAt = 0L;
+
+        /** EMA (favours recent samples over a fixed window so the ETA reacts to a slowing/speeding provider) smoothing factor for {@link #avgObservedIntervalMs}. */
+        private static final double EMA_ALPHA = 0.3;
+
+        /** In-memory-only (never persisted, reset on restart) EMA, in ms, of the actually observed gap between consecutive call starts on this lane — captures the enforced rate-limit wait plus any overrun where the call itself ran longer. Written only by the single worker thread, so {@code volatile} suffices. */
+        private volatile double avgObservedIntervalMs = 0.0;
 
         /**
          * Current effective inter-call interval for this lane, in seconds. 0 means "not yet
@@ -458,7 +513,22 @@ public class RateLimiterService {
             if (waitMs > 0) {
                 Thread.sleep(waitMs);
             }
-            lastRunAt = System.currentTimeMillis();
+            long now = System.currentTimeMillis();
+            // Skip the very first call ever (lane never ran): its "gap" from lastRunAt==0 would be a
+            // bogus ~epoch-sized delta that would poison the EMA — just seed lastRunAt.
+            if (lastRunAt != 0L) {
+                long observedGapMs = now - lastRunAt;
+                avgObservedIntervalMs = avgObservedIntervalMs <= 0
+                        ? observedGapMs
+                        : (EMA_ALPHA * observedGapMs + (1 - EMA_ALPHA) * avgObservedIntervalMs);
+            }
+            lastRunAt = now;
+        }
+
+        /** Observed avg per-call interval (the in-memory {@link #avgObservedIntervalMs} EMA) rounded to whole seconds, falling back to the configured {@link #currentIntervalSecs} until at least one gap has been sampled. */
+        long getObservedAvgIntervalSecs() {
+            double avg = avgObservedIntervalMs;
+            return avg > 0 ? Math.round(avg / 1000.0) : currentIntervalSecs();
         }
 
         /** Doubles this lane's effective interval (capped at {@link #MAX_BACKOFF_SECS}) and returns the new value. */
@@ -494,6 +564,11 @@ public class RateLimiterService {
 
         long getEffectiveIntervalSecs() {
             return currentIntervalSecs();
+        }
+
+        /** Drops any elevated quota-exceeded backoff back to "uninitialized", so the next call re-reads the configured base interval instead of waiting out a stale elevated one. */
+        void resetBackoff() {
+            effectiveIntervalSecs.set(0L);
         }
 
         private void processLoop() {

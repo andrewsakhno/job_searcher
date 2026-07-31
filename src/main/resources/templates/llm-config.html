@@ -23,9 +23,32 @@
         <li class="nav-item">
             <button class="nav-link" id="tab-btn-OLLAMA" data-provider="OLLAMA">Ollama (local)</button>
         </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-CV_MATCH" data-provider="CV_MATCH">Vacancy score</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-CV_GENERATE" data-provider="CV_GENERATE">CV Generate</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-COVER_LETTER_GENERATE" data-provider="COVER_LETTER_GENERATE">Cover Letter</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-EMAIL_CLASSIFY" data-provider="EMAIL_CLASSIFY">Email Classify</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-TRANSLATE" data-provider="TRANSLATE">Translate</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-KB_DIALOGUE" data-provider="KB_DIALOGUE">KB Dialogue</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-KB_COMBINE" data-provider="KB_COMBINE">KB Combine</button>
+        </li>
     </ul>
 
-    <div class="card shadow-sm mb-4">
+    <button onclick="history.back()" class="btn btn-secondary mb-3">← Вернуться</button>
+
+    <div class="card shadow-sm mb-4" id="providerConfigCard">
         <div class="card-body">
             <div class="d-flex justify-content-between align-items-center mb-3">
                 <h5 class="card-title mb-0" id="providerTitle">Gemini config</h5>
@@ -77,12 +100,11 @@
                 <span id="saveConfigSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
                 Сохранить
             </button>
-            <button onclick="history.back()" class="btn btn-secondary ms-2">← Вернуться</button>
             <div id="saveConfigMsg" class="small mt-2"></div>
         </div>
     </div>
 
-    <div class="card shadow-sm mb-4">
+    <div class="card shadow-sm mb-4" id="rateLimitCard">
         <div class="card-body">
             <h5 class="card-title">Rate limiting</h5>
             <p class="text-muted small">
@@ -125,6 +147,27 @@
         </div>
     </div>
 
+    <div class="card shadow-sm mb-4 d-none" id="modelOverrideCard">
+        <div class="card-body">
+            <h5 class="card-title" id="modelOverrideTitle">Model override</h5>
+            <p class="text-muted small">
+                Модель, с которой начинается обработка этого типа запроса. При сбое запрос всё так же
+                спускается по каскаду к более лёгким моделям, как обычно.
+            </p>
+            <div class="mb-3" style="max-width: 400px;">
+                <label for="modelOverrideSelect" class="form-label">Модель</label>
+                <select id="modelOverrideSelect" class="form-select">
+                    <option value="">По умолчанию (обычный каскад)</option>
+                </select>
+            </div>
+            <button id="saveModelOverrideBtn" class="btn btn-success">
+                <span id="saveModelOverrideSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <div id="saveModelOverrideMsg" class="small mt-2"></div>
+        </div>
+    </div>
+
     <div class="card shadow-sm mb-4">
         <div class="card-body">
             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
@@ -148,8 +191,132 @@
         </div>
     </div>
 
+    <!-- Gmail Sync (preview) — read-only OAuth connect flow (phase 1: authorization only, no message reading yet) -->
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">Gmail Sync (preview)</h5>
+            <p class="text-muted small mb-2">
+                Подключите Gmail (только чтение), чтобы будущая версия могла находить ответы на ваши отклики
+                (приглашения на собеседование / отказы). Сейчас доступно только подключение — письма пока не читаются.
+            </p>
+            <div id="gmailStatus" class="small mb-3">Проверка состояния…</div>
+            <div id="gmailToast" class="alert py-2 small d-none"></div>
+
+            <!-- (a) no credentials uploaded yet → upload control -->
+            <div id="gmailUploadRow" class="d-none">
+                <label class="form-label small mb-1">Файл учётных данных Google (client_secret_*.json)</label>
+                <div class="input-group input-group-sm" style="max-width: 480px;">
+                    <input type="file" id="gmailCredsFile" class="form-control" accept=".json,application/json">
+                    <button id="gmailUploadBtn" class="btn btn-primary">Загрузить</button>
+                </div>
+                <div id="gmailUploadError" class="text-danger small mt-1 d-none"></div>
+            </div>
+
+            <!-- (b)/(c) credentials present → connect / disconnect -->
+            <a id="gmailConnectBtn" href="/api/gmail-sync/oauth/start" class="btn btn-primary d-none">Подключить Gmail</a>
+            <button id="gmailDisconnectBtn" class="btn btn-outline-danger d-none">Отключить</button>
+            <button id="gmailReuploadBtn" class="btn btn-outline-secondary btn-sm d-none">Заменить учётные данные</button>
+        </div>
+    </div>
+
 </div>
 
 <script type="module" src="llm-config.js"></script>
+<script>
+// Gmail Sync (preview) card — self-contained, no dependency on the LLM-config module above.
+(function () {
+    const statusEl = document.getElementById('gmailStatus');
+    const toastEl = document.getElementById('gmailToast');
+    const connectBtn = document.getElementById('gmailConnectBtn');
+    const disconnectBtn = document.getElementById('gmailDisconnectBtn');
+    const uploadRow = document.getElementById('gmailUploadRow');
+    const fileInput = document.getElementById('gmailCredsFile');
+    const uploadBtn = document.getElementById('gmailUploadBtn');
+    const uploadError = document.getElementById('gmailUploadError');
+    const reuploadBtn = document.getElementById('gmailReuploadBtn');
+
+    // One-time toast from the OAuth-callback redirect (?gmailConnected / ?gmailError), then clean the URL.
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('gmailConnected')) {
+        toastEl.classList.remove('d-none', 'alert-danger');
+        toastEl.classList.add('alert-success');
+        toastEl.textContent = 'Gmail подключён (только чтение).';
+    } else if (params.has('gmailError')) {
+        toastEl.classList.remove('d-none', 'alert-success');
+        toastEl.classList.add('alert-danger');
+        toastEl.textContent = 'Не удалось подключить Gmail: ' + params.get('gmailError');
+    }
+    if (params.has('gmailConnected') || params.has('gmailError')) {
+        window.history.replaceState({}, '', window.location.pathname);
+    }
+
+    // Renders the card for one of three states given a {configured, connected} status object.
+    function applyStatus(s) {
+        // Reset all optional controls; the branch below re-shows only what's relevant.
+        [connectBtn, disconnectBtn, reuploadBtn].forEach(el => el.classList.add('d-none'));
+        uploadRow.classList.add('d-none');
+        if (!s.configured) {
+            // (a) no credentials uploaded yet
+            statusEl.textContent = 'Учётные данные Google не загружены — загрузите client_secret_*.json.';
+            uploadRow.classList.remove('d-none');
+        } else if (s.connected) {
+            // (c) connected
+            statusEl.innerHTML = '<span class="text-success">✓ Подключено (только чтение)</span>';
+            disconnectBtn.classList.remove('d-none');
+            reuploadBtn.classList.remove('d-none');
+        } else {
+            // (b) credentials uploaded but not connected
+            statusEl.innerHTML = '<span class="text-muted">Учётные данные загружены. Не подключено.</span>';
+            connectBtn.classList.remove('d-none');
+            reuploadBtn.classList.remove('d-none');
+        }
+    }
+
+    // One-shot status check on page load (no polling loop — connection state doesn't change from other tabs).
+    fetch('/api/gmail-sync/status')
+        .then(r => r.json())
+        .then(applyStatus)
+        .catch(() => { statusEl.textContent = 'Не удалось получить состояние Gmail.'; });
+
+    uploadBtn.addEventListener('click', () => {
+        uploadError.classList.add('d-none');
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) {
+            uploadError.textContent = 'Выберите файл.';
+            uploadError.classList.remove('d-none');
+            return;
+        }
+        const formData = new FormData();
+        formData.append('file', file);
+        uploadBtn.disabled = true;
+        fetch('/api/gmail-sync/credentials', { method: 'POST', body: formData })
+            .then(r => {
+                if (r.ok) return null;
+                return r.json().then(j => { throw new Error(j.error || 'Ошибка загрузки.'); });
+            })
+            .then(() => fetch('/api/gmail-sync/status').then(r => r.json()))
+            .then(s => { fileInput.value = ''; applyStatus(s); })
+            .catch(err => {
+                uploadError.textContent = err.message || 'Не удалось загрузить учётные данные.';
+                uploadError.classList.remove('d-none');
+            })
+            .finally(() => { uploadBtn.disabled = false; });
+    });
+
+    // "Replace credentials" — reveal the upload control again without leaving the page.
+    reuploadBtn.addEventListener('click', () => {
+        uploadError.classList.add('d-none');
+        uploadRow.classList.remove('d-none');
+    });
+
+    disconnectBtn.addEventListener('click', () => {
+        disconnectBtn.disabled = true;
+        fetch('/api/gmail-sync/disconnect', { method: 'POST' })
+            .then(() => window.location.reload())
+            .catch(() => { disconnectBtn.disabled = false; });
+    });
+})();
+</script>
+<script type="module" src="ai-assistant.js"></script>
 </body>
 </html>

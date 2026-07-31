@@ -1,13 +1,17 @@
 package com.jobsearcher.android.ui.vacancies;
 
+import android.Manifest;
 import android.app.AlertDialog;
-import android.app.DownloadManager;
-import android.content.Context;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.MediaStore;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.TypedValue;
@@ -21,8 +25,11 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -38,13 +45,16 @@ import com.jobsearcher.android.network.SyncApiService;
 import com.jobsearcher.android.network.SyncManager;
 import com.jobsearcher.android.prefs.SyncPreferences;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import retrofit2.Response;
@@ -54,8 +64,38 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     private static final int PULL_TO_REFRESH_TRIGGER_DISTANCE_DP = 150;
     private static final String[] CV_LANGUAGES = {"English", "Polish", "Russian", "Ukrainian"};
 
-    /** Single-threaded so direct webapp calls (CV pill, score pill) queue up instead of racing. */
-    private final Executor networkExecutor = Executors.newSingleThreadExecutor();
+    /**
+     * Both re-created in onViewCreated and torn down in onDestroyView, so leaving this tab
+     * (fragment replaced) interrupts whatever is still running instead of letting it finish
+     * against a dead view. networkExecutor is single-threaded so direct webapp calls (CV pill,
+     * score pill) queue up instead of racing; dbExecutor is single-threaded for the same reason
+     * on local Room writes.
+     */
+    private ExecutorService networkExecutor;
+    private ExecutorService dbExecutor;
+
+    // On API 26-28, saving to public Downloads needs WRITE_EXTERNAL_STORAGE at runtime. If the
+    // permission isn't granted yet we stash the pending download here, request it, and retry the
+    // same save from the launcher callback once the user grants it (bytes are cached by then, so
+    // the retry writes straight to disk without hitting the network again).
+    private String pendingDownloadHost;
+    private VacancyEntity pendingDownloadVacancy;
+    private String pendingDownloadCandidateName;
+
+    private final ActivityResultLauncher<String> storagePermissionLauncher =
+        registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+            VacancyEntity vacancy = pendingDownloadVacancy;
+            String host = pendingDownloadHost;
+            String candidateName = pendingDownloadCandidateName;
+            pendingDownloadHost = null;
+            pendingDownloadVacancy = null;
+            pendingDownloadCandidateName = null;
+            if (granted && vacancy != null) {
+                downloadPdf(host, vacancy, candidateName);
+            } else if (!granted) {
+                toast(getString(R.string.toast_storage_permission_needed));
+            }
+        });
 
     private VacancyAdapter adapter;
     private AppDatabase db;
@@ -64,6 +104,7 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     private EditText etSearch;
     private TextView tvBanner;
     private CheckBox cbHideAppliedDeleted;
+    private TextView tvVacancyCount;
     private FrameLayout shatterOverlay;
 
     private List<VacancyEntity> rawVacancies = new ArrayList<>();
@@ -83,6 +124,8 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         db = AppDatabase.get(requireContext());
         prefs = new SyncPreferences(requireContext());
         syncManager = new SyncManager(requireContext());
+        networkExecutor = Executors.newSingleThreadExecutor();
+        dbExecutor = Executors.newSingleThreadExecutor();
         adapter = new VacancyAdapter();
         adapter.setActionListener(this);
 
@@ -95,6 +138,7 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         tvBanner = view.findViewById(R.id.tv_new_vacancies_banner);
 
         cbHideAppliedDeleted = view.findViewById(R.id.cb_hide_applied_deleted);
+        tvVacancyCount = view.findViewById(R.id.tv_vacancy_count);
         cbHideAppliedDeleted.setChecked(prefs.isHideAppliedDeleted());
         cbHideAppliedDeleted.setOnCheckedChangeListener((btn, checked) -> {
             prefs.setHideAppliedDeleted(checked);
@@ -148,20 +192,20 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     }
 
     private void reloadWithKeyword(String keyword) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        dbExecutor.execute(() -> {
             List<VacancyEntity> vacancies = db.vacancyDao().searchOnce(keyword);
-            if (getActivity() != null) {
-                getActivity().runOnUiThread(() -> {
-                    rawVacancies = vacancies != null ? vacancies : new ArrayList<>();
-                    recompute();
-                });
-            }
+            runOnUi(() -> {
+                rawVacancies = vacancies != null ? vacancies : new ArrayList<>();
+                recompute();
+            });
         });
     }
 
     private void recompute() {
         VacancyAdapter.FilterContext ctx = VacancyAdapter.FilterContext.from(filterEntries);
-        adapter.setItems(VacancyFilter.apply(rawVacancies, ctx, cbHideAppliedDeleted.isChecked()));
+        List<VacancyEntity> visible = VacancyFilter.apply(rawVacancies, ctx, cbHideAppliedDeleted.isChecked());
+        adapter.setItems(visible);
+        tvVacancyCount.setText(getString(R.string.vacancy_count_format, visible.size()));
     }
 
     /**
@@ -231,34 +275,30 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     public void onApply(VacancyEntity vacancy) {
         String keyword = etSearch.getText().toString().trim();
         String nowIso = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
-        Executors.newSingleThreadExecutor().execute(() -> {
+        dbExecutor.execute(() -> {
             db.vacancyDao().applyVacancy(vacancy.jobId, nowIso);
             List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);
-            if (getActivity() != null) {
-                getActivity().runOnUiThread(() -> {
-                    rawVacancies = updated != null ? updated : new ArrayList<>();
-                    recompute();
-                });
-            }
+            runOnUi(() -> {
+                rawVacancies = updated != null ? updated : new ArrayList<>();
+                recompute();
+            });
         });
     }
 
     @Override
     public void onDismiss(VacancyEntity vacancy) {
         String keyword = etSearch.getText().toString().trim();
-        Executors.newSingleThreadExecutor().execute(() -> {
+        dbExecutor.execute(() -> {
             db.vacancyDao().dismissVacancy(vacancy.jobId);
             if (Boolean.TRUE.equals(vacancy.marked)) {
                 String nowIso = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
                 db.vacancyDao().setMarked(vacancy.jobId, false, nowIso);
             }
             List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);
-            if (getActivity() != null) {
-                getActivity().runOnUiThread(() -> {
-                    rawVacancies = updated != null ? updated : new ArrayList<>();
-                    recompute();
-                });
-            }
+            runOnUi(() -> {
+                rawVacancies = updated != null ? updated : new ArrayList<>();
+                recompute();
+            });
         });
     }
 
@@ -266,15 +306,13 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     public void onMark(VacancyEntity vacancy, boolean marked) {
         String keyword = etSearch.getText().toString().trim();
         String nowIso = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
-        Executors.newSingleThreadExecutor().execute(() -> {
+        dbExecutor.execute(() -> {
             db.vacancyDao().setMarked(vacancy.jobId, marked, nowIso);
             List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);
-            if (getActivity() != null) {
-                getActivity().runOnUiThread(() -> {
-                    rawVacancies = updated != null ? updated : new ArrayList<>();
-                    recompute();
-                });
-            }
+            runOnUi(() -> {
+                rawVacancies = updated != null ? updated : new ArrayList<>();
+                recompute();
+            });
         });
     }
 
@@ -364,12 +402,11 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
             .show();
     }
 
-    /** Preview of the webapp-rendered CV HTML with a "Download PDF" action (DownloadManager). */
+    /** Preview of the webapp-rendered CV HTML with a "Download PDF" action. */
     private void showCvPreviewDialog(String host, VacancyEntity vacancy, String candidateName) {
         if (getContext() == null) return;
         String baseUrl = syncManager.baseUrlFor(host);
         String htmlUrl = baseUrl + "cv-generate/html?jobId=" + Uri.encode(vacancy.jobId);
-        String pdfUrl  = baseUrl + "cv-generate/pdf?jobId="  + Uri.encode(vacancy.jobId);
 
         WebView webView = new WebView(requireContext());
         webView.loadUrl(htmlUrl);
@@ -377,7 +414,7 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         new AlertDialog.Builder(requireContext())
             .setTitle(R.string.generated_cv_title)
             .setView(webView)
-            .setPositiveButton(R.string.action_download_pdf, (d, w) -> downloadPdf(pdfUrl, vacancy, candidateName))
+            .setPositiveButton(R.string.action_download_pdf, (d, w) -> downloadPdf(host, vacancy, candidateName))
             .setNegativeButton(R.string.action_close, null)
             .show();
     }
@@ -394,20 +431,76 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         }
     }
 
-    private void downloadPdf(String pdfUrl, VacancyEntity vacancy, String candidateName) {
+    /**
+     * Fetches the generated CV's PDF bytes (cache-first, then the webapp) and writes them to the
+     * public Downloads folder ourselves. We can't hand the URL to the system DownloadManager: it
+     * runs in a separate process that ignores this app's usesCleartextTraffic flag, so the plain
+     * http:// sync URL fails there — whereas our own OkHttp stack (used here) honours it.
+     */
+    private void downloadPdf(String host, VacancyEntity vacancy, String candidateName) {
+        networkExecutor.execute(() -> {
+            try {
+                byte[] bytes = db.vacancyDao().getPdfBytes(vacancy.jobId);
+                if (bytes == null || bytes.length == 0) {
+                    Response<okhttp3.ResponseBody> resp =
+                        syncManager.apiFor(host).getGeneratedCvPdf(vacancy.jobId).execute();
+                    if (resp.isSuccessful() && resp.body() != null) {
+                        bytes = resp.body().bytes();
+                        // Persist so the next download of this CV is fully offline.
+                        db.vacancyDao().updatePdfBytes(vacancy.jobId, bytes);
+                    } else {
+                        toastOnUi(getString(R.string.toast_download_failed, "HTTP " + resp.code()));
+                        return;
+                    }
+                }
+                savePdfToDownloads(host, vacancy, candidateName, bytes);
+            } catch (Exception e) {
+                toastOnUi(getString(R.string.toast_download_failed, e.getMessage()));
+            }
+        });
+    }
+
+    /**
+     * Writes the PDF bytes to the public Downloads folder. On API 29+ this goes through MediaStore
+     * (scoped storage, no permission). On API 26-28 it needs WRITE_EXTERNAL_STORAGE — if that isn't
+     * granted yet we stash the request and ask for it, retrying from the launcher callback.
+     */
+    private void savePdfToDownloads(String host, VacancyEntity vacancy, String candidateName, byte[] bytes) {
+        String title = vacancy.title == null || vacancy.title.isEmpty() ? vacancy.jobId : vacancy.title;
+        String filename = sanitizeFilename(candidateName + " - CV (" + title + ").pdf");
         try {
-            String title = vacancy.title == null || vacancy.title.isEmpty() ? vacancy.jobId : vacancy.title;
-            String filename = sanitizeFilename(candidateName + " - CV (" + title + ").pdf");
-            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(pdfUrl))
-                .setMimeType("application/pdf")
-                .setTitle(filename)
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
-            DownloadManager dm = (DownloadManager) requireContext().getSystemService(Context.DOWNLOAD_SERVICE);
-            dm.enqueue(request);
-            toast(getString(R.string.toast_downloading_pdf));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = requireContext().getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf");
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    toastOnUi(getString(R.string.toast_download_failed, "MediaStore insert failed"));
+                    return;
+                }
+                try (OutputStream out = resolver.openOutputStream(uri)) {
+                    out.write(bytes);
+                }
+            } else {
+                if (ContextCompat.checkSelfPermission(requireContext(),
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                    pendingDownloadHost = host;
+                    pendingDownloadVacancy = vacancy;
+                    pendingDownloadCandidateName = candidateName;
+                    runOnUi(() -> storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE));
+                    return;
+                }
+                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                File file = new File(dir, filename);
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(bytes);
+                }
+            }
+            toastOnUi(getString(R.string.toast_pdf_saved));
         } catch (Exception e) {
-            toast(getString(R.string.toast_download_failed, e.getMessage()));
+            toastOnUi(getString(R.string.toast_download_failed, e.getMessage()));
         }
     }
 
@@ -454,7 +547,10 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     }
 
     private void runOnUi(Runnable r) {
-        if (getActivity() != null) getActivity().runOnUiThread(r);
+        if (!isAdded()) return;
+        requireActivity().runOnUiThread(() -> {
+            if (isAdded()) r.run();
+        });
     }
 
     private void toastOnUi(String message) {
@@ -463,5 +559,12 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
 
     private void toast(String message) {
         if (getContext() != null) Toast.makeText(getContext(), message, Toast.LENGTH_LONG).show();
+    }
+
+    @Override
+    public void onDestroyView() {
+        super.onDestroyView();
+        networkExecutor.shutdownNow();
+        dbExecutor.shutdownNow();
     }
 }

@@ -35,7 +35,7 @@ tr.row-marked .recruiter-input { background-color: #ffe69c; }
 .table-responsive { max-height: calc(100vh - 290px); overflow-y: auto; }
 thead th { position: sticky; top: 0; z-index: 2; }
 
-/* Sticky last 2 columns */
+/* Sticky last column */
 .sticky-r { position: sticky; z-index: 1; }
 th.sticky-r  { background: #212529; z-index: 3; }
 td.sticky-r  { background: #fff; }
@@ -45,8 +45,7 @@ tr.row-marked    td.sticky-r { background: #ffe69c !important; }
 .table-hover tbody tr:hover td.sticky-r { background: #f0f0f0; }
 .table-hover tbody tr.row-applied:hover td.sticky-r { background: #cfe2ff !important; }
 .table-hover tbody tr.row-marked:hover td.sticky-r { background: #ffe69c !important; }
-.sticky-r-actions   { right: 0;      min-width: 145px; }
-.sticky-r-discovered{ right: 145px;  min-width: 130px; border-left: 1px solid #dee2e6; }
+.sticky-r-discovered{ right: 0;  min-width: 130px; border-left: 1px solid #dee2e6; }
 
 /* Column filter dropdowns */
 th .col-filter-btn {
@@ -238,6 +237,16 @@ th .col-filter-btn.active { color: #ffc107; }
 .skill-filter-pill.preferred {
     background: #198754;
 }
+.kb-skill-pill {
+    background: transparent;
+    color: #0d6efd;
+    border: 1px solid #0d6efd;
+}
+.kb-skill-pill.kb-covered {
+    background: #0d6efd;
+    color: #fff;
+    border-color: #0d6efd;
+}
 .title-pill {
     background: #e9ecef;
     color: #495057;
@@ -271,6 +280,31 @@ th .col-filter-btn.active { color: #ffc107; }
 }
 .skill-filter-pill .remove-pill:hover {
     opacity: 1;
+}
+.clar-skill-pill {
+    cursor: pointer;
+    background: #6c757d;
+}
+.clar-skill-pill:hover {
+    background: #5a6268;
+}
+.clar-skill-pill.active {
+    background: #0d6efd;
+    box-shadow: 0 0 0 2px #cfe2ff;
+}
+.kb-summary-pill {
+    display: block;
+    white-space: normal;
+    font-size: 0.8rem;
+    line-height: 1.35;
+    padding: 8px 10px;
+}
+.unmatched-skill-pill {
+    cursor: pointer;
+    background: #dc3545;
+}
+.unmatched-skill-pill:hover {
+    background: #bb2d3b;
 }
 
 /* Preferred-match highlight in Discovered column (ageDays <= 3) */

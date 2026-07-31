@@ -12,6 +12,8 @@ public class SyncRequest {
     private List<Long> noteDeletes = new ArrayList<>();
     private List<MarkedUpdateDto> markedUpdates = new ArrayList<>();
     private List<String> acknowledgedVacancyJobIds = new ArrayList<>();
+    /** Terminal outcomes of AI Assistant dialogues run locally on Android since the last sync. */
+    private List<KnowledgeBankResolutionDto> knowledgeBankResolutions = new ArrayList<>();
 
     public String getLastSyncAt() { return lastSyncAt; }
     public void setLastSyncAt(String lastSyncAt) { this.lastSyncAt = lastSyncAt; }
@@ -29,4 +31,6 @@ public class SyncRequest {
     public void setMarkedUpdates(List<MarkedUpdateDto> markedUpdates) { this.markedUpdates = markedUpdates; }
     public List<String> getAcknowledgedVacancyJobIds() { return acknowledgedVacancyJobIds; }
     public void setAcknowledgedVacancyJobIds(List<String> acknowledgedVacancyJobIds) { this.acknowledgedVacancyJobIds = acknowledgedVacancyJobIds; }
+    public List<KnowledgeBankResolutionDto> getKnowledgeBankResolutions() { return knowledgeBankResolutions; }
+    public void setKnowledgeBankResolutions(List<KnowledgeBankResolutionDto> knowledgeBankResolutions) { this.knowledgeBankResolutions = knowledgeBankResolutions; }
 }

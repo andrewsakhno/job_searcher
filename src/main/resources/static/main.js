@@ -1,6 +1,6 @@
 // Main initialization and event handlers
 
-import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, setMarked, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies } from './api.js';
+import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, setMarked, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies, apiFetch } from './api.js';
 import { adaptPagination, renderJobRow } from './utils.js';
 import { initNotes } from './notes.js';
 import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initColumnFilters, initFilterPopups } from './filters.js';
@@ -133,7 +133,7 @@ async function initSearchDivider() {
 
     let savedWidth = SEARCH_DIVIDER_DEFAULT;
     try {
-        const resp = await fetch('/api/properties/kv/' + SEARCH_DIVIDER_KEY);
+        const resp = await apiFetch('/api/properties/kv/' + SEARCH_DIVIDER_KEY);
         if (resp.ok) {
             const data = await resp.json();
             const w = parseInt(data.value, 10);
@@ -164,7 +164,7 @@ async function initSearchDivider() {
         handle.classList.remove('dragging');
         document.body.style.userSelect = '';
         const finalWidth = Math.max(SEARCH_DIVIDER_MIN, startWidth + (e.clientX - startX));
-        fetch('/api/properties/kv/' + SEARCH_DIVIDER_KEY, {
+        apiFetch('/api/properties/kv/' + SEARCH_DIVIDER_KEY, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({value: String(finalWidth)})
@@ -181,7 +181,7 @@ async function initParseScoreToggle() {
     if (!toggle) return;
 
     try {
-        const resp = await fetch('/api/properties/kv/' + PARSE_SCORE_KEY);
+        const resp = await apiFetch('/api/properties/kv/' + PARSE_SCORE_KEY);
         if (resp.ok) {
             const data = await resp.json();
             toggle.checked = data.value !== 'false';
@@ -189,7 +189,7 @@ async function initParseScoreToggle() {
     } catch (e) {}
 
     toggle.addEventListener('change', () => {
-        fetch('/api/properties/kv/' + PARSE_SCORE_KEY, {
+        apiFetch('/api/properties/kv/' + PARSE_SCORE_KEY, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({value: String(toggle.checked)})
@@ -204,7 +204,7 @@ function initHideAppliedDeletedToggle() {
     if (!toggle) return;
 
     toggle.addEventListener('change', async () => {
-        await fetch('/api/properties/kv/' + HIDE_APPLIED_DELETED_KEY, {
+        await apiFetch('/api/properties/kv/' + HIDE_APPLIED_DELETED_KEY, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({value: String(toggle.checked)})
@@ -278,7 +278,12 @@ function initRefreshButtons() {
                     ctx?.cvMatchQueuedJobIds   ?? new Set(),
                     ctx?.cvMatchQueueTooltips  ?? {},
                     ctx?.generatedCvJobIds     ?? new Set(),
-                    ctx?.errorCvJobIds         ?? new Set()
+                    ctx?.errorCvJobIds         ?? new Set(),
+                    ctx?.atsWarningCvJobIds    ?? new Set(),
+                    ctx?.needsInputCvJobIds    ?? new Set(),
+                    ctx?.coverLetterJobIds           ?? new Set(),
+                    ctx?.errorCoverLetterJobIds      ?? new Set(),
+                    ctx?.atsWarningCoverLetterJobIds ?? new Set()
                 );
                 existingRow.replaceWith(newRow);
             }
@@ -360,7 +365,12 @@ document.addEventListener('DOMContentLoaded', function () {
     window.addEventListener('resize', adaptPagination);
 
     document.addEventListener('filterChanged', () => {
-        if (document.getElementById('tempFiltersToggle')?.checked) return;
+        console.debug('[vacancies] filterChanged event received');
+        if (document.getElementById('tempFiltersToggle')?.checked) {
+            console.debug('[vacancies] filterChanged: tempFiltersToggle is on, skipping refreshVacanciesTable');
+            return;
+        }
+        console.debug('[vacancies] filterChanged: calling refreshVacanciesTable(0)');
         refreshVacanciesTable(0);
     });
 

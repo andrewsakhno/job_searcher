@@ -23,6 +23,14 @@ public interface GeneratedCvRepository extends JpaRepository<GeneratedCv, Long> 
     @Query("select g.jobId from GeneratedCv g where g.status = 'ERROR'")
     List<String> findErrorJobIds();
 
+    /** jobIds whose last attempt asked the candidate to clarify (status=NEEDS_INPUT) — for the webapp table's clarification-pending icon. */
+    @Query("select g.jobId from GeneratedCv g where g.status = 'NEEDS_INPUT'")
+    List<String> findNeedsInputJobIds();
+
+    /** jobIds of usable CVs (status OK/NULL) whose rendered PDF failed the ATS-readability check. */
+    @Query("select g.jobId from GeneratedCv g where g.atsWarning is not null and (g.status is null or g.status = 'OK')")
+    List<String> findAtsWarningJobIds();
+
     /** One-time backfill for rows created before {@code user_id} existed. See {@code UserIdBackfillRunner}. */
     @Modifying
     @Transactional

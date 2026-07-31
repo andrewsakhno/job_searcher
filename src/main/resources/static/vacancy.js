@@ -1,5 +1,7 @@
 // Vacancy page functionality
 
+import { apiFetch } from './api.js';
+
 const inputStates = new Map();
 
 document.addEventListener('focus', (e) => {
@@ -17,7 +19,7 @@ document.addEventListener('blur', async (e) => {
 
     const jobId = input.dataset.id;
     try {
-        await fetch('/api/jobs/recruiter?jobId=' + encodeURIComponent(jobId), {
+        await apiFetch('/api/jobs/recruiter?jobId=' + encodeURIComponent(jobId), {
             method: 'PATCH',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({recruiter: input.value})
@@ -46,7 +48,7 @@ document.addEventListener('click', async (e) => {
     const jobId = btn.dataset.id;
     const row = document.getElementById('row-' + jobId);
     try {
-        const resp = await fetch('/api/jobs/apply?jobId=' + encodeURIComponent(jobId), {method: 'PATCH'});
+        const resp = await apiFetch('/api/jobs/apply?jobId=' + encodeURIComponent(jobId), {method: 'PATCH'});
         if (!resp.ok) throw new Error('Status ' + resp.status);
         window.open(row.dataset.url, '_blank', 'noopener,noreferrer');
         row.classList.remove('row-dismissed');
@@ -64,7 +66,7 @@ document.addEventListener('click', async (e) => {
 
     const jobId = btn.dataset.id;
     try {
-        const resp = await fetch('/api/jobs/dismiss?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
+        const resp = await apiFetch('/api/jobs/dismiss?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
         if (!resp.ok) throw new Error('Status ' + resp.status);
         const row = document.getElementById('row-' + jobId);
         row.classList.remove('row-applied');
@@ -87,7 +89,7 @@ document.addEventListener('click', async (e) => {
     const row = document.getElementById('row-' + jobId);
     const newMarked = btn.textContent.trim() === 'Mark';
     try {
-        const resp = await fetch('/api/jobs/marked?jobId=' + encodeURIComponent(jobId) + '&marked=' + newMarked, {method: 'PATCH'});
+        const resp = await apiFetch('/api/jobs/marked?jobId=' + encodeURIComponent(jobId) + '&marked=' + newMarked, {method: 'PATCH'});
         if (!resp.ok) throw new Error('Status ' + resp.status);
         row.classList.remove('row-marked');
         if (newMarked) row.classList.add('row-marked');
@@ -141,7 +143,7 @@ function cvGenShowEmpty() {
 async function cvGenLoad() {
     const el = cvGenElements();
     try {
-        const resp = await fetch('/api/cv-generate?jobId=' + encodeURIComponent(el.jobId));
+        const resp = await apiFetch('/api/cv-generate?jobId=' + encodeURIComponent(el.jobId));
         if (resp.ok) {
             cvGenShowResult(await resp.json());
         } else {
@@ -155,7 +157,7 @@ async function cvGenLoad() {
 async function cvGenPoll(id, {intervalMs = 3000, timeoutMs = 15 * 60 * 1000} = {}) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
-        const resp = await fetch('/api/cv-generate/poll/' + encodeURIComponent(id));
+        const resp = await apiFetch('/api/cv-generate/poll/' + encodeURIComponent(id));
         const data = await resp.json();
         if (data.status !== 'PENDING') return data;
         await new Promise(r => setTimeout(r, intervalMs));
@@ -173,7 +175,7 @@ if (cvGenCard) {
         el.status.textContent = 'Queued — generation waits for the LLM rate-limit slot, this can take a few minutes...';
         el.status.className = 'small text-muted mt-2';
         try {
-            const resp = await fetch('/api/cv-generate', {
+            const resp = await apiFetch('/api/cv-generate', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({jobId: el.jobId, language: el.language.value})
@@ -196,7 +198,7 @@ if (cvGenCard) {
         const el = cvGenElements();
         if (!confirm('Delete the generated CV for this vacancy?')) return;
         try {
-            const resp = await fetch('/api/cv-generate?jobId=' + encodeURIComponent(el.jobId), {method: 'DELETE'});
+            const resp = await apiFetch('/api/cv-generate?jobId=' + encodeURIComponent(el.jobId), {method: 'DELETE'});
             if (!resp.ok) throw new Error('Status ' + resp.status);
             cvGenShowEmpty();
         } catch (err) {
@@ -216,7 +218,7 @@ document.addEventListener('click', async (e) => {
     btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
 
     try {
-        const resp = await fetch(
+        const resp = await apiFetch(
             '/api/jobs/refresh?jobId=' + encodeURIComponent(jobId) + '&url=' + encodeURIComponent(url),
             {method: 'POST'}
         );

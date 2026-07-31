@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Key Points from CV</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>
 </head>
 <body>
 
@@ -16,6 +17,32 @@
 
 <div class="container-fluid" style="max-width: 960px;">
 
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h4 class="mb-0">Prompts &amp; CV</h4>
+        <button onclick="history.back()" class="btn btn-secondary btn-sm">← Вернуться</button>
+    </div>
+
+    <ul class="nav nav-tabs mb-3" id="cvTabs" role="tablist">
+        <li class="nav-item" role="presentation">
+            <button class="nav-link active" id="tab-btn-cv" data-bs-toggle="tab" data-bs-target="#tab-cv" type="button" role="tab">CV</button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-cvmatch" data-bs-toggle="tab" data-bs-target="#tab-cvmatch" type="button" role="tab">CV Match</button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-cvgenerate" data-bs-toggle="tab" data-bs-target="#tab-cvgenerate" type="button" role="tab">CV Generation</button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-coverletter" data-bs-toggle="tab" data-bs-target="#tab-coverletter" type="button" role="tab">Cover Letter</button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-kbdialogue" data-bs-toggle="tab" data-bs-target="#tab-kbdialogue" type="button" role="tab">AI Assistant</button>
+        </li>
+    </ul>
+
+    <div class="tab-content" id="cvTabContent">
+
+    <div class="tab-pane fade show active" id="tab-cv" role="tabpanel">
     <div class="card shadow-sm mb-4">
         <div class="card-body">
             <h5 class="card-title">Key Points from CV</h5>
@@ -27,10 +54,11 @@
                 <span id="saveCvSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
                 Сохранить
             </button>
-            <button onclick="history.back()" class="btn btn-secondary ms-2">← Вернуться</button>
         </div>
     </div>
+    </div>
 
+    <div class="tab-pane fade" id="tab-cvmatch" role="tabpanel">
     <div class="card shadow-sm mb-4">
         <div class="card-body">
             <h5 class="card-title">CV Match — prompt & thresholds</h5>
@@ -56,10 +84,13 @@
                 <span id="saveCvMatchSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
                 Сохранить
             </button>
+            <button id="resetCvMatchPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
             <span id="saveCvMatchSettingsMsg" class="small ms-2"></span>
         </div>
     </div>
+    </div>
 
+    <div class="tab-pane fade" id="tab-cvgenerate" role="tabpanel">
     <div class="card shadow-sm mb-4">
         <div class="card-body">
             <h5 class="card-title">CV Generation — prompt</h5>
@@ -71,17 +102,117 @@
                 <textarea id="cvGeneratePrompt" class="form-control" rows="12"></textarea>
                 <div class="form-text">The prompt must keep instructing the model to answer with the exact JSON schema — the renderer can't parse anything else.</div>
             </div>
+            <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" id="cvGenerateReviewerEnabled">
+                <label class="form-check-label" for="cvGenerateReviewerEnabled">
+                    Reviewer pass (drafter/reviewer)
+                    <span class="form-text d-block">
+                        A second, independent LLM call reviews the drafted CV against the master CV &amp; vacancy
+                        (fabricated claims, missed experience, schema issues) and approves or improves it.
+                        Off by default — <strong>doubles LLM quota usage per generation</strong>.
+                    </span>
+                </label>
+            </div>
             <button id="saveCvGenerateSettingsBtn" class="btn btn-success">
                 <span id="saveCvGenerateSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
                 Сохранить
             </button>
             <button id="resetCvGeneratePromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
             <span id="saveCvGenerateSettingsMsg" class="small ms-2"></span>
+
+            <hr class="my-4">
+
+            <div class="mb-3">
+                <label class="form-label small text-muted">Reviewer pass — prompt</label>
+                <textarea id="cvGenerateReviewerPrompt" class="form-control" rows="10"></textarea>
+                <div class="form-text">
+                    Only takes effect when the "Reviewer pass" toggle above is on. Must keep instructing the
+                    model to answer with the JSON document only, in the identical schema — an unparseable
+                    review is discarded and the unreviewed draft is kept.
+                </div>
+            </div>
+            <button id="saveCvGenerateReviewerSettingsBtn" class="btn btn-success">
+                <span id="saveCvGenerateReviewerSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetCvGenerateReviewerPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveCvGenerateReviewerSettingsMsg" class="small ms-2"></span>
+
+            <hr class="my-4">
+
+            <div class="mb-3">
+                <label class="form-label small text-muted">Clarification prompt (when a skill can't be confidently mapped)</label>
+                <textarea id="cvGenerateClarificationPrompt" class="form-control" rows="10"></textarea>
+                <div class="form-text">
+                    Appended to the generation prompt on every run. The JSON contract
+                    <code>{"clarifications":[{"project","skill","question"}]}</code> must stay intact — the
+                    "ask instead of guess" chat parses exactly that shape.
+                </div>
+            </div>
+            <button id="saveCvGenerateClarificationSettingsBtn" class="btn btn-success">
+                <span id="saveCvGenerateClarificationSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetCvGenerateClarificationPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveCvGenerateClarificationSettingsMsg" class="small ms-2"></span>
         </div>
+    </div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-coverletter" role="tabpanel">
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">Cover Letter Generation — prompt</h5>
+            <div class="mb-3">
+                <label class="form-label small text-muted">
+                    Prompt used to generate a vacancy-tailored cover letter (the "Cover letter" button on /vacancies).
+                    The language instruction, master CV and vacancy description are appended automatically.
+                </label>
+                <textarea id="coverLetterPrompt" class="form-control" rows="12"></textarea>
+                <div class="form-text">The prompt must keep instructing the model to answer with the exact JSON schema — the renderer can't parse anything else.</div>
+            </div>
+            <button id="saveCoverLetterSettingsBtn" class="btn btn-success">
+                <span id="saveCoverLetterSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetCoverLetterPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveCoverLetterSettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-kbdialogue" role="tabpanel">
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">Knowledge Bank AI Assistant — dialogue prompt</h5>
+            <div class="mb-3">
+                <label class="form-label small text-muted">
+                    Prompt driving the multi-turn "interview me about this skill" dialogue that turns a draft
+                    Knowledge Bank note into a grounded fact. The turn counter, project/skill/vacancy context
+                    and the running transcript are appended automatically.
+                </label>
+                <textarea id="kbDialoguePrompt" class="form-control" rows="12"></textarea>
+                <div class="form-text">
+                    The prompt must keep instructing the model to reply with EXACTLY one of the two fixed JSON
+                    shapes (<code>{"stage":"question",...}</code> / <code>{"stage":"sufficient",...}</code>) —
+                    anything else is unparseable and the dialogue silently finalizes from the transcript.
+                </div>
+            </div>
+            <button id="saveKbDialogueSettingsBtn" class="btn btn-success">
+                <span id="saveKbDialogueSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetKbDialoguePromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveKbDialogueSettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+    </div>
+
     </div>
 
 </div>
 
-<script src="cv.js"></script>
+<script type="module" src="cv.js"></script>
+<script type="module" src="ai-assistant.js"></script>
 </body>
 </html>

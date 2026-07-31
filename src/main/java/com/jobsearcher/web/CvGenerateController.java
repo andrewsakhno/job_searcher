@@ -2,8 +2,10 @@ package com.jobsearcher.web;
 
 import com.jobsearcher.manager.GeneratedCvManager;
 import com.jobsearcher.manager.JobPostingManager;
+import com.jobsearcher.manager.KnowledgeBankManager;
 import com.jobsearcher.model.GeneratedCv;
 import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.service.CvDocument;
 import com.jobsearcher.service.CvGenerationService;
 import com.jobsearcher.service.CvRenderService;
@@ -26,7 +28,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -45,17 +49,20 @@ public class CvGenerateController {
     private final CvGenerationService generationService;
     private final CvRenderService renderService;
     private final GeneratedCvManager generatedCvManager;
+    private final KnowledgeBankManager knowledgeBankManager;
     private final JobPostingManager jobPostingManager;
     private final RateLimiterService rateLimiterService;
 
     public CvGenerateController(CvGenerationService generationService,
                                 CvRenderService renderService,
                                 GeneratedCvManager generatedCvManager,
+                                KnowledgeBankManager knowledgeBankManager,
                                 JobPostingManager jobPostingManager,
                                 RateLimiterService rateLimiterService) {
         this.generationService = generationService;
         this.renderService = renderService;
         this.generatedCvManager = generatedCvManager;
+        this.knowledgeBankManager = knowledgeBankManager;
         this.jobPostingManager = jobPostingManager;
         this.rateLimiterService = rateLimiterService;
     }
@@ -149,6 +156,11 @@ public class CvGenerateController {
                     body.put("status", r.status());
                     if ("DONE".equals(r.status())) {
                         body.putAll(r.result());
+                    } else if ("NEEDS_INPUT".equals(r.status())) {
+                        // The LLM asked the candidate to clarify — surface jobId (null on the manual path)
+                        // and the questions JSON so the frontend can collect answers.
+                        body.put("jobId", r.result().get("jobId"));
+                        body.put("clarifications", r.result().get("clarifications"));
                     } else {
                         body.put("error", r.error());
                     }
@@ -191,6 +203,84 @@ public class CvGenerateController {
     public ResponseEntity<Void> delete(@RequestParam String jobId) {
         generatedCvManager.deleteByJobId(jobId);
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * Submits candidate answers to a vacancy's pending clarification questions and re-triggers a fresh
+     * generation (see {@link CvGenerationService#answerClarifications}). Body:
+     * {@code {jobId, language?, answers: [{project, skill, answer}, ...]}}. Validates the vacancy has a
+     * pending {@code NEEDS_INPUT} row (404 if no row, 409 if it isn't awaiting input) and at least one
+     * non-blank answer, then returns {@code 202 {id}} — the same shape as {@code POST /api/cv-generate},
+     * so the chat widget keeps polling the same {@code /api/cv-generate/poll/{id}} endpoint in place.
+     */
+    @PostMapping("/api/cv-generate/answer-clarifications")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> answerClarifications(@RequestBody Map<String, Object> body) {
+        Object jobIdObj = body.get("jobId");
+        String jobId = jobIdObj == null ? null : jobIdObj.toString();
+        if (jobId == null || jobId.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "jobId is required"));
+        }
+        GeneratedCv cv = generatedCvManager.findByJobId(jobId).orElse(null);
+        if (cv == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "No generated CV for " + jobId));
+        }
+        if (!"NEEDS_INPUT".equals(cv.getStatus())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("error", "No pending clarifications for " + jobId));
+        }
+        Object answersObj = body.get("answers");
+        if (!(answersObj instanceof List<?> rawAnswers) || rawAnswers.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "answers array is required"));
+        }
+        List<CvGenerationService.AnswerEntry> answers = new ArrayList<>();
+        for (Object o : rawAnswers) {
+            if (!(o instanceof Map<?, ?> m)) continue;
+            Object project = m.get("project");
+            Object skill = m.get("skill");
+            Object answer = m.get("answer");
+            if (answer == null) continue;
+            answers.add(new CvGenerationService.AnswerEntry(
+                    project == null ? "" : project.toString(),
+                    skill == null ? "" : skill.toString(),
+                    answer.toString()));
+        }
+        boolean hasAnswer = answers.stream().anyMatch(a -> a.answer() != null && !a.answer().isBlank());
+        if (!hasAnswer) {
+            return ResponseEntity.badRequest().body(Map.of("error", "At least one non-blank answer is required"));
+        }
+        Object languageObj = body.get("language");
+        String language = languageObj == null ? cv.getLanguage() : languageObj.toString();
+        String id = generationService.answerClarifications(jobId, language, answers);
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
+    }
+
+    /**
+     * The resolved knowledge-bank dialogue history for one vacancy, oldest first — what the chat
+     * widget shows as prior rounds alongside the currently-pending questions
+     * ({@code GET /api/cv-generate?jobId=}'s {@code pendingClarifications}). Always 200 with a
+     * (possibly empty) {@code history} array.
+     */
+    @GetMapping("/api/cv-generate/clarification-history")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> clarificationHistory(@RequestParam String jobId) {
+        List<Map<String, Object>> history = knowledgeBankManager.findByJobId(jobId).stream()
+                .map(this::knowledgeBankEntryMeta)
+                .toList();
+        Map<String, Object> body = new HashMap<>();
+        body.put("jobId", jobId);
+        body.put("history", history);
+        return ResponseEntity.ok(body);
+    }
+
+    private Map<String, Object> knowledgeBankEntryMeta(KnowledgeBankEntry e) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("project", e.getProject());
+        m.put("skill", e.getSkill());
+        m.put("question", e.getQuestion());
+        m.put("answer", e.getDescription());
+        m.put("resolvedAt", e.getUpdatedAt() == null ? null : e.getUpdatedAt().toString());
+        return m;
     }
 
     @GetMapping("/cv-generate/html")
@@ -263,6 +353,8 @@ public class CvGenerateController {
         map.put("language", cv.getLanguage());
         map.put("provider", cv.getProvider());
         map.put("status", cv.getStatus() == null ? "OK" : cv.getStatus());
+        map.put("atsWarning", cv.getAtsWarning());
+        map.put("pendingClarifications", cv.getPendingClarifications());
         map.put("contentJson", cv.getContentJson());
         map.put("createdAt", cv.getCreatedAt() == null ? null : cv.getCreatedAt().toString());
         map.put("updatedAt", cv.getUpdatedAt() == null ? null : cv.getUpdatedAt().toString());

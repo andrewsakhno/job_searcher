@@ -16,6 +16,8 @@ import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
+import jakarta.persistence.PrimaryKeyJoinColumn;
+import jakarta.persistence.SecondaryTable;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import org.hibernate.annotations.BatchSize;
@@ -29,11 +31,12 @@ import java.util.List;
 
 @Entity
 @Table(name = "job_postings", indexes = {
-    @Index(name = "idx_jp_applied_at", columnList = "applied_at"),
     @Index(name = "idx_jp_discovered_at", columnList = "discovered_at"),
     @Index(name = "idx_jp_company", columnList = "company"),
     @Index(name = "idx_jp_source", columnList = "source")
 })
+@SecondaryTable(name = "job_posting_applied",
+    pkJoinColumns = @PrimaryKeyJoinColumn(name = "job_posting_id"))
 public class JobPosting {
 
     @Id
@@ -79,7 +82,7 @@ public class JobPosting {
     @JsonIgnore
     private String description;
 
-    @Column(name = "applied_at")
+    @Column(name = "applied_at", table = "job_posting_applied")
     private LocalDateTime appliedAt;
 
     @Column(columnDefinition = "boolean")
@@ -107,8 +110,40 @@ public class JobPosting {
     @Column(name = "cv_match_differences", columnDefinition = "TEXT")
     private String cvMatchDifferences;
 
+    /**
+     * The discrete skills/technologies the vacancy asks for, as extracted by the same CV-match LLM
+     * call that produces {@link #cvMatchMatches}/{@link #cvMatchDifferences} — deliberately NOT
+     * filtered by what the candidate's CV already covers, so the frontend can offer an "interview me
+     * about this skill" capture for every one of them (see {@code cv-match.js}).
+     */
+    @Column(name = "cv_match_required_skills", columnDefinition = "TEXT")
+    private String cvMatchRequiredSkills;
+
     @Column(name = "cv_match_computed_at")
     private LocalDateTime cvMatchComputedAt;
+
+    /**
+     * The exact full prompt sent to the LLM on the most recent score computation (template + injection
+     * guard + CV key points + title + wrapped description, i.e. {@code CvMatchService.buildPrompt}).
+     * Always overwritten on every computation, parse success or not — unlike
+     * {@link #cvMatchDifferences}, which only holds raw text on a parse failure. Kept so a bad answer
+     * can later be captured as a LoRA fine-tuning example (`llm_training_examples`) without
+     * recomputing the prompt and risking drift from a since-edited template/CV.
+     */
+    @Column(name = "cv_match_last_prompt", columnDefinition = "TEXT")
+    private String cvMatchLastPrompt;
+
+    /** The raw LLM response text of the most recent computation, before any code-fence stripping/JSON parsing. Always set, parse success or not — see {@link #cvMatchLastPrompt}. */
+    @Column(name = "cv_match_last_raw_response", columnDefinition = "TEXT")
+    private String cvMatchLastRawResponse;
+
+    /** {@code LlmProvider} name of the engine that produced {@link #cvMatchLastRawResponse} (e.g. {@code OLLAMA}/{@code GEMINI}). */
+    @Column(name = "cv_match_last_provider")
+    private String cvMatchLastProvider;
+
+    /** The model that <em>actually</em> answered (e.g. {@code gemma2:2b}) — the cascade's landing model, not necessarily the requested one (see {@code LLMAbstractEngine.submitFromWithModel}). */
+    @Column(name = "cv_match_last_model")
+    private String cvMatchLastModel;
 
     @Column(columnDefinition = "boolean")
     private Boolean marked;
@@ -265,6 +300,24 @@ public class JobPosting {
     public LocalDateTime getCvMatchComputedAt() { return cvMatchComputedAt; }
     public void setCvMatchComputedAt(LocalDateTime cvMatchComputedAt) { this.cvMatchComputedAt = cvMatchComputedAt; }
 
+    // The two TEXT capture fields are @JsonIgnore'd: the vacancies list serializes JobPosting rows
+    // wholesale, and a full prompt + raw response per row would bloat that payload enormously. The
+    // retrain UI reads them through /api/retrain/* instead. Provider/model are small, so they stay
+    // visible — enough for the frontend to tell whether a job has a capturable answer.
+    @JsonIgnore
+    public String getCvMatchLastPrompt() { return cvMatchLastPrompt; }
+    public void setCvMatchLastPrompt(String cvMatchLastPrompt) { this.cvMatchLastPrompt = cvMatchLastPrompt; }
+
+    @JsonIgnore
+    public String getCvMatchLastRawResponse() { return cvMatchLastRawResponse; }
+    public void setCvMatchLastRawResponse(String cvMatchLastRawResponse) { this.cvMatchLastRawResponse = cvMatchLastRawResponse; }
+
+    public String getCvMatchLastProvider() { return cvMatchLastProvider; }
+    public void setCvMatchLastProvider(String cvMatchLastProvider) { this.cvMatchLastProvider = cvMatchLastProvider; }
+
+    public String getCvMatchLastModel() { return cvMatchLastModel; }
+    public void setCvMatchLastModel(String cvMatchLastModel) { this.cvMatchLastModel = cvMatchLastModel; }
+
     @JsonIgnore
     public String getCvMatchMatchesRaw() { return cvMatchMatches; }
     public void setCvMatchMatchesRaw(String cvMatchMatches) { this.cvMatchMatches = cvMatchMatches; }
@@ -291,6 +344,20 @@ public class JobPosting {
 
     public void setCvMatchDifferences(List<String> differences) {
         this.cvMatchDifferences = joinLines(differences);
+    }
+
+    @JsonIgnore
+    public String getCvMatchRequiredSkillsRaw() { return cvMatchRequiredSkills; }
+    public void setCvMatchRequiredSkillsRaw(String cvMatchRequiredSkills) { this.cvMatchRequiredSkills = cvMatchRequiredSkills; }
+
+    @Transient
+    @JsonProperty("cvMatchRequiredSkills")
+    public List<String> getCvMatchRequiredSkills() {
+        return splitLines(cvMatchRequiredSkills);
+    }
+
+    public void setCvMatchRequiredSkills(List<String> requiredSkills) {
+        this.cvMatchRequiredSkills = joinLines(requiredSkills);
     }
 
     private static List<String> splitLines(String text) {

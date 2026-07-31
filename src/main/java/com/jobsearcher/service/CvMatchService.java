@@ -2,20 +2,24 @@ package com.jobsearcher.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.scraper.JobScraper;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
+import com.jobsearcher.service.llm.LlmProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,13 +47,8 @@ public class CvMatchService {
     public static final String THRESHOLD_GREEN_KEY = "cv_match_threshold_green";
     public static final String THRESHOLD_YELLOW_LOW_KEY = "cv_match_threshold_yellow_low";
     public static final String THRESHOLD_YELLOW_HIGH_KEY = "cv_match_threshold_yellow_high";
+    public static final String VACANCY_SCORE_MODEL_KEY = "vacancy_score_model";
 
-    public static final String DEFAULT_PROMPT =
-        "You are evaluating how well a candidate's CV matches a job vacancy. "
-        + "Given the candidate's key CV points and the vacancy description below, respond with "
-        + "ONLY a JSON object (no markdown, no extra text) matching this schema: "
-        + "{\"score\": <integer 0-100 percentage match>, \"matches\": [<short strings, one per matching point>], "
-        + "\"differences\": [<short strings, one per gap or mismatch>]}. Respond in English.";
     public static final int DEFAULT_THRESHOLD_GREEN = 80;
     public static final int DEFAULT_THRESHOLD_YELLOW_LOW = 40;
     public static final int DEFAULT_THRESHOLD_YELLOW_HIGH = 60;
@@ -59,6 +58,7 @@ public class CvMatchService {
     private final JobPostingManager jobPostingManager;
     private final JsPropertyManager jsPropertyManager;
     private final RateLimiterService rateLimiterService;
+    private final DefaultValuesConfig defaultValuesConfig;
     private final List<JobScraper> scrapers;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -77,10 +77,12 @@ public class CvMatchService {
     public CvMatchService(JobPostingManager jobPostingManager,
                            JsPropertyManager jsPropertyManager,
                            RateLimiterService rateLimiterService,
+                           DefaultValuesConfig defaultValuesConfig,
                            List<JobScraper> scrapers) {
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
         this.rateLimiterService = rateLimiterService;
+        this.defaultValuesConfig = defaultValuesConfig;
         this.scrapers = scrapers;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_MATCH, this::runMatchHandler);
     }
@@ -122,11 +124,42 @@ public class CvMatchService {
             return;
         }
         if (rateLimiterService.isJobQueued(jobId, RateLimiterService.RequestType.CV_MATCH)) return;
-        rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_MATCH, jobId, Map.of("jobId", jobId));
+        String[] override = RateLimiterService.splitModelOverride(
+                jsPropertyManager.findById(VACANCY_SCORE_MODEL_KEY).map(JsProperty::getValue).orElse(""));
+        Map<String, String> payload = new HashMap<>();
+        payload.put("jobId", jobId);
+        if (!override[0].isEmpty()) {
+            payload.put("llmProvider", override[0]);
+            payload.put("llmModel", override[1]);
+        }
+        rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_MATCH, jobId, payload);
     }
 
     public boolean isQueued(String jobId) {
         return rateLimiterService.isJobQueued(jobId, RateLimiterService.RequestType.CV_MATCH);
+    }
+
+    /**
+     * Manual analogue of {@link #enqueue(String)} — scores a pasted vacancy description instead of
+     * a stored {@link JobPosting}, for the "Check skills" button on the manual CV-generate modal
+     * (`/vacancies`, "Generate CV from pasted vacancy text"). Not tied to any jobId or dedup: the
+     * poll result carries {@code score}/{@code matches}/{@code differences}/{@code requiredSkills}
+     * directly (see {@link #computeManual}) rather than being looked up afterward, since nothing is
+     * persisted. Skips the {@link RateLimiterService#isQuotaExhausted()} no-op guard {@link #enqueue}
+     * has — the caller (button click) already checks {@code isConfigured()} before calling this, and
+     * a manual one-off request need not respect the same "leave already-queued rows alone" dedup
+     * concern that guard exists for.
+     */
+    public String enqueueManual(String description) {
+        String[] override = RateLimiterService.splitModelOverride(
+                jsPropertyManager.findById(VACANCY_SCORE_MODEL_KEY).map(JsProperty::getValue).orElse(""));
+        Map<String, String> payload = new HashMap<>();
+        payload.put("description", description);
+        if (!override[0].isEmpty()) {
+            payload.put("llmProvider", override[0]);
+            payload.put("llmModel", override[1]);
+        }
+        return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_MATCH, payload);
     }
 
     /**
@@ -161,6 +194,7 @@ public class CvMatchService {
             job.setCvMatchScore(null);
             job.setCvMatchMatchesRaw(null);
             job.setCvMatchDifferencesRaw(null);
+            job.setCvMatchRequiredSkillsRaw(null);
             job.setCvMatchComputedAt(null);
             jobPostingManager.save(job);
         });
@@ -182,8 +216,11 @@ public class CvMatchService {
 
     private Map<String, Object> runMatchHandler(Map<String, String> payload) throws Exception {
         String jobId = payload.get("jobId");
+        if (jobId == null) {
+            return computeManual(payload);
+        }
         try {
-            if (computeAndSave(jobId)) {
+            if (computeAndSave(payload)) {
                 lastErrors.remove(jobId);
             }
             return Map.of("jobId", jobId);
@@ -196,8 +233,53 @@ public class CvMatchService {
         }
     }
 
+    /**
+     * Manual analogue of {@link #computeAndSave}: scores a pasted description against the CV key
+     * points, same prompt shape (minus a vacancy title — there is no {@link JobPosting}), and returns
+     * the parsed {@code score}/{@code matches}/{@code differences}/{@code requiredSkills} straight in
+     * the result map instead of persisting them onto a job row.
+     */
+    private Map<String, Object> computeManual(Map<String, String> payload) throws Exception {
+        String description = payload.get("description");
+        if (description == null || description.isBlank()) {
+            throw new IllegalStateException("Vacancy description text is required");
+        }
+
+        String cvKeyPoints = jsPropertyManager.findById(CV_KEY_POINTS_KEY).map(JsProperty::getValue).orElse("");
+        String promptTemplate = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
+                .orElse(defaultValuesConfig.getCvMatchPrompt());
+        LLMAbstractEngine engine = payload.containsKey("llmProvider")
+                ? rateLimiterService.getEngine(LlmProvider.valueOf(payload.get("llmProvider")))
+                : rateLimiterService.getEngine();
+        String preferredModel = payload.getOrDefault("llmModel", "");
+
+        if (!engine.isConfigured()) {
+            throw new IllegalStateException(engine.getProviderId() + " is not configured on /llm-config");
+        }
+
+        String fullPrompt = promptTemplate
+                + "\n\n" + PromptSafety.INJECTION_GUARD
+                + "\n\nCV Key Points:\n" + cvKeyPoints
+                + "\n\nVacancy description:\n" + PromptSafety.wrapUntrusted(description);
+
+        log.info("CV-match (manual): computing score via {}", engine.getProviderId());
+        LLMAbstractEngine.LlmAnswer answer = engine.submitFromWithModel(fullPrompt, preferredModel);
+
+        MatchResult parsed = parseMatchResponse(answer.text(), description, "manual");
+        if (!parsed.parsed()) {
+            throw new IllegalStateException("LLM returned unparseable CV-match JSON");
+        }
+        Map<String, Object> result = new HashMap<>();
+        result.put("score", parsed.score());
+        result.put("matches", parsed.matches());
+        result.put("differences", parsed.differences());
+        result.put("requiredSkills", parsed.requiredSkills());
+        return result;
+    }
+
     /** @return {@code true} if a call to the active engine was actually made and its result (score or unparseable raw text) was saved; {@code false} if scoring was skipped (job gone, no description, engine not configured) — the caller keeps whatever {@link #lastErrors} entry was set as the reason. */
-    private boolean computeAndSave(String jobId) throws Exception {
+    private boolean computeAndSave(Map<String, String> payload) throws Exception {
+        String jobId = payload.get("jobId");
         JobPosting job = jobPostingManager.findByJobId(jobId).orElse(null);
         if (job == null) return false;
 
@@ -211,8 +293,15 @@ public class CvMatchService {
         }
 
         String cvKeyPoints = jsPropertyManager.findById(CV_KEY_POINTS_KEY).map(JsProperty::getValue).orElse("");
-        String promptTemplate = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue).orElse(DEFAULT_PROMPT);
-        LLMAbstractEngine engine = rateLimiterService.getEngine();
+        String promptTemplate = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
+                .orElse(defaultValuesConfig.getCvMatchPrompt());
+        // Provider+model override was resolved and fixed into the payload at enqueue time — use it if
+        // present rather than re-reading VACANCY_SCORE_MODEL_KEY live (a settings change since enqueue
+        // must not retroactively retarget this already-queued request).
+        LLMAbstractEngine engine = payload.containsKey("llmProvider")
+                ? rateLimiterService.getEngine(LlmProvider.valueOf(payload.get("llmProvider")))
+                : rateLimiterService.getEngine();
+        String preferredModel = payload.getOrDefault("llmModel", "");
 
         if (!engine.isConfigured()) {
             log.warn("CV-match skipped for jobId={}: {} not configured", jobId, engine.getProviderId());
@@ -220,16 +309,37 @@ public class CvMatchService {
             return false;
         }
 
-        String fullPrompt = promptTemplate
-            + "\n\nCV Key Points:\n" + cvKeyPoints
-            + "\n\nVacancy title: " + job.getTitle()
-            + "\nVacancy description:\n" + description;
+        String fullPrompt = buildPrompt(job, description, promptTemplate, cvKeyPoints);
 
         log.info("CV-match: computing score for jobId={} via {}", jobId, engine.getProviderId());
-        String text = engine.submit(fullPrompt);
+        // ...WithModel so the *landing* model of the cascade is recorded, not the requested one — a
+        // captured fine-tuning example must name the model that actually produced the bad answer.
+        LLMAbstractEngine.LlmAnswer answer = engine.submitFromWithModel(fullPrompt, preferredModel);
 
-        applyResult(job, text);
+        applyResult(job, answer.text(), description, fullPrompt,
+                engine.getProviderId().name(), answer.model());
         return true;
+    }
+
+    /**
+     * The exact prompt sent to the LLM for a CV-match score. Extracted from {@code computeAndSave} so
+     * the same text can be persisted verbatim on the job ({@code cv_match_last_prompt}) and reused by
+     * the retrain/fine-tuning flow without recomputing it — a recomputation would silently drift the
+     * moment the prompt template or CV key points are edited after the answer was produced.
+     */
+    public String buildPrompt(JobPosting job, String description) {
+        return buildPrompt(job, description,
+                jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
+                        .orElse(defaultValuesConfig.getCvMatchPrompt()),
+                jsPropertyManager.findById(CV_KEY_POINTS_KEY).map(JsProperty::getValue).orElse(""));
+    }
+
+    private String buildPrompt(JobPosting job, String description, String promptTemplate, String cvKeyPoints) {
+        return promptTemplate
+            + "\n\n" + PromptSafety.INJECTION_GUARD
+            + "\n\nCV Key Points:\n" + cvKeyPoints
+            + "\n\nVacancy title: " + job.getTitle()
+            + "\nVacancy description:\n" + PromptSafety.wrapUntrusted(description);
     }
 
     /**
@@ -289,7 +399,46 @@ public class CvMatchService {
         return job;
     }
 
-    private void applyResult(JobPosting job, String rawText) {
+    /**
+     * Persists one computation's outcome. The score/matches/differences logic is unchanged; what is
+     * new is that {@code prompt}/{@code rawText}/{@code provider}/{@code model} are captured on the
+     * job on <em>every</em> call, parse success or not. Previously the raw text survived only when
+     * JSON parsing failed (stuffed into {@code cv_match_differences}), so a syntactically valid but
+     * semantically garbage answer — exactly the kind a small local model produces and the kind worth
+     * fine-tuning away — left no trace to capture later.
+     */
+    private void applyResult(JobPosting job, String rawText, String description,
+                             String prompt, String provider, String model) {
+        job.setCvMatchLastPrompt(prompt);
+        job.setCvMatchLastRawResponse(rawText);
+        job.setCvMatchLastProvider(provider);
+        job.setCvMatchLastModel(model);
+
+        MatchResult parsed = parseMatchResponse(rawText, description, job.getJobId());
+        if (parsed.parsed()) {
+            job.setCvMatchScore(parsed.score());
+            job.setCvMatchMatches(parsed.matches());
+            job.setCvMatchDifferences(parsed.differences());
+            job.setCvMatchRequiredSkills(parsed.requiredSkills());
+            job.setCvMatchComputedAt(java.time.LocalDateTime.now());
+            jobPostingManager.save(job);
+            log.info("CV-match: jobId={} score={}", job.getJobId(), parsed.score());
+        } else {
+            job.setCvMatchScore(null);
+            job.setCvMatchMatchesRaw(null);
+            job.setCvMatchDifferencesRaw(rawText);
+            job.setCvMatchRequiredSkillsRaw(null);
+            job.setCvMatchComputedAt(java.time.LocalDateTime.now());
+            jobPostingManager.save(job);
+        }
+    }
+
+    /** One computation's parsed outcome — shared by the persisted (per-job) and manual paths. {@code parsed=false} means {@code rawText} didn't parse as the expected JSON shape (score/matches/differences/requiredSkills are then meaningless empties). */
+    private record MatchResult(Integer score, List<String> matches, List<String> differences,
+                                List<String> requiredSkills, boolean parsed) {}
+
+    /** Parses+grounds one LLM CV-match response; {@code logKey} is a jobId or {@code "manual"}, used only for log lines. */
+    private MatchResult parseMatchResponse(String rawText, String description, String logKey) {
         String jsonText = rawText == null ? "" : rawText.trim();
         Matcher fence = CODE_FENCE.matcher(jsonText);
         if (fence.find()) jsonText = fence.group(1).trim();
@@ -297,23 +446,13 @@ public class CvMatchService {
         try {
             JsonNode node = objectMapper.readTree(jsonText);
             Integer score = node.has("score") && !node.get("score").isNull() ? node.get("score").asInt() : null;
-            List<String> matches = toStringList(node.get("matches"));
-            List<String> differences = toStringList(node.get("differences"));
-
-            job.setCvMatchScore(score);
-            job.setCvMatchMatches(matches);
-            job.setCvMatchDifferences(differences);
-            job.setCvMatchComputedAt(java.time.LocalDateTime.now());
-            jobPostingManager.save(job);
-            log.info("CV-match: jobId={} score={}", job.getJobId(), score);
+            List<String> matches = groundedOnly(toStringList(node.get("matches")), description, logKey, "matches");
+            List<String> differences = groundedOnly(toStringList(node.get("differences")), description, logKey, "differences");
+            List<String> requiredSkills = groundedOnly(toStringList(node.get("requiredSkills")), description, logKey, "requiredSkills");
+            return new MatchResult(score, matches, differences, requiredSkills, true);
         } catch (Exception e) {
-            log.warn("CV-match: could not parse LLM response for jobId={}, storing raw text: {}",
-                job.getJobId(), e.getMessage());
-            job.setCvMatchScore(null);
-            job.setCvMatchMatchesRaw(null);
-            job.setCvMatchDifferencesRaw(rawText);
-            job.setCvMatchComputedAt(java.time.LocalDateTime.now());
-            jobPostingManager.save(job);
+            log.warn("CV-match: could not parse LLM response for {}, storing raw text: {}", logKey, e.getMessage());
+            return new MatchResult(null, List.of(), List.of(), List.of(), false);
         }
     }
 
@@ -321,6 +460,25 @@ public class CvMatchService {
         List<String> out = new ArrayList<>();
         if (arrayNode != null && arrayNode.isArray()) {
             arrayNode.forEach(n -> out.add(n.asText()));
+        }
+        return out;
+    }
+
+    private List<String> groundedOnly(List<String> entries, String description, String jobId, String fieldName) {
+        Set<String> normalizedDescription = TextOverlap.normalizeWords(description);
+        String descriptionLower = description == null ? "" : description.toLowerCase();
+        List<String> out = new ArrayList<>();
+        for (String entry : entries) {
+            // Word-overlap alone misses short literal tokens (AWS, SQL, Git, .NET, CI/CD) since
+            // normalizeWords drops anything under 4 chars — fall back to a verbatim substring check.
+            boolean grounded = TextOverlap.overlaps(entry, normalizedDescription)
+                    || (entry != null && !entry.isBlank() && descriptionLower.contains(entry.toLowerCase()));
+            if (grounded) {
+                out.add(entry);
+            } else {
+                log.warn("CV-match: dropping ungrounded {} entry for jobId={}: \"{}\" (no overlap with vacancy description)",
+                        fieldName, jobId, entry);
+            }
         }
         return out;
     }

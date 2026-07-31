@@ -1,11 +1,12 @@
 // Filters logic — DB-backed, no URL params for companies/locations/titles/skills
 
-import { getFilterState, addFilterValue, removeFilterValue, clearFilterState } from './api.js';
+import { getFilterState, addFilterValue, removeFilterValue, clearFilterState, apiFetch } from './api.js';
 
 // ---- Shared helpers ----
 
 async function loadFilterPills(name, popupId, pillsId) {
     const items = await getFilterState(name);
+    console.debug('[vacancies] loadFilterPills: received', name, items);
     renderPills(name, popupId, pillsId, items);
 }
 
@@ -44,8 +45,10 @@ function renderPills(name, popupId, pillsId, items) {
         removeSpan.className = 'remove-pill';
         removeSpan.textContent = '×';
         removeSpan.addEventListener('click', async () => {
+            console.debug('[vacancies] removePill:', name, '=', value);
             await removeFilterValue(name, value);
             await loadFilterPills(name, popupId, pillsId);
+            console.debug('[vacancies] removePill: dispatching filterChanged');
             document.dispatchEvent(new CustomEvent('filterChanged'));
         });
         pill.appendChild(span);
@@ -58,14 +61,18 @@ function renderPills(name, popupId, pillsId, items) {
 }
 
 async function addAndRefresh(name, value, preferred, popupId, pillsId) {
+    console.debug('[vacancies] addAndRefresh:', name, '=', value, 'preferred=', preferred);
     await addFilterValue(name, value, preferred);
     await loadFilterPills(name, popupId, pillsId);
+    console.debug('[vacancies] addAndRefresh: dispatching filterChanged');
     document.dispatchEvent(new CustomEvent('filterChanged'));
 }
 
 async function clearAndRefresh(name, popupId, pillsId) {
+    console.debug('[vacancies] clearAndRefresh:', name);
     await clearFilterState(name);
     await loadFilterPills(name, popupId, pillsId);
+    console.debug('[vacancies] clearAndRefresh: dispatching filterChanged');
     document.dispatchEvent(new CustomEvent('filterChanged'));
 }
 
@@ -415,7 +422,7 @@ function updateSourcesActiveClass() {
 async function persistFilterStateValues(param, values) {
     await clearAllFilterValues(param);
     for (const value of values) {
-        await fetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
+        await apiFetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({value, preferred: false})
@@ -424,7 +431,7 @@ async function persistFilterStateValues(param, values) {
 }
 
 async function clearAllFilterValues(param) {
-    await fetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
+    await apiFetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({value: ''})
@@ -440,7 +447,7 @@ async function loadAllPopupGeometries() {
     const names = ['titles', 'skills', 'companies', 'locations'];
     await Promise.all(names.map(async name => {
         try {
-            const resp = await fetch(`/api/properties/kv/filter_popup_${name}`);
+            const resp = await apiFetch(`/api/properties/kv/filter_popup_${name}`);
             if (!resp.ok) return;
             const data = await resp.json();
             if (data.value) _popupGeometry[name] = JSON.parse(data.value);
@@ -459,7 +466,7 @@ function savePopupGeometry(filterName, popup) {
             h: popup.offsetHeight,
         };
         _popupGeometry[filterName] = geo;
-        await fetch(`/api/properties/kv/filter_popup_${filterName}`, {
+        await apiFetch(`/api/properties/kv/filter_popup_${filterName}`, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({value: JSON.stringify(geo)})

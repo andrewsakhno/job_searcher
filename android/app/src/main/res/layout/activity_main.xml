@@ -36,6 +36,15 @@
             android:maxLines="1"
             android:ellipsize="end"
             android:text="@string/sync_status_not_synced"/>
+
+        <ImageButton
+            android:id="@+id/btn_settings"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/nav_settings"
+            android:src="@android:drawable/ic_menu_preferences"/>
     </LinearLayout>
 
     <FrameLayout

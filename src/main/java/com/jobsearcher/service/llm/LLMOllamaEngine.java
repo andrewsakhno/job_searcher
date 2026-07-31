@@ -34,6 +34,8 @@ public class LLMOllamaEngine extends LLMAbstractEngine {
     public static final String BASE_URL_KEY = "ollama_base_url";
     public static final String DEFAULT_BASE_URL = "http://localhost:11434";
     public static final String MODELS_KEY = "ollama_models";
+    /** Full model catalog from the last successful "Verify" (CSV, sorted) — separate from {@link #MODELS_KEY}'s chosen/ordered subset, so the picker can be re-shown without re-verifying. */
+    public static final String VERIFIED_MODELS_KEY = "ollama_verified_models";
     public static final String INTERVAL_SECS_KEY = "ollama_rate_limit_interval_secs";
     public static final long DEFAULT_INTERVAL_SECS = 2L;
     public static final String MAX_ATTEMPTS_KEY = "ollama_max_attempts";

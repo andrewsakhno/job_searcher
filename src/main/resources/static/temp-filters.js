@@ -46,9 +46,11 @@ createApp({
         const loadTempFiltersPage = async (pageNum) => {
             isLoading.value = true;
             try {
+                console.debug('[vacancies] loadTempFiltersPage: start, page', pageNum);
                 const data = await fetchVacanciesPage(pageNum);
+                console.debug('[vacancies] loadTempFiltersPage: fetched jobs=', data.jobs.content.length);
 
-                const tbody = document.querySelector('tbody');
+                const tbody = document.getElementById('vacanciesTableBody');
                 tbody.innerHTML = '';
 
                 if (cachedPreferredData) {
@@ -66,8 +68,9 @@ createApp({
                 currentTempPage = pageNum;
                 currentPage.value = pageNum;
                 updatePaginationUI(pageNum, data.jobs.totalPages);
+                console.debug('[vacancies] loadTempFiltersPage: render complete for page', pageNum);
             } catch (e) {
-                console.error('Error loading page:', e);
+                console.error('[vacancies] loadTempFiltersPage: error loading page', e);
             } finally {
                 isLoading.value = false;
             }
@@ -141,6 +144,7 @@ createApp({
 
         onMounted(() => {
             document.addEventListener('filterChanged', async () => {
+                console.debug('[vacancies] filterChanged event received (temp-filters), tempFiltersEnabled=', tempFiltersEnabled.value);
                 if (!tempFiltersEnabled.value) return;
                 cachedPreferredData = await loadPreferredData();
                 await loadTempFiltersPage(currentTempPage);

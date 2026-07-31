@@ -1,0 +1,313 @@
+// App-wide "AI assistant" corner widget — walks DRAFT knowledge-bank entries (the CV-match
+// "interview me about this skill" widget's raw notes, see cv-match.js) through a
+// KnowledgeBankDialogueService dialogue one at a time. Persistent across every page (no shared
+// Thymeleaf layout exists, so this module is imported individually on each real page template).
+//
+// Each turn is its own enqueue+poll round-trip riding the same shared rate-limited LLM queue as
+// CV-match/CV-generate/etc, so a turn can take minutes — the panel shows an explicit "thinking"
+// state rather than a bare spinner. Nothing is ever written to the knowledge bank as a confirmed
+// fact except via the candidate's explicit Save click.
+
+import { getPendingKnowledgeBankDrafts, enqueueKbDialogueTurn, confirmKbDialogueDraft, skipKbDialogueDraft, pollGeminiRequest } from './api.js';
+import { escapeHtml } from './utils.js';
+
+const POLL_TURN_OPTS = { intervalMs: 3000, timeoutMs: 15 * 60 * 1000 };
+const BADGE_POLL_INTERVAL_MS = 25000;
+
+let panelEl = null;
+let toggleBtn = null;
+let badgeEl = null;
+let currentEntry = null; // {id, project, skill, description}
+let queue = [];
+let busy = false;
+
+function bubble(align, headerHtml, bodyHtml) {
+    const bot = align === 'bot';
+    return `<div class="d-flex ${bot ? '' : 'justify-content-end'} mb-2">
+        <div class="p-2 px-3 rounded-3 ${bot ? 'bg-light border' : 'bg-primary text-white'}" style="max-width:88%">
+            ${headerHtml ? `<div class="small ${bot ? 'text-muted' : 'text-white-50'} mb-1">${headerHtml}</div>` : ''}
+            <div class="small" style="white-space:pre-wrap">${bodyHtml}</div>
+        </div>
+    </div>`;
+}
+
+// Injected rather than added to vacancies.css: this widget is mounted on every page (see the
+// module docblock) but vacancies.css is only linked from vacancies.html, so a stylesheet class
+// wouldn't reliably apply everywhere the panel can open.
+function injectStyles() {
+    const style = document.createElement('style');
+    style.textContent = `
+        .kb-picker-pill {
+            display: inline-flex;
+            align-items: center;
+            padding: 4px 10px;
+            background: #0d6efd;
+            color: #fff;
+            border-radius: 999px;
+            font-size: 0.75rem;
+            font-weight: 500;
+            cursor: pointer;
+            user-select: none;
+        }
+        .kb-picker-pill:hover { background: #0b5ed7; }
+    `;
+    document.head.appendChild(style);
+}
+
+function buildWidget() {
+    injectStyles();
+    toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'btn btn-primary rounded-circle position-fixed d-flex align-items-center justify-content-center';
+    toggleBtn.style.cssText = 'bottom:1rem;right:1rem;width:56px;height:56px;z-index:1050;box-shadow:0 2px 8px rgba(0,0,0,.3)';
+    toggleBtn.innerHTML = '<i class="bi bi-robot fs-4"></i><span id="aiAssistantBadge" class="badge bg-danger rounded-pill position-absolute d-none" style="top:-4px;right:-4px">0</span>';
+    document.body.appendChild(toggleBtn);
+    badgeEl = toggleBtn.querySelector('#aiAssistantBadge');
+
+    panelEl = document.createElement('div');
+    panelEl.className = 'card position-fixed d-none';
+    panelEl.style.cssText = 'bottom:5rem;right:1rem;width:360px;max-width:92vw;height:480px;max-height:75vh;z-index:1050;box-shadow:0 4px 16px rgba(0,0,0,.35)';
+    panelEl.innerHTML = `
+        <div class="card-header d-flex justify-content-between align-items-center py-2">
+            <span class="small fw-semibold"><i class="bi bi-robot"></i> AI assistant</span>
+            <button type="button" class="btn-close btn-sm" id="aiAssistantClose"></button>
+        </div>
+        <div class="card-body d-flex flex-column p-2" style="overflow:hidden">
+            <div id="aiAssistantThread" class="flex-grow-1 overflow-auto mb-2 px-1"></div>
+            <div id="aiAssistantFooter"></div>
+        </div>`;
+    document.body.appendChild(panelEl);
+
+    toggleBtn.addEventListener('click', () => panelEl.classList.contains('d-none') ? openPanel() : closePanel());
+    panelEl.querySelector('#aiAssistantClose').addEventListener('click', closePanel);
+}
+
+function openPanel() {
+    panelEl.classList.remove('d-none');
+    if (!currentEntry) loadNextDraft();
+}
+
+function closePanel() {
+    // Snooze semantics: closing mid-dialogue leaves the entry DRAFT server-side, picked up again
+    // next time the panel opens — no explicit "pause" call needed.
+    panelEl.classList.add('d-none');
+}
+
+function thread() {
+    return panelEl.querySelector('#aiAssistantThread');
+}
+
+function footer() {
+    return panelEl.querySelector('#aiAssistantFooter');
+}
+
+function appendBubble(align, headerHtml, bodyHtml) {
+    thread().insertAdjacentHTML('beforeend', bubble(align, headerHtml, bodyHtml));
+    thread().scrollTop = thread().scrollHeight;
+}
+
+function renderThinking() {
+    footer().innerHTML = `<div class="text-muted small"><span class="spinner-border spinner-border-sm me-1"></span>
+        думаю… это может занять пару минут (общая очередь LLM-запросов)</div>`;
+}
+
+function renderIdle(message) {
+    footer().innerHTML = `<div class="text-muted small text-center py-3">${escapeHtml(message)}</div>`;
+}
+
+async function refreshBadge() {
+    try {
+        const data = await getPendingKnowledgeBankDrafts();
+        const count = data.count || 0;
+        if (count > 0) {
+            badgeEl.textContent = String(count);
+            badgeEl.classList.remove('d-none');
+        } else {
+            badgeEl.classList.add('d-none');
+        }
+    } catch (e) {
+        // transient — retry next poll
+    }
+}
+
+async function loadNextDraft() {
+    thread().innerHTML = '';
+    currentEntry = null;
+    renderIdle('Загружаю очередь…');
+    try {
+        const data = await getPendingKnowledgeBankDrafts();
+        queue = data.drafts || [];
+        if (queue.length === 0) {
+            renderIdle('Все черновики обработаны — новых вопросов пока нет.');
+        } else if (queue.length === 1) {
+            await openEntry(queue[0]);
+        } else {
+            renderPicker();
+        }
+    } catch (e) {
+        renderIdle('Не удалось загрузить очередь. Попробуйте позже.');
+    }
+}
+
+// More than one draft pending — ask which skill to start with (or continue with, after a
+// dialogue finishes) instead of silently always picking the first one in the queue.
+function renderPicker() {
+    thread().innerHTML = '';
+    footer().innerHTML = `
+        <div class="text-muted small mb-2">С какого скилла начнём?</div>
+        <div id="aiAssistantPicker" class="d-flex flex-wrap gap-1"></div>`;
+    const picker = footer().querySelector('#aiAssistantPicker');
+    picker.innerHTML = queue.map((entry, i) => {
+        const label = [entry.project, entry.skill].filter(Boolean).join(' · ') || `Вопрос ${i + 1}`;
+        return `<span class="kb-picker-pill" data-idx="${i}">${escapeHtml(label)}</span>`;
+    }).join('');
+    picker.addEventListener('click', (e) => {
+        const pill = e.target.closest('.kb-picker-pill');
+        if (!pill) return;
+        openEntry(queue[Number(pill.dataset.idx)]);
+    });
+}
+
+async function openEntry(entry) {
+    currentEntry = entry;
+    thread().innerHTML = '';
+    appendBubble('me', `${escapeHtml(entry.project)} · ${escapeHtml(entry.skill)}`, escapeHtml(entry.description));
+    await sendTurn(null, false);
+}
+
+async function sendTurn(answer, skipped) {
+    if (!currentEntry || busy) return;
+    busy = true;
+    renderThinking();
+    try {
+        const resp = await enqueueKbDialogueTurn(currentEntry.id, answer, skipped);
+        if (!resp.ok) {
+            const body = await resp.json().catch(() => ({}));
+            throw new Error(body.error || 'Status ' + resp.status);
+        }
+        const { id } = await resp.json();
+        const result = await pollGeminiRequest(`/api/knowledge-bank/dialogue/poll/${encodeURIComponent(id)}`, POLL_TURN_OPTS);
+        if (result.status === 'NEEDS_INPUT') {
+            appendBubble('bot', '', escapeHtml(result.question || ''));
+            renderAnswerForm();
+        } else if (result.status === 'DONE') {
+            renderSufficient(result.summary || '');
+        } else {
+            renderIdle('Диалог прервался с ошибкой: ' + (result.error || 'unknown'));
+        }
+    } catch (e) {
+        renderIdle('Ошибка: ' + e.message);
+    } finally {
+        busy = false;
+    }
+}
+
+function renderAnswerForm() {
+    footer().innerHTML = `
+        <div class="input-group input-group-sm">
+            <textarea class="form-control" id="aiAssistantAnswer" rows="2" placeholder="Ваш ответ…"></textarea>
+        </div>
+        <div class="d-flex justify-content-between gap-1 mt-2">
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="aiAssistantSkip">Не знаю / пропустить</button>
+            <button type="button" class="btn btn-sm btn-primary" id="aiAssistantSend">Отправить</button>
+        </div>
+        <div class="d-flex justify-content-end mt-1">
+            <button type="button" class="btn btn-sm btn-link text-danger text-decoration-none py-0" id="aiAssistantSkipEntry">Пропустить совсем</button>
+        </div>`;
+    const answerBox = footer().querySelector('#aiAssistantAnswer');
+    const send = () => {
+        const val = answerBox.value.trim();
+        if (!val) return;
+        appendBubble('me', '', escapeHtml(val));
+        sendTurn(val, false);
+    };
+    footer().querySelector('#aiAssistantSend').addEventListener('click', send);
+    answerBox.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    });
+    footer().querySelector('#aiAssistantSkip').addEventListener('click', () => {
+        appendBubble('me', '', '<em>пропущено</em>');
+        sendTurn(null, true);
+    });
+    // Distinct from the per-question skip above: this declines the whole (project, skill) interview,
+    // marking the draft SKIPPED server-side so it leaves the queue for good — hence the confirmation.
+    footer().querySelector('#aiAssistantSkipEntry').addEventListener('click', async () => {
+        if (busy || !currentEntry) return;
+        if (!confirm('Пропустить эту тему целиком? Черновик больше не появится в очереди.')) return;
+        busy = true;
+        try {
+            const resp = await skipKbDialogueDraft(currentEntry.id);
+            if (!resp.ok) throw new Error('Status ' + resp.status);
+            appendBubble('me', '', '<em>вопрос пропущен целиком</em>');
+            currentEntry = null;
+            await refreshBadge();
+            await loadNextDraft();
+        } catch (e) {
+            renderIdle('Не удалось пропустить: ' + e.message);
+        } finally {
+            busy = false;
+        }
+    });
+    answerBox.focus();
+}
+
+function renderSufficient(summary) {
+    appendBubble('bot', '', 'Понятно, думаю достаточно. Можно применить вывод ниже — или уточнить что-то ещё, и диалог продолжится.');
+    footer().innerHTML = `
+        <div class="d-flex align-items-start gap-1 mb-2">
+            <span class="skill-filter-pill kb-summary-pill flex-grow-1" id="aiAssistantSummaryPill">${escapeHtml(summary)}</span>
+            <button type="button" class="btn btn-sm btn-outline-secondary flex-shrink-0" id="aiAssistantEdit" title="Править"><i class="bi bi-pencil"></i></button>
+        </div>
+        <textarea class="form-control form-control-sm mb-2 d-none" id="aiAssistantSummary" rows="3">${escapeHtml(summary)}</textarea>
+        <div class="d-flex justify-content-end mb-3">
+            <button type="button" class="btn btn-sm btn-success" id="aiAssistantSave"><i class="bi bi-check2"></i> Use</button>
+        </div>
+        <div class="input-group input-group-sm">
+            <textarea class="form-control" id="aiAssistantContinue" rows="2" placeholder="Уточнить ещё что-то…"></textarea>
+        </div>
+        <div class="d-flex justify-content-end mt-1">
+            <button type="button" class="btn btn-sm btn-outline-primary" id="aiAssistantContinueBtn">Отправить</button>
+        </div>`;
+    const pillEl = footer().querySelector('#aiAssistantSummaryPill');
+    const summaryBox = footer().querySelector('#aiAssistantSummary');
+    footer().querySelector('#aiAssistantEdit').addEventListener('click', () => {
+        pillEl.classList.add('d-none');
+        summaryBox.classList.remove('d-none');
+        summaryBox.focus();
+    });
+    footer().querySelector('#aiAssistantSave').addEventListener('click', async () => {
+        const finalText = (summaryBox.classList.contains('d-none') ? pillEl.textContent : summaryBox.value).trim();
+        if (!finalText) return;
+        const saveBtn = footer().querySelector('#aiAssistantSave');
+        saveBtn.disabled = true;
+        try {
+            const resp = await confirmKbDialogueDraft(currentEntry.id, finalText);
+            if (!resp.ok) throw new Error('Status ' + resp.status);
+            currentEntry = null;
+            await refreshBadge();
+            await loadNextDraft();
+        } catch (e) {
+            renderIdle('Не удалось сохранить: ' + e.message);
+        }
+    });
+    // "Uточнить" continues the same server-side dialogue turn cycle as renderAnswerForm's send —
+    // the backend has no separate "reopen" concept, a plain follow-up turn is enough to get another
+    // question (NEEDS_INPUT) or a refined summary (DONE) back from the LLM.
+    const continueBox = footer().querySelector('#aiAssistantContinue');
+    const sendContinue = () => {
+        const val = continueBox.value.trim();
+        if (!val) return;
+        appendBubble('me', '', escapeHtml(val));
+        sendTurn(val, false);
+    };
+    footer().querySelector('#aiAssistantContinueBtn').addEventListener('click', sendContinue);
+    continueBox.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendContinue(); }
+    });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    buildWidget();
+    refreshBadge();
+    setInterval(refreshBadge, BADGE_POLL_INTERVAL_MS);
+});

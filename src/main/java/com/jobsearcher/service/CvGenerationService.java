@@ -8,14 +8,20 @@ import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.GeneratedCvManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.KnowledgeBankManager;
 import com.jobsearcher.model.GeneratedCv;
+import com.jobsearcher.model.KnowledgeBankEntry;
+import com.jobsearcher.model.KnowledgeBankSource;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.service.llm.LLMAbstractEngine;
+import com.jobsearcher.service.llm.LlmProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -41,29 +47,89 @@ public class CvGenerationService {
 
     public static final String PROMPT_KEY = "cv_generate_prompt";
 
+    /** Per-request-type model override for CV generation — {@code "PROVIDER|MODEL"} composite (see {@link RateLimiterService#splitModelOverride}), resolved and fixed into the queue payload at enqueue time. */
+    public static final String MODEL_OVERRIDE_KEY = "cv_generate_model_override";
+
+    /**
+     * `js_properties` boolean toggle (default {@code false}/absent = off) gating the optional
+     * drafter/reviewer second LLM pass — see {@link #maybeReview}. Off by default because it
+     * doubles LLM quota usage per generation; edited from `/cv`'s "CV Generation — prompt" card
+     * via the same {@code /api/cv-generate-settings} GET/PUT pair that owns {@link #PROMPT_KEY}.
+     */
+    public static final String REVIEWER_ENABLED_KEY = "cv_generate_reviewer_enabled";
+
     /** Same fence-stripping as {@code CvMatchService} — models sometimes wrap JSON in ``` despite instructions. */
     private static final Pattern CODE_FENCE = Pattern.compile("```(?:json)?\\s*([\\s\\S]*?)\\s*```");
 
     public static final String PROFILE_TEXT_KEY = "candidate_profile_text";
 
+    /**
+     * `js_properties` key holding the reviewer-pass instruction — user-editable on {@code /cv} (the
+     * "Reviewer pass — prompt" field inside the "CV Generation — prompt" card), exactly like
+     * {@link #PROMPT_KEY}, and falling back to {@code default-values.yml}'s
+     * {@code cv_generate_reviewer_prompt} ({@link DefaultValuesConfig#getCvGenerateReviewerPrompt()})
+     * when unset or blank. Only consulted when {@link #REVIEWER_ENABLED_KEY} is on (see
+     * {@link #maybeReview}). The prompt asks the model to critique the drafted {@link CvDocument}
+     * against the master CV + vacancy description for fabricated/unsupported claims, missed relevant
+     * experience, and schema/formatting issues, then return either the same JSON unchanged (if it
+     * passes) or a corrected document in the exact same {@link CvDocument} schema — nothing but the
+     * JSON, so the reviewer's response parses through the same
+     * {@link #stripCodeFence}+{@link #parse} path as the drafter's. Whoever edits it must keep that
+     * "JSON only, identical schema" instruction: a reviewer answer that doesn't parse is discarded
+     * and the unreviewed draft is kept.
+     */
+    public static final String REVIEWER_PROMPT_KEY = "cv_generate_reviewer_prompt";
+
+    /**
+     * `js_properties` key holding the clarification contract — user-editable on {@code /cv} (the
+     * "Clarification prompt" field inside the "CV Generation — prompt" card), exactly like
+     * {@link #PROMPT_KEY}, and falling back to {@code default-values.yml}'s
+     * {@code cv_generate_clarification_prompt}
+     * ({@link DefaultValuesConfig#getCvGenerateClarificationPrompt()}) when unset or blank. Appended
+     * to the generation prompt on every run. It tells the model that if — and only if — it genuinely
+     * cannot confidently and unambiguously map a specific technology/framework/tool from the vacancy
+     * onto a specific project or role in the MASTER CV, and guessing would risk misrepresenting the
+     * candidate, it must NOT guess or fabricate; instead of a CV document it must return EXACTLY the
+     * clarification JSON and nothing else. This is meant to be rare — almost every vacancy should
+     * still produce a normal CV. Each entry names both the specific MASTER CV project/role it's
+     * asking about and the specific skill, so the resolved answer can be filed into the
+     * {@link KnowledgeBankManager knowledge bank} as a reusable
+     * {@code (project, skill) -> description} fact rather than a loose Q&amp;A pair.
+     *
+     * <p>Whoever edits this text must preserve the exact {@code {"clarifications":[{"project","skill","question"}]}}
+     * JSON contract: {@link #extractClarificationsJson} hard-parses that shape, so a prompt that
+     * stops requesting it silently loses the "ask instead of guess" path (the answer would be parsed
+     * as a CV document, or fail as unparseable).
+     */
+    public static final String CLARIFICATION_PROMPT_KEY = "cv_generate_clarification_prompt";
+
     private final RateLimiterService rateLimiterService;
     private final JobPostingManager jobPostingManager;
     private final JsPropertyManager jsPropertyManager;
     private final GeneratedCvManager generatedCvManager;
+    private final KnowledgeBankManager knowledgeBankManager;
     private final CvRenderService renderService;
     private final DefaultValuesConfig defaultValuesConfig;
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    /** A single clarification question the LLM raised when it could not confidently map a vacancy skill onto a specific master-CV project. */
+    public record ClarificationQuestion(String project, String skill, String question) {}
+
+    /** One candidate answer submitted back via {@link #answerClarifications}, paired to the pending question it resolves by {@code (project, skill)}. */
+    public record AnswerEntry(String project, String skill, String answer) {}
 
     public CvGenerationService(RateLimiterService rateLimiterService,
                                JobPostingManager jobPostingManager,
                                JsPropertyManager jsPropertyManager,
                                GeneratedCvManager generatedCvManager,
+                               KnowledgeBankManager knowledgeBankManager,
                                CvRenderService renderService,
                                DefaultValuesConfig defaultValuesConfig) {
         this.rateLimiterService = rateLimiterService;
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
         this.generatedCvManager = generatedCvManager;
+        this.knowledgeBankManager = knowledgeBankManager;
         this.renderService = renderService;
         this.defaultValuesConfig = defaultValuesConfig;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_GENERATE, this::runGenerate);
@@ -74,11 +140,34 @@ public class CvGenerationService {
         return jsPropertyManager.findById(PROFILE_TEXT_KEY).map(JsProperty::getValue).orElse("");
     }
 
+    /** Whether the optional drafter/reviewer second pass is enabled ({@link #REVIEWER_ENABLED_KEY}); default off. */
+    public boolean isReviewerEnabled() {
+        return jsPropertyManager.findById(REVIEWER_ENABLED_KEY).map(JsProperty::getValue)
+                .map(Boolean::parseBoolean).orElse(false);
+    }
+
+    /**
+     * Resolves the {@link #MODEL_OVERRIDE_KEY} provider+model override once, at enqueue time, and
+     * embeds it into {@code payload} so the handler targets that engine/model even if the setting is
+     * changed before the request runs (see {@link RateLimiterService#splitModelOverride}).
+     */
+    private void putOverride(Map<String, String> payload) {
+        String[] override = RateLimiterService.splitModelOverride(
+                jsPropertyManager.findById(MODEL_OVERRIDE_KEY).map(JsProperty::getValue).orElse(""));
+        if (!override[0].isEmpty()) {
+            payload.put("llmProvider", override[0]);
+            payload.put("llmModel", override[1]);
+        }
+    }
+
     /** Enqueues generation (durable, fire-and-forget) and returns the id to poll via {@link RateLimiterService#pollResult}. */
     public String enqueue(String jobId, String language) {
         log.info("CV generate queued: jobId={}, language={}", jobId, language);
-        return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_GENERATE,
-                Map.of("jobId", jobId, "language", language));
+        Map<String, String> payload = new HashMap<>();
+        payload.put("jobId", jobId);
+        payload.put("language", language);
+        putOverride(payload);
+        return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_GENERATE, payload);
     }
 
     /**
@@ -92,8 +181,132 @@ public class CvGenerationService {
     public String enqueueManual(String description, String language) {
         log.info("CV generate (manual) queued: language={}, descriptionLength={}",
                 language, description == null ? 0 : description.length());
-        return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_GENERATE,
-                Map.of("description", description, "language", language));
+        Map<String, String> payload = new HashMap<>();
+        payload.put("description", description);
+        payload.put("language", language);
+        putOverride(payload);
+        return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_GENERATE, payload);
+    }
+
+    /**
+     * Submits candidate answers to a vacancy's pending clarifications and re-triggers a fresh
+     * generation. For each answered (project, skill) pair it pairs the answer back with its original
+     * question text — read from the current {@code generated_cvs.pending_clarifications} JSON — and
+     * writes TWO knowledge-bank rows for it, then clears the pending column and re-enqueues a normal
+     * generation via {@link #enqueue}:
+     * <ul>
+     *   <li>an immediately-confirmed row via {@link KnowledgeBankManager#upsert} with source
+     *       {@code DIALOGUE} — this is what makes the raw answer usable by the regeneration kicked off at
+     *       the end of this very method, so it must not wait on a dialogue; re-answering the same
+     *       project/skill later overwrites it rather than duplicating;</li>
+     *   <li>a {@code DRAFT} row via {@link KnowledgeBankManager#createDraft}, queued for the app-wide AI
+     *       assistant to deepen through a {@code KnowledgeBankDialogueService} dialogue so future
+     *       generations for this project/skill get the richer, vacancy-grounded version.</li>
+     * </ul>
+     * Two rows per answer is intentional, not a dedup bug — see {@link KnowledgeBankEntry#getJobId()}:
+     * multiple confirmed results legitimately accumulate per (project, skill).
+     *
+     * <p>Returns the new poll id — the caller (the chat widget) keeps polling in place, since a fresh
+     * {@code NEEDS_INPUT} is a legitimate next round, not an error. A blank/absent language falls back to
+     * whatever the pending row was created with.
+     */
+    public String answerClarifications(String jobId, String language, List<AnswerEntry> answers) {
+        GeneratedCv cv = generatedCvManager.findByJobId(jobId)
+                .orElseThrow(() -> new IllegalStateException("No generated CV row for " + jobId));
+        List<ClarificationQuestion> pending = parsePendingClarifications(jobId, cv.getPendingClarifications());
+        if (answers != null) {
+            // Same vacancy for every answer in the batch — snapshot its text once, not per answer.
+            String vacancyText = jobPostingManager.findByJobId(jobId).map(JobPosting::getDescription).orElse(null);
+            for (AnswerEntry a : answers) {
+                if (a.answer() == null || a.answer().isBlank()) continue;
+                String question = pending.stream()
+                        .filter(q -> eq(q.project(), a.project()) && eq(q.skill(), a.skill()))
+                        .map(ClarificationQuestion::question)
+                        .findFirst().orElse("");
+                knowledgeBankManager.upsert(a.project(), a.skill(), a.answer(), question,
+                        KnowledgeBankSource.DIALOGUE, jobId);
+                knowledgeBankManager.createDraft(a.project(), null, a.skill(), a.answer(), question,
+                        KnowledgeBankSource.DIALOGUE, jobId, vacancyText);
+            }
+        }
+        generatedCvManager.clearPendingClarifications(jobId);
+        String effectiveLanguage = (language != null && !language.isBlank()) ? language : cv.getLanguage();
+        return enqueue(jobId, effectiveLanguage);
+    }
+
+    /** Case-insensitive, null-safe equality — used to match a submitted answer back to its pending question by (project, skill). */
+    private boolean eq(String a, String b) {
+        return nullSafe(a).equalsIgnoreCase(nullSafe(b));
+    }
+
+    /**
+     * The confirmed knowledge bank (excludes {@code DRAFT} rows still mid-dialogue), appended after
+     * the MASTER CV as authoritative ground truth so the model never re-asks or fabricates these;
+     * empty string when there's nothing confirmed yet. Prefers each entry's dialogue-synthesized
+     * {@link KnowledgeBankEntry#getAiAssistantResult()} over the raw {@link KnowledgeBankEntry#getDescription()}
+     * when present — only rows that finished a {@code KnowledgeBankDialogueService} dialogue ever
+     * populate it, so legacy entries and the CV-generation chat's instantly-confirmed rows fall through
+     * to {@code description} exactly as before.
+     */
+    private String knowledgeBankBlock() {
+        List<KnowledgeBankEntry> entries = knowledgeBankManager.findAllConfirmed();
+        if (entries.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(
+                "\n\nKNOWLEDGE BANK (candidate-confirmed skill usage per project — authoritative, do not ask about these again):\n");
+        String currentProject = null;
+        for (KnowledgeBankEntry e : entries) {
+            String project = nullSafe(e.getProject());
+            if (!project.equals(currentProject)) {
+                currentProject = project;
+                sb.append("Project: ").append(project).append("\n");
+            }
+            String text = e.getAiAssistantResult() != null && !e.getAiAssistantResult().isBlank()
+                    ? e.getAiAssistantResult() : nullSafe(e.getDescription());
+            sb.append("  - ").append(nullSafe(e.getSkill())).append(": ").append(text).append("\n");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * If {@code json} is a JSON object carrying a non-empty {@code clarifications} array (the model
+     * declining to guess — see {@link #CLARIFICATION_PROMPT_KEY}), returns that list of
+     * {@link ClarificationQuestion} re-serialized to a JSON string; otherwise (a normal CV document, or
+     * anything unparseable) returns {@code null} so the caller proceeds to normal {@link #parse}.
+     */
+    private String extractClarificationsJson(String json) {
+        try {
+            JsonNode root = objectMapper.readTree(json);
+            JsonNode arr = root.get("clarifications");
+            if (arr == null || !arr.isArray() || arr.isEmpty()) return null;
+            List<ClarificationQuestion> questions = new ArrayList<>();
+            for (JsonNode n : arr) {
+                String question = n.path("question").asText("");
+                if (question.isBlank()) continue;
+                questions.add(new ClarificationQuestion(n.path("project").asText(""), n.path("skill").asText(""), question));
+            }
+            if (questions.isEmpty()) return null;
+            return objectMapper.writeValueAsString(questions);
+        } catch (Exception e) {
+            // Not a clarifications object (e.g. unparseable text) — let the normal CvDocument parse handle it.
+            return null;
+        }
+    }
+
+    /** Reads the pending {@code [{"project","skill","question"}]} JSON back into a list, so a submitted answer can be paired with its original question by (project, skill). */
+    private List<ClarificationQuestion> parsePendingClarifications(String jobId, String pendingJson) {
+        List<ClarificationQuestion> result = new ArrayList<>();
+        if (pendingJson == null || pendingJson.isBlank()) return result;
+        try {
+            JsonNode arr = objectMapper.readTree(pendingJson);
+            if (arr.isArray()) {
+                for (JsonNode n : arr) {
+                    result.add(new ClarificationQuestion(n.path("project").asText(""), n.path("skill").asText(""), n.path("question").asText("")));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Could not parse pending clarifications JSON for {}: {}", jobId, e.getMessage());
+        }
+        return result;
     }
 
     /**
@@ -215,19 +428,25 @@ public class CvGenerationService {
     private Map<String, Object> runGenerate(Map<String, String> payload) throws Exception {
         String language = payload.getOrDefault("language", "English");
         String jobId = payload.get("jobId");
+        // Provider+model override fixed into the payload at enqueue time; use it if present, else the
+        // globally-active engine's normal heaviest-first cascade.
+        LLMAbstractEngine engine = payload.containsKey("llmProvider")
+                ? rateLimiterService.getEngine(LlmProvider.valueOf(payload.get("llmProvider")))
+                : rateLimiterService.getEngine();
+        String model = payload.getOrDefault("llmModel", "");
         if (jobId == null) {
-            return doGenerateManual(payload.get("description"), language);
+            return doGenerateManual(payload.get("description"), language, engine, model);
         }
         try {
-            return doGenerate(jobId, language);
+            return doGenerate(jobId, language, engine, model);
         } catch (Exception e) {
-            generatedCvManager.markErrorIfAbsent(jobId, language, rateLimiterService.getActiveProvider().name(),
+            generatedCvManager.markErrorIfAbsent(jobId, language, engine.getProviderId().name(),
                     buildErrorHtml(e.getMessage()));
             throw e;
         }
     }
 
-    private Map<String, Object> doGenerate(String jobId, String language) throws Exception {
+    private Map<String, Object> doGenerate(String jobId, String language, LLMAbstractEngine engine, String model) throws Exception {
         JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new IllegalStateException("Vacancy not found: " + jobId));
         String description = job.getDescription();
@@ -241,17 +460,36 @@ public class CvGenerationService {
 
         String prompt = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
                 .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getCvGeneratePrompt());
+        String clarificationGuide = jsPropertyManager.findById(CLARIFICATION_PROMPT_KEY).map(JsProperty::getValue)
+                .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getCvGenerateClarificationPrompt());
         String fullPrompt = prompt
+                + "\n\n" + PromptSafety.INJECTION_GUARD
+                + "\n\n" + clarificationGuide
                 + "\n\nWrite all CV content in " + language + "."
                 + "\n\nMASTER CV:\n" + masterCv
+                + knowledgeBankBlock()
                 + "\n\nVACANCY:\nTitle: " + nullSafe(job.getTitle())
                 + "\nCompany: " + nullSafe(job.getCompany())
-                + "\nDescription:\n" + description;
+                + "\nDescription:\n" + PromptSafety.wrapUntrusted(description);
 
         log.info("CV generate: LLM request for jobId={} ({} chars):\n{}", jobId, fullPrompt.length(), fullPrompt);
-        String response = rateLimiterService.getEngine().submit(fullPrompt);
+        String response = engine.submitFrom(fullPrompt, model);
         log.info("CV generate: LLM response for jobId={} ({} chars):\n{}", jobId, response.length(), response);
         String json = stripCodeFence(response);
+
+        // The model may decline to guess and instead ask the candidate to clarify — short-circuit
+        // into a NEEDS_INPUT row (no CV parsed/rendered) so the UI can collect answers later.
+        String clarificationsJson = extractClarificationsJson(json);
+        if (clarificationsJson != null) {
+            String provider = engine.getProviderId().name();
+            generatedCvManager.clearPendingClarifications(jobId);
+            generatedCvManager.markNeedsInput(jobId, language, provider, clarificationsJson);
+            log.info("CV generate: LLM requested clarifications for jobId={}: {}", jobId, clarificationsJson);
+            return Map.of("jobId", jobId,
+                    RateLimiterService.NEEDS_INPUT_SENTINEL_KEY, true,
+                    "clarifications", clarificationsJson);
+        }
+
         CvDocument doc;
         try {
             doc = parse(json);
@@ -259,9 +497,11 @@ public class CvGenerationService {
             log.warn("CV generate: response for {} is not valid CvDocument JSON: {}", jobId, e.getMessage());
             throw new IllegalStateException("LLM returned unparseable CV JSON: " + e.getMessage());
         }
+        // Optional second (reviewer) pass — critiques/improves the draft when enabled, else no-op.
+        doc = maybeReview(doc, masterCv, description, language, "jobId=" + jobId, engine);
         // Re-serialize the parsed document (not the raw text) so the stored JSON is guaranteed clean.
         String normalized = objectMapper.writeValueAsString(doc);
-        String provider = rateLimiterService.getActiveProvider().name();
+        String provider = engine.getProviderId().name();
         generatedCvManager.upsert(jobId, language, normalized, provider);
         renderAndStore(jobId, doc);
         log.info("CV generated for {} ({} chars JSON, provider={})", jobId, normalized.length(), provider);
@@ -274,7 +514,7 @@ public class CvGenerationService {
      * straight in the result map (no {@code generated_cvs} row, no jobId — the caller has nothing
      * else to key one by). PDF is rendered separately, on demand, from the returned JSON.
      */
-    private Map<String, Object> doGenerateManual(String description, String language) throws Exception {
+    private Map<String, Object> doGenerateManual(String description, String language, LLMAbstractEngine engine, String model) throws Exception {
         if (description == null || description.isBlank()) {
             throw new IllegalStateException("Vacancy description text is required");
         }
@@ -285,15 +525,28 @@ public class CvGenerationService {
 
         String prompt = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
                 .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getCvGeneratePrompt());
+        String clarificationGuide = jsPropertyManager.findById(CLARIFICATION_PROMPT_KEY).map(JsProperty::getValue)
+                .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getCvGenerateClarificationPrompt());
         String fullPrompt = prompt
+                + "\n\n" + PromptSafety.INJECTION_GUARD
+                + "\n\n" + clarificationGuide
                 + "\n\nWrite all CV content in " + language + "."
                 + "\n\nMASTER CV:\n" + masterCv
-                + "\n\nVACANCY:\nDescription:\n" + description;
+                + knowledgeBankBlock()
+                + "\n\nVACANCY:\nDescription:\n" + PromptSafety.wrapUntrusted(description);
 
         log.info("CV generate (manual): LLM request ({} chars):\n{}", fullPrompt.length(), fullPrompt);
-        String response = rateLimiterService.getEngine().submit(fullPrompt);
+        String response = engine.submitFrom(fullPrompt, model);
         log.info("CV generate (manual): LLM response ({} chars):\n{}", response.length(), response);
         String json = stripCodeFence(response);
+
+        // Manual path has no jobId / persisted row — carry the questions straight back in the poll result.
+        String clarificationsJson = extractClarificationsJson(json);
+        if (clarificationsJson != null) {
+            log.info("CV generate (manual): LLM requested clarifications: {}", clarificationsJson);
+            return Map.of(RateLimiterService.NEEDS_INPUT_SENTINEL_KEY, true, "clarifications", clarificationsJson);
+        }
+
         CvDocument doc;
         try {
             doc = parse(json);
@@ -301,22 +554,80 @@ public class CvGenerationService {
             log.warn("CV generate (manual): response is not valid CvDocument JSON: {}", e.getMessage());
             throw new IllegalStateException("LLM returned unparseable CV JSON: " + e.getMessage());
         }
+        // Optional second (reviewer) pass — critiques/improves the draft when enabled, else no-op.
+        doc = maybeReview(doc, masterCv, description, language, "manual", engine);
         String normalized = objectMapper.writeValueAsString(doc);
         String html = renderService.renderHtml(doc);
-        log.info("CV generated (manual): {} chars JSON, provider={}", normalized.length(), rateLimiterService.getActiveProvider());
+        log.info("CV generated (manual): {} chars JSON, provider={}", normalized.length(), engine.getProviderId());
         return Map.of("contentJson", normalized, "html", html);
     }
 
     /**
-     * Renders {@code doc} to HTML and PDF and persists both onto the {@code generated_cvs} row.
+     * Optional drafter/reviewer second pass, shared by {@link #doGenerate} and
+     * {@link #doGenerateManual}. When {@link #isReviewerEnabled()} is off (the default) this is a
+     * no-op returning {@code draft} untouched — so nothing extra is spent unless the user has
+     * explicitly enabled it (it doubles LLM quota usage per generation).
+     *
+     * <p>When on, it makes a second, independent {@code engine.submit(...)} call on the very same
+     * {@link LLMAbstractEngine} resolved for the drafter call (the model override's engine, or the
+     * globally-active one) — same provider, same shared {@code queueLane} pacing/backoff, a second
+     * sequential blocking call on the same worker thread (no separate async path). It calls plain
+     * {@code submit} (heaviest of that engine), so the model override only pins the draft's starting
+     * model, not the reviewer's. The review prompt bundles the master CV, the vacancy
+     * description (still wrapped via {@link PromptSafety#wrapUntrusted}/{@link PromptSafety#INJECTION_GUARD},
+     * since it's the same untrusted text) and the drafted {@link CvDocument} re-serialized to JSON,
+     * and the reviewer's response is parsed through the same {@link #stripCodeFence}+{@link #parse}
+     * routine as the drafter's. On any failure (bad JSON, engine error, etc.) the original
+     * {@code draft} is returned and a warning logged — a reviewer failure never blocks or fails the
+     * overall generation, since it's a quality enhancement on top of an already-valid draft.
+     *
+     * @param logLabel short identifier for log lines ({@code "jobId=..."} or {@code "manual"})
+     */
+    private CvDocument maybeReview(CvDocument draft, String masterCv, String description,
+                                   String language, String logLabel, LLMAbstractEngine engine) {
+        if (!isReviewerEnabled()) return draft;
+        try {
+            String draftJson = objectMapper.writeValueAsString(draft);
+            String reviewerPrompt = jsPropertyManager.findById(REVIEWER_PROMPT_KEY).map(JsProperty::getValue)
+                    .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getCvGenerateReviewerPrompt());
+            String reviewPrompt = reviewerPrompt
+                    + "\n\n" + PromptSafety.INJECTION_GUARD
+                    + "\n\nWrite all CV content in " + language + "."
+                    + "\n\nMASTER CV:\n" + masterCv
+                    + "\n\nVACANCY DESCRIPTION:\n" + PromptSafety.wrapUntrusted(description)
+                    + "\n\nDRAFT CV JSON:\n" + draftJson;
+
+            log.info("CV reviewer: running review pass for {} ({} chars prompt)", logLabel, reviewPrompt.length());
+            long start = System.currentTimeMillis();
+            String response = engine.submit(reviewPrompt);
+            long addedMs = System.currentTimeMillis() - start;
+            CvDocument reviewed = parse(stripCodeFence(response));
+            boolean changed = !objectMapper.writeValueAsString(reviewed).equals(draftJson);
+            log.info("CV reviewer: {} for {} (added latency {} ms, expected — the pass makes a full second LLM call)",
+                    changed ? "improved the draft" : "approved the draft as-is", logLabel, addedMs);
+            return reviewed;
+        } catch (Exception e) {
+            log.warn("CV reviewer: review pass failed for {}, keeping the original draft: {}", logLabel, e.getMessage());
+            return draft;
+        }
+    }
+
+    /**
+     * Renders {@code doc} to HTML and PDF, runs the passive ATS-readability check on the PDF
+     * ({@link CvRenderService#verifyAts}), and persists all three onto the {@code generated_cvs} row.
      * A render failure is logged but never fails the caller — the JSON is already stored, and the
-     * view/download endpoints fall back to rendering on demand.
+     * view/download endpoints fall back to rendering on demand. The ATS warning (if any) is stored
+     * on the row, never blocks anything — it's surfaced as a warning marker on `/vacancies`.
      */
     public void renderAndStore(String jobId, CvDocument doc) {
         try {
             String html = renderService.renderHtml(doc);
             byte[] pdf = renderService.renderPdf(doc);
-            generatedCvManager.updateRendered(jobId, html, pdf);
+            String atsWarning = renderService.verifyAts(doc, pdf);
+            if (atsWarning != null) {
+                log.warn("ATS check flagged generated CV for {}: {}", jobId, atsWarning);
+            }
+            generatedCvManager.updateRendered(jobId, html, pdf, atsWarning);
         } catch (Exception e) {
             log.warn("Failed to render/store CV HTML+PDF for {}: {}", jobId, e.getMessage());
         }

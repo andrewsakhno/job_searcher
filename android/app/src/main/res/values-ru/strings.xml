@@ -15,7 +15,30 @@
     <string name="nav_vacancies">Вакансии</string>
     <string name="nav_filters">Фильтры</string>
     <string name="nav_notes">Заметки</string>
+    <string name="nav_applications">Отклики</string>
+    <string name="nav_ai_assistant">AI-ассистент</string>
     <string name="nav_settings">Настройки</string>
+
+    <string name="kb_queue_empty">Пока нет черновиков для опроса.</string>
+    <string name="kb_queue_pick_skill">С какого скилла начнём?</string>
+    <string name="kb_not_synced">Синхронизируйтесь с веб-приложением хотя бы раз, чтобы включить AI-ассистента (нужны ключ/модели Gemini из /llm-config).</string>
+    <string name="kb_thinking">Думаю… это может занять минуту.</string>
+    <string name="kb_error">Ошибка: %1$s</string>
+    <string name="kb_answer_hint">Ваш ответ…</string>
+    <string name="kb_skip_turn">Не знаю / пропустить</string>
+    <string name="kb_send">Отправить</string>
+    <string name="kb_skip_entry">Пропустить совсем</string>
+    <string name="kb_skip_entry_confirm">Пропустить эту тему целиком? Черновик больше не появится в очереди.</string>
+    <string name="kb_turn_skipped">пропущено</string>
+    <string name="kb_save">Использовать</string>
+    <string name="kb_continue_hint">Уточнить ещё что-то…</string>
+
+    <string name="app_status_interview">Интервью</string>
+    <string name="app_status_rejection">Отказ</string>
+    <string name="app_status_other">Другое</string>
+    <string name="app_status_none">—</string>
+    <string name="app_history_title">История откликов</string>
+    <string name="app_history_empty">Пока нет совпадений</string>
 
     <string name="tailscale_host_hint">например, 100.x.y.z или host.tailnet.ts.net</string>
     <string name="tailscale_host_title">Резервный хост Tailscale</string>
@@ -26,6 +49,7 @@
 
     <string name="search_hint">Поиск вакансий…</string>
     <string name="hide_applied_deleted">Скрыть отклики и удалённые</string>
+    <string name="vacancy_count_format">Вакансий: %d</string>
     <string name="new_vacancies_banner">Найдены новые вакансии! Потяните вниз, чтобы обновить.</string>
 
     <string name="toast_connecting_webapp">Подключение к веб-приложению…</string>
@@ -39,6 +63,8 @@
     <string name="action_download_pdf">Скачать PDF</string>
     <string name="action_close">Закрыть</string>
     <string name="toast_downloading_pdf">Скачивание PDF в папку «Загрузки»…</string>
+    <string name="toast_pdf_saved">PDF сохранён в папку «Загрузки»</string>
+    <string name="toast_storage_permission_needed">Для сохранения PDF нужно разрешение на доступ к хранилищу</string>
     <string name="toast_download_failed">Ошибка загрузки: %1$s</string>
     <string name="generate_cv_title">Сгенерировать резюме под вакансию</string>
     <string name="action_generate">Сгенерировать</string>

@@ -1,6 +1,6 @@
 // LLM config page functionality — one tab per provider (Gemini / Ollama)
 
-import { pollGeminiRequest } from './api.js';
+import { pollGeminiRequest, apiFetch } from './api.js';
 
 const tabButtons = document.querySelectorAll('#providerTabs [data-provider]');
 const providerTitle = document.getElementById('providerTitle');
@@ -41,6 +41,29 @@ const quotaExhaustedNoticeEl = document.getElementById('quotaExhaustedNotice');
 const llmQueuePauseBtn = document.getElementById('llmQueuePauseBtn');
 const llmQueueStopClearBtn = document.getElementById('llmQueueStopClearBtn');
 
+const providerConfigCard = document.getElementById('providerConfigCard');
+const rateLimitCard = document.getElementById('rateLimitCard');
+const modelOverrideCard = document.getElementById('modelOverrideCard');
+const modelOverrideTitle = document.getElementById('modelOverrideTitle');
+const modelOverrideSelect = document.getElementById('modelOverrideSelect');
+const saveModelOverrideBtn = document.getElementById('saveModelOverrideBtn');
+const saveModelOverrideSpinner = document.getElementById('saveModelOverrideSpinner');
+const saveModelOverrideMsg = document.getElementById('saveModelOverrideMsg');
+
+// Human labels for the model-override request types (data-provider values = RateLimiterService.RequestType enum names).
+const REQUEST_TYPE_LABELS = {
+    CV_MATCH: 'Vacancy score',
+    CV_GENERATE: 'CV Generate',
+    COVER_LETTER_GENERATE: 'Cover Letter',
+    EMAIL_CLASSIFY: 'Email Classify',
+    TRANSLATE: 'Translate',
+    KB_DIALOGUE: 'KB Dialogue',
+    KB_COMBINE: 'KB Combine',
+};
+const MODEL_OVERRIDE_TYPES = Object.keys(REQUEST_TYPE_LABELS);
+// optgroup headings for the provider each model belongs to (values from the {provider, model} pairs).
+const PROVIDER_OPTGROUP_LABELS = { GEMINI: 'Gemini', OLLAMA: 'Ollama (local)' };
+
 let currentProvider = 'GEMINI';
 let activeProvider = 'GEMINI';
 let llmQueuePaused = false;
@@ -73,15 +96,19 @@ function updateOrderBadges() {
     saveConfigBtn.disabled = selectedModelOrder.length === 0;
 }
 
-function renderModelCheckboxes(modelNames, preSelected = []) {
+function renderModelCheckboxes(modelNames, preSelected = [], unavailable = []) {
     selectedModelOrder = [...preSelected];
-    modelCheckboxList.innerHTML = modelNames.map(m => `
-        <label class="d-flex align-items-center gap-2 border rounded px-2 py-1" data-model="${m}">
+    modelCheckboxList.innerHTML = modelNames.map(m => {
+        const isUnavailable = unavailable.includes(m);
+        return `
+        <label class="d-flex align-items-center gap-2 border rounded px-2 py-1 ${isUnavailable ? 'border-danger' : ''}" data-model="${m}">
             <input type="checkbox" class="form-check-input model-checkbox" value="${m}" ${preSelected.includes(m) ? 'checked' : ''}>
             <span class="badge bg-primary model-order-badge d-none"></span>
-            <span>${m}</span>
+            <span class="${isUnavailable ? 'text-danger' : ''}">${m}</span>
+            ${isUnavailable ? '<span class="text-danger small ms-auto" title="Google API вернула 404 — модель больше недоступна">⚠ недоступна</span>' : ''}
         </label>
-    `).join('');
+    `;
+    }).join('');
 
     modelCheckboxList.querySelectorAll('.model-checkbox').forEach(cb => {
         cb.addEventListener('change', () => {
@@ -102,6 +129,19 @@ function renderModelCheckboxes(modelNames, preSelected = []) {
 function switchTab(provider) {
     currentProvider = provider;
     tabButtons.forEach(btn => btn.classList.toggle('active', btn.dataset.provider === provider));
+
+    if (MODEL_OVERRIDE_TYPES.includes(provider)) {
+        providerConfigCard.classList.add('d-none');
+        rateLimitCard.classList.add('d-none');
+        modelOverrideCard.classList.remove('d-none');
+        saveModelOverrideMsg.textContent = '';
+        loadModelOverrideConfig(provider);
+        return;
+    }
+    providerConfigCard.classList.remove('d-none');
+    rateLimitCard.classList.remove('d-none');
+    modelOverrideCard.classList.add('d-none');
+
     providerTitle.textContent = provider === 'GEMINI' ? 'Gemini config' : 'Ollama config';
     geminiApiKeyWrap.classList.toggle('d-none', provider !== 'GEMINI');
     ollamaBaseUrlWrap.classList.toggle('d-none', provider !== 'OLLAMA');
@@ -117,7 +157,7 @@ function switchTab(provider) {
 tabButtons.forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.provider)));
 
 async function loadCurrentConfig() {
-    const resp = await fetch(`/api/llm-config/${currentProvider}`);
+    const resp = await apiFetch(`/api/llm-config/${currentProvider}`);
     const data = await resp.json();
 
     if (currentProvider === 'GEMINI') {
@@ -134,9 +174,11 @@ async function loadCurrentConfig() {
     }
 
     resetModelSelection();
-    if (data.models && data.models.length) {
-        // Show already-saved models as a pre-checked, reorderable list without requiring "Verify" again.
-        renderModelCheckboxes(data.models, data.models);
+    // availableModels is the full catalog remembered from the last successful "Verify" (survives reload,
+    // no need to re-verify just to browse/reorder); data.models is the saved, ordered subset — pre-check it.
+    const modelCatalog = (data.availableModels && data.availableModels.length) ? data.availableModels : (data.models || []);
+    if (modelCatalog.length) {
+        renderModelCheckboxes(modelCatalog, data.models || [], data.unavailableModels || []);
     }
 
     rateLimitIntervalInput.value = data.rateLimitIntervalSecs || 60;
@@ -144,6 +186,34 @@ async function loadCurrentConfig() {
     effectiveIntervalEl.textContent = data.effectiveIntervalSecs ?? '—';
     activeBadge.classList.toggle('d-none', !data.isActive);
     makeActiveBtn.classList.toggle('d-none', data.isActive);
+}
+
+async function loadModelOverrideConfig(type) {
+    modelOverrideTitle.textContent = `Model override — ${REQUEST_TYPE_LABELS[type] || type}`;
+    const resp = await apiFetch(`/api/llm-config/model-override/${type}`);
+    const data = await resp.json();
+
+    // models is the UNION of both providers' configured models, each tagged {provider, model}.
+    // Group by provider (preserving first-seen order) into <optgroup>s. Encode provider+model into the
+    // option value as `provider|model`; split on the FIRST '|' when reading back (Ollama names contain ':',
+    // and could contain '|'? — first-pipe split keeps the model intact regardless of what's after it).
+    const models = data.models || [];
+    const groups = new Map();
+    for (const m of models) {
+        if (!groups.has(m.provider)) groups.set(m.provider, []);
+        groups.get(m.provider).push(m.model);
+    }
+    let html = '<option value="">По умолчанию (обычный каскад)</option>';
+    for (const [provider, modelNames] of groups) {
+        const label = PROVIDER_OPTGROUP_LABELS[provider] || provider;
+        html += `<optgroup label="${label}">`;
+        html += modelNames.map(model => `<option value="${provider}|${model}">${model}</option>`).join('');
+        html += '</optgroup>';
+    }
+    modelOverrideSelect.innerHTML = html;
+    modelOverrideSelect.value = (data.selectedProvider && data.selectedModel)
+        ? `${data.selectedProvider}|${data.selectedModel}`
+        : '';
 }
 
 function renderQuotaExhausted(data) {
@@ -170,7 +240,7 @@ function renderLlmQueue(data) {
 
 async function refreshStatus() {
     try {
-        const resp = await fetch('/api/llm-config/status');
+        const resp = await apiFetch('/api/llm-config/status');
         const data = await resp.json();
         activeProvider = data.activeProvider;
         queueSizeEl.textContent = data.queueSize ?? 0;
@@ -198,7 +268,7 @@ verifyBtn.addEventListener('click', async () => {
     verifySpinner.classList.remove('d-none');
 
     try {
-        const resp = await fetch('/api/llm-config/GEMINI/verify', {
+        const resp = await apiFetch('/api/llm-config/GEMINI/verify', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({apiKey})
@@ -214,7 +284,9 @@ verifyBtn.addEventListener('click', async () => {
             return;
         }
 
-        renderModelCheckboxes(data.models);
+        // The server already persisted the key + full catalog on successful verify — reload from it
+        // so the picker shows the complete list with any previously-saved selection pre-checked.
+        await loadCurrentConfig();
     } catch (err) {
         verifyError.textContent = err.message;
     } finally {
@@ -238,7 +310,7 @@ verifyBtn2.addEventListener('click', async () => {
     verifySpinner2.classList.remove('d-none');
 
     try {
-        const resp = await fetch('/api/llm-config/OLLAMA/verify', {
+        const resp = await apiFetch('/api/llm-config/OLLAMA/verify', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({baseUrl})
@@ -251,7 +323,9 @@ verifyBtn2.addEventListener('click', async () => {
             verifyError.textContent = 'No models installed on this Ollama instance (try `ollama pull <model>`)';
             return;
         }
-        renderModelCheckboxes(data.models);
+        // The server already persisted the base URL + full catalog on successful verify — reload from
+        // it so the picker shows the complete list with any previously-saved selection pre-checked.
+        await loadCurrentConfig();
     } catch (err) {
         verifyError.textContent = err.message;
     } finally {
@@ -263,14 +337,12 @@ verifyBtn2.addEventListener('click', async () => {
 saveConfigBtn.addEventListener('click', async () => {
     if (selectedModelOrder.length === 0) return;
     const body = { models: selectedModelOrder };
+    // apiKey/baseUrl are left blank when the user only changes the model selection (the fields
+    // aren't re-filled with the real value after load) — the server falls back to the stored one.
     if (currentProvider === 'GEMINI') {
-        const apiKey = geminiApiKeyInput.value.trim();
-        if (!apiKey) return;
-        body.apiKey = apiKey;
+        body.apiKey = geminiApiKeyInput.value.trim();
     } else {
-        const baseUrl = ollamaBaseUrlInput.value.trim();
-        if (!baseUrl) return;
-        body.baseUrl = baseUrl;
+        body.baseUrl = ollamaBaseUrlInput.value.trim();
     }
 
     saveConfigBtn.disabled = true;
@@ -278,7 +350,7 @@ saveConfigBtn.addEventListener('click', async () => {
     saveConfigMsg.textContent = '';
 
     try {
-        const resp = await fetch(`/api/llm-config/${currentProvider}`, {
+        const resp = await apiFetch(`/api/llm-config/${currentProvider}`, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify(body)
@@ -335,7 +407,7 @@ saveRateLimitBtn.addEventListener('click', async () => {
     saveRateLimitSpinner.classList.remove('d-none');
 
     try {
-        const resp = await fetch(`/api/llm-config/${currentProvider}/rate-limit`, {
+        const resp = await apiFetch(`/api/llm-config/${currentProvider}/rate-limit`, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify(body)
@@ -354,10 +426,40 @@ saveRateLimitBtn.addEventListener('click', async () => {
     }
 });
 
+saveModelOverrideBtn.addEventListener('click', async () => {
+    // currentProvider holds the active request-type string while a model-override tab is shown.
+    const type = currentProvider;
+    const val = modelOverrideSelect.value;
+    // Empty value → clear the override (reset to default cascade). Otherwise split provider|model on FIRST '|'.
+    const pipe = val.indexOf('|');
+    const provider = val ? val.slice(0, pipe) : '';
+    const model = val ? val.slice(pipe + 1) : '';
+
+    saveModelOverrideBtn.disabled = true;
+    saveModelOverrideSpinner.classList.remove('d-none');
+    saveModelOverrideMsg.textContent = '';
+    try {
+        const resp = await apiFetch(`/api/llm-config/model-override/${type}`, {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ provider, model })
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        saveModelOverrideMsg.className = 'small mt-2 text-success';
+        saveModelOverrideMsg.textContent = 'Saved';
+    } catch (err) {
+        saveModelOverrideMsg.className = 'small mt-2 text-danger';
+        saveModelOverrideMsg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        saveModelOverrideBtn.disabled = false;
+        saveModelOverrideSpinner.classList.add('d-none');
+    }
+});
+
 makeActiveBtn.addEventListener('click', async () => {
     makeActiveBtn.disabled = true;
     try {
-        const resp = await fetch('/api/llm-config/active', {
+        const resp = await apiFetch('/api/llm-config/active', {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({provider: currentProvider})
@@ -376,7 +478,7 @@ makeActiveBtn.addEventListener('click', async () => {
 llmQueuePauseBtn.addEventListener('click', async () => {
     llmQueuePauseBtn.disabled = true;
     try {
-        const resp = await fetch('/api/llm-config/queue/paused', {
+        const resp = await apiFetch('/api/llm-config/queue/paused', {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({paused: !llmQueuePaused})
@@ -394,7 +496,7 @@ llmQueuePauseBtn.addEventListener('click', async () => {
 llmQueueStopClearBtn.addEventListener('click', async () => {
     llmQueueStopClearBtn.disabled = true;
     try {
-        const resp = await fetch('/api/llm-config/queue', {method: 'DELETE'});
+        const resp = await apiFetch('/api/llm-config/queue', {method: 'DELETE'});
         if (!resp.ok) throw new Error('Status ' + resp.status);
         await refreshStatus();
     } catch (err) {

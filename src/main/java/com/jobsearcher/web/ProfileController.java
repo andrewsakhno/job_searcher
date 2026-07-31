@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.List;
 import java.util.Map;
 
 @Controller
@@ -58,7 +59,9 @@ public class ProfileController {
     @PutMapping("/api/profile")
     public ResponseEntity<Void> saveProfile(@RequestBody Map<String, String> body) {
         jsPropertyManager.save(new JsProperty(PROFILE_TEXT_KEY, body.getOrDefault("profileText", "")));
-        jsPropertyManager.save(new JsProperty(SKILLS_KEY, body.getOrDefault("skills", "")));
+        if (body.containsKey("skills")) {
+            jsPropertyManager.save(new JsProperty(SKILLS_KEY, body.get("skills")));
+        }
         return ResponseEntity.noContent().build();
     }
 
@@ -86,6 +89,14 @@ public class ProfileController {
             log.warn("Failed to parse uploaded CV PDF '{}': {}", file.getOriginalFilename(), e.getMessage());
             return ResponseEntity.badRequest().body(Map.of("error", "Failed to parse PDF: " + e.getMessage()));
         }
+    }
+
+    /** Full known-skills list — fetched once by the Master CV textarea to power its '&'-triggered autocomplete. */
+    @GetMapping("/api/skills/all")
+    public ResponseEntity<?> getAllSkills() {
+        List<String> skills = jobPostingManager.findDistinctSkills("").stream()
+                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        return ResponseEntity.ok(Map.of("skills", skills));
     }
 
     @GetMapping("/api/skills/gap")

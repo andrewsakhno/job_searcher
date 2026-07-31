@@ -6,6 +6,15 @@
     <title>Candidate Profile</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>
+    <style>
+        .profile-container { max-width: min(1400px, 95vw); }
+        #profileText { height: 38vh; min-height: 180px; }
+        #cvGeneratePrompt { height: 32vh; min-height: 160px; }
+        #skillAutocompleteDropdown { max-height: 25vh; }
+        .kb-scroll-area { max-height: 55vh; }
+        .gap-scroll-area { max-height: 62vh; }
+    </style>
 </head>
 <body>
 
@@ -15,74 +24,151 @@
     </div>
 </nav>
 
-<div class="container-fluid" style="max-width: 960px;">
+<div class="container-fluid profile-container">
 
-    <div class="card shadow-sm mb-4">
-        <div class="card-body">
-            <h5 class="card-title">Candidate Profile</h5>
-            <div class="mb-3">
-                <label for="profileText" class="form-label">Master CV (full text — used to generate vacancy-tailored CVs)</label>
-                <textarea id="profileText" class="form-control" rows="14"
-                          placeholder="Full CV text: summary, skills, every position with details. Import it from your PDF below or paste manually."></textarea>
-                <div class="input-group input-group-sm mt-2" style="max-width: 480px;">
-                    <input id="cvPdfFile" type="file" class="form-control" accept=".pdf,application/pdf">
-                    <button id="importCvBtn" class="btn btn-outline-primary">
-                        <span id="importSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
-                        Import from PDF
-                    </button>
+    <ul class="nav nav-tabs mb-3" id="profileTabs">
+        <li class="nav-item">
+            <button class="nav-link active" id="tab-btn-master-cv" data-tab="master-cv">Master CV</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-cv-prompt" data-tab="cv-prompt">CV adaptation prompt</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-knowledge-bank" data-tab="knowledge-bank">Knowledge Bank</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-skill-gap" data-tab="skill-gap">Skill Gap</button>
+        </li>
+    </ul>
+
+    <div class="tab-pane" id="tab-pane-master-cv">
+        <div class="card shadow-sm mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Candidate Profile</h5>
+                <div class="mb-3" style="position: relative;">
+                    <label for="profileText" class="form-label">Master CV (full text — used to generate vacancy-tailored CVs)</label>
+                    <textarea id="profileText" class="form-control" rows="14"
+                              placeholder="Full CV text: summary, skills, every position with details. Import it from your PDF below or paste manually. Type '&' to autocomplete a skill."></textarea>
+                    <div id="skillAutocompleteDropdown" class="list-group d-none"
+                         style="position: absolute; z-index: 1000; overflow-y: auto; min-width: 200px; box-shadow: 0 2px 8px rgba(0,0,0,.15);"></div>
+                    <div class="input-group input-group-sm mt-2" style="max-width: 480px;">
+                        <input id="cvPdfFile" type="file" class="form-control" accept=".pdf,application/pdf">
+                        <button id="importCvBtn" class="btn btn-outline-primary">
+                            <span id="importSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                            Import from PDF
+                        </button>
+                    </div>
+                    <div class="form-text">Extracts the text from a CV PDF into the field above. Review it, then press Save.</div>
                 </div>
-                <div class="form-text">Extracts the text from a CV PDF into the field above. Review it, then press Save.</div>
+                <button id="saveProfileBtn" class="btn btn-success">
+                    <span id="saveSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                    Save
+                </button>
+                <button id="resetProfileBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+                <span id="saveStatus" class="ms-2 small text-success d-none">Saved</span>
             </div>
-            <div class="mb-3">
-                <label for="profileSkills" class="form-label">Your skills (comma-separated)</label>
-                <input id="profileSkills" type="text" class="form-control"
-                       placeholder="java, spring, docker, kubernetes, postgresql">
-            </div>
-            <button id="saveProfileBtn" class="btn btn-success">
-                <span id="saveSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
-                Save
-            </button>
-            <button id="resetProfileBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
-            <span id="saveStatus" class="ms-2 small text-success d-none">Saved</span>
         </div>
     </div>
 
-    <div class="card shadow-sm mb-4">
-        <div class="card-body">
-            <h5 class="card-title">CV adaptation prompt</h5>
-            <div class="mb-3">
-                <label class="form-label small text-muted">
-                    Prompt used to generate a vacancy-tailored CV (the "Tailored CV" card on a vacancy page).
-                    The language instruction, master CV and vacancy description are appended automatically.
-                </label>
-                <textarea id="cvGeneratePrompt" class="form-control" rows="12"></textarea>
-                <div class="form-text">The prompt must keep instructing the model to answer with the exact JSON schema — the renderer can't parse anything else.</div>
+    <div class="tab-pane d-none" id="tab-pane-cv-prompt">
+        <div class="card shadow-sm mb-4">
+            <div class="card-body">
+                <h5 class="card-title">CV adaptation prompt</h5>
+                <div class="mb-3">
+                    <label class="form-label small text-muted">
+                        Prompt used to generate a vacancy-tailored CV (the "Tailored CV" card on a vacancy page).
+                        The language instruction, master CV and vacancy description are appended automatically.
+                    </label>
+                    <textarea id="cvGeneratePrompt" class="form-control" rows="12"></textarea>
+                    <div class="form-text">The prompt must keep instructing the model to answer with the exact JSON schema — the renderer can't parse anything else.</div>
+                </div>
+                <button id="saveCvGenerateSettingsBtn" class="btn btn-success">
+                    <span id="saveCvGenerateSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                    Сохранить
+                </button>
+                <button id="resetCvGeneratePromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+                <span id="saveCvGenerateSettingsMsg" class="small ms-2"></span>
             </div>
-            <button id="saveCvGenerateSettingsBtn" class="btn btn-success">
-                <span id="saveCvGenerateSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
-                Сохранить
-            </button>
-            <button id="resetCvGeneratePromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
-            <span id="saveCvGenerateSettingsMsg" class="small ms-2"></span>
         </div>
     </div>
 
-    <div class="card shadow-sm mb-4">
-        <div class="card-body">
-            <h5 class="card-title">Skill Gap</h5>
-            <p class="text-muted small">Skills demanded across active vacancies that aren't in your skill list, ranked by how many postings ask for them.</p>
-            <div style="max-height: 610px; overflow-y: auto;">
-                <table class="table table-sm table-hover align-middle mb-0">
-                    <thead class="sticky-top bg-white">
-                    <tr>
-                        <th>Missing skill</th>
-                        <th class="text-end">Postings</th>
-                    </tr>
-                    </thead>
-                    <tbody id="gapTableBody">
-                    <tr><td colspan="2" class="text-muted small">Loading...</td></tr>
-                    </tbody>
-                </table>
+    <div class="tab-pane d-none" id="tab-pane-knowledge-bank">
+        <div class="card shadow-sm mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Knowledge Bank</h5>
+                <p class="text-muted small">Project + skill facts used to enrich vacancy-tailored CVs — add them here manually, or let the CV-generation chat fill them in when it finds a gap.</p>
+                <div class="row g-2 mb-2">
+                    <div class="col-md-6">
+                        <select id="kbProject" class="form-select form-select-sm">
+                            <option value="">Project…</option>
+                        </select>
+                        <input id="kbProjectOther" type="text" class="form-control form-control-sm mt-1 d-none"
+                               placeholder="Project (e.g. NBTY — Senior Backend Engineer 2019-2021)">
+                    </div>
+                    <div class="col-md-6">
+                        <input id="kbSkill" type="text" class="form-control form-control-sm" placeholder="Skill (e.g. Kubernetes)">
+                    </div>
+                </div>
+                <div class="mb-2">
+                    <textarea id="kbDescription" class="form-control form-control-sm" rows="2"
+                              placeholder="How this skill was used on this project"></textarea>
+                </div>
+                <button id="kbSaveBtn" class="btn btn-success btn-sm">
+                    <span id="kbSaveSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                    Сохранить
+                </button>
+                <button id="kbClearFormBtn" class="btn btn-outline-secondary btn-sm ms-2">Очистить форму</button>
+                <span id="kbSaveStatus" class="small ms-2 d-none"></span>
+
+                <div class="d-flex align-items-center gap-2 mt-3 mb-2">
+                    <button id="kbCombineBtn" class="btn btn-outline-primary btn-sm" disabled>
+                        <span id="kbCombineSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                        Combine
+                    </button>
+                    <span id="kbSelectedCount" class="small text-muted"></span>
+                    <span id="kbCombineStatus" class="small ms-2 d-none"></span>
+                </div>
+                <div class="mt-1 kb-scroll-area" style="overflow-y: auto;">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead class="sticky-top bg-white">
+                        <tr>
+                            <th style="width: 2rem;"><input type="checkbox" id="kbSelectAll"></th>
+                            <th>Project</th>
+                            <th>Skill</th>
+                            <th>Description</th>
+                            <th>AI Result</th>
+                            <th>Source</th>
+                            <th></th>
+                        </tr>
+                        </thead>
+                        <tbody id="kbTableBody">
+                        <tr><td colspan="7" class="text-muted small">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="tab-pane d-none" id="tab-pane-skill-gap">
+        <div class="card shadow-sm mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Skill Gap</h5>
+                <p class="text-muted small">Skills demanded across active vacancies that aren't in your skill list, ranked by how many postings ask for them.</p>
+                <div class="gap-scroll-area" style="overflow-y: auto;">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead class="sticky-top bg-white">
+                        <tr>
+                            <th>Missing skill</th>
+                            <th class="text-end">Postings</th>
+                            <th>Action</th>
+                        </tr>
+                        </thead>
+                        <tbody id="gapTableBody">
+                        <tr><td colspan="3" class="text-muted small">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
     </div>
@@ -91,6 +177,7 @@
 
 </div>
 
-<script src="profile.js"></script>
+<script type="module" src="profile.js"></script>
+<script type="module" src="ai-assistant.js"></script>
 </body>
 </html>

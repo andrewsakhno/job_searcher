@@ -2,6 +2,48 @@
 
 import { escapeHtml, renderJobRow, adaptPagination } from './utils.js';
 
+// Fire-and-forget: report a failed client request to the server so backend-invisible
+// failures (e.g. a fetch that returned a non-ok status) leave a trace on the server.
+// Always uses the RAW global fetch to avoid recursing through apiFetch, and swallows
+// its own errors so logging can never surface to the user or break the caller.
+function reportClientError({method, url, status, message, duration}) {
+    fetch('/api/client-log', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({method, url, status, message, duration, page: window.location.pathname})
+    }).catch(() => {});
+}
+
+// Centralized wrapper around fetch that makes request failures visible: network-level
+// throws and non-ok responses are logged to the console and reported to the server,
+// while the original Response (or original error) is passed through unchanged so every
+// call site keeps behaving exactly as it did with a raw fetch.
+export async function apiFetch(url, options) {
+    const method = (options && options.method) || 'GET';
+    const start = Date.now();
+    let response;
+    try {
+        response = await fetch(url, options);
+    } catch (e) {
+        const duration = Date.now() - start;
+        console.error(`apiFetch network error: ${method} ${url}`, e);
+        if (url !== '/api/client-log') {
+            reportClientError({method, url, status: 0, message: e.message, duration});
+        }
+        throw e;
+    }
+    const duration = Date.now() - start;
+    if (!response.ok) {
+        console.error(`apiFetch failed: ${method} ${url} -> ${response.status} (${duration}ms)`);
+        if (url !== '/api/client-log') {
+            reportClientError({method, url, status: response.status, message: response.statusText, duration});
+        }
+    } else {
+        console.debug(`apiFetch ok: ${method} ${url} -> ${response.status} (${duration}ms)`);
+    }
+    return response;
+}
+
 let lastRowContext = typeof window._columnVisibility !== 'undefined'
     ? {
         columnVisibility: window._columnVisibility,
@@ -18,7 +60,12 @@ let lastRowContext = typeof window._columnVisibility !== 'undefined'
         cvMatchQueuedJobIds: new Set(window._cvMatchQueuedJobIds || []),
         cvMatchQueueTooltips: window._cvMatchQueueTooltips || {},
         generatedCvJobIds:   new Set(window._generatedCvJobIds || []),
-        errorCvJobIds:       new Set(window._errorCvJobIds || [])
+        errorCvJobIds:       new Set(window._errorCvJobIds || []),
+        atsWarningCvJobIds:  new Set(window._atsWarningCvJobIds || []),
+        needsInputCvJobIds:  new Set(window._needsInputCvJobIds || []),
+        coverLetterJobIds:            new Set(window._generatedCoverLetterJobIds || []),
+        errorCoverLetterJobIds:       new Set(window._errorCoverLetterJobIds || []),
+        atsWarningCoverLetterJobIds:  new Set(window._atsWarningCoverLetterJobIds || [])
       }
     : null;
 export function getLastRowContext() { return lastRowContext; }
@@ -39,7 +86,7 @@ function pollSearchStatus() {
     const status = document.getElementById('searchStatus');
     const interval = setInterval(async () => {
         try {
-            const resp = await fetch('/api/jobs/search-status');
+            const resp = await apiFetch('/api/jobs/search-status');
             if (!resp.ok) return;
             const data = await resp.json();
             if (!data.running) {
@@ -58,7 +105,7 @@ function pollSearchStatus() {
 
 export async function checkSearchStatusOnLoad() {
     try {
-        const resp = await fetch('/api/jobs/search-status');
+        const resp = await apiFetch('/api/jobs/search-status');
         if (!resp.ok) return;
         const data = await resp.json();
         if (data.running) {
@@ -84,7 +131,7 @@ export async function triggerSearch() {
     status.className = 'small text-warning';
 
     try {
-        const resp = await fetch('/api/jobs/search', {method: 'POST'});
+        const resp = await apiFetch('/api/jobs/search', {method: 'POST'});
         if (resp.status === 409) {
             // Already running (started elsewhere) - keep spinning and poll instead of erroring.
             pollSearchStatus();
@@ -121,8 +168,8 @@ export async function refreshUnprocessed() {
     const el = document.getElementById('unprocessedIndicator');
     try {
         const [unprocessedResp, lastRunResp] = await Promise.all([
-            fetch('/api/jobs/unprocessed'),
-            fetch('/api/jobs/last-run')
+            apiFetch('/api/jobs/unprocessed'),
+            apiFetch('/api/jobs/last-run')
         ]);
         const data = unprocessedResp.ok ? await unprocessedResp.json() : [];
         const lastRunData = lastRunResp.ok ? await lastRunResp.json() : {};
@@ -159,7 +206,7 @@ export async function refreshNewIndicator() {
     params.getAll('actions').forEach(v => colParams.append('actions', v));
     const colStr = colParams.toString();
     try {
-        const resp = await fetch(
+        const resp = await apiFetch(
             `/api/jobs/new-count?since=${since}&keyword=${encodeURIComponent(keyword)}${colStr ? '&' + colStr : ''}`
         );
         if (!resp.ok) return;
@@ -173,7 +220,7 @@ export async function refreshNewIndicator() {
 }
 
 export async function updateRecruiterName(jobId, recruiterName) {
-    const resp = await fetch('/api/jobs/recruiter?jobId=' + encodeURIComponent(jobId), {
+    const resp = await apiFetch('/api/jobs/recruiter?jobId=' + encodeURIComponent(jobId), {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({recruiter: recruiterName})
@@ -182,22 +229,22 @@ export async function updateRecruiterName(jobId, recruiterName) {
 }
 
 export async function applyForJob(jobId) {
-    const resp = await fetch('/api/jobs/apply?jobId=' + encodeURIComponent(jobId), {method: 'PATCH'});
+    const resp = await apiFetch('/api/jobs/apply?jobId=' + encodeURIComponent(jobId), {method: 'PATCH'});
     return resp;
 }
 
 export async function dismissJob(jobId) {
-    const resp = await fetch('/api/jobs/dismiss?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
+    const resp = await apiFetch('/api/jobs/dismiss?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
     return resp;
 }
 
 export async function setMarked(jobId, marked) {
-    const resp = await fetch('/api/jobs/marked?jobId=' + encodeURIComponent(jobId) + '&marked=' + marked, {method: 'PATCH'});
+    const resp = await apiFetch('/api/jobs/marked?jobId=' + encodeURIComponent(jobId) + '&marked=' + marked, {method: 'PATCH'});
     return resp;
 }
 
 export async function refreshSingleJob(jobId, url) {
-    const resp = await fetch(
+    const resp = await apiFetch(
         '/api/jobs/refresh?jobId=' + encodeURIComponent(jobId) + '&url=' + encodeURIComponent(url),
         {method: 'POST'}
     );
@@ -205,32 +252,123 @@ export async function refreshSingleJob(jobId, url) {
 }
 
 export async function compactVacancies(days) {
-    return fetch('/api/jobs/compact?days=' + encodeURIComponent(days), {method: 'POST'});
+    return apiFetch('/api/jobs/compact?days=' + encodeURIComponent(days), {method: 'POST'});
 }
 
 export async function requestCvMatch(jobId) {
-    return fetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
+    return apiFetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
 }
 
 export async function getCvMatchStatus(jobId) {
-    const resp = await fetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId));
+    const resp = await apiFetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId));
     if (!resp.ok) throw new Error('Status ' + resp.status);
     return resp.json();
 }
 
 export async function getCvMatchQueue() {
-    const resp = await fetch('/api/jobs/cv-match/queue');
+    const resp = await apiFetch('/api/jobs/cv-match/queue');
     if (!resp.ok) return [];
     return resp.json();
 }
 
 export async function clearCvMatch(jobId) {
-    const resp = await fetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
+    const resp = await apiFetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
     if (!resp.ok) throw new Error('Status ' + resp.status);
 }
 
+// Manual analogue of requestCvMatch — scores a pasted vacancy description instead of a stored job
+// (the "Check skills" button on the manual CV-generate modal, cv-generate-manual.js). Poll with
+// pollCvMatchManual(); the DONE result carries {score, matches, differences, requiredSkills}
+// directly (nothing stored server-side).
+export async function requestCvMatchManual(description) {
+    return apiFetch('/api/jobs/cv-match/manual', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({description})
+    });
+}
+
+export async function pollCvMatchManual(id, {intervalMs = 3000, timeoutMs = 15 * 60 * 1000} = {}) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        const resp = await apiFetch('/api/jobs/cv-match/manual/poll/' + encodeURIComponent(id));
+        const data = await resp.json();
+        if (data.status !== 'PENDING') return data;
+        await new Promise(r => setTimeout(r, intervalMs));
+    }
+    return {status: 'FAILED', error: 'Timed out waiting for skill check'};
+}
+
+// Retrain helpers — the (bad answer → ideal answer) training-example dataset behind retrain.js.
+// captureTrainingExample returns the raw Response (like requestCvMatch) because the caller needs to
+// tell 404 "unknown job" from 400 "never scored yet" and show the server's reason instead of a
+// generic failure.
+export async function captureTrainingExample(jobId) {
+    return apiFetch('/api/retrain/examples?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
+}
+
+export async function getRetrainExamples() {
+    const resp = await apiFetch('/api/retrain/examples');
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
+export async function getRetrainExample(id) {
+    const resp = await apiFetch('/api/retrain/examples/' + encodeURIComponent(id));
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
+// Synchronous on the server (asks Gemini for the ideal answer, several seconds) — no polling:
+// resolves with the full detail shape, already `LABELED`. 400 = Gemini unconfigured, 502 = call failed.
+export async function labelRetrainExample(id) {
+    const resp = await apiFetch('/api/retrain/examples/' + encodeURIComponent(id) + '/label', {method: 'POST'});
+    if (!resp.ok) {
+        const body = await resp.json().catch(() => ({}));
+        throw new Error(body.message || body.error || 'Status ' + resp.status);
+    }
+    return resp.json();
+}
+
+// Only *starts* the run and returns as soon as the script is spawned: `{started: true, exampleCount}`.
+// Progress and the final outcome come from getRetrainStatus() polling, never from this response.
+// A pre-flight failure (nothing labeled, blank script path) is still 200, with the old
+// `{exitCode: -1, error, …}` shape — the run never launched, so nothing will ever be polled for it.
+// 409 = a run is already active.
+export async function runRetrainExport() {
+    const resp = await apiFetch('/api/retrain/run', {method: 'POST'});
+    if (!resp.ok) {
+        const body = await resp.json().catch(() => ({}));
+        throw new Error(body.message || body.error || 'Status ' + resp.status);
+    }
+    return resp.json();
+}
+
+// `{running: false}` when nothing has run since boot, else
+// `{running, startedAt, finishedAt, exitCode, error, exampleCount, stdout, stderr}` — stdout/stderr
+// are the live output so far while running, the complete output once finished.
+export async function getRetrainStatus() {
+    const resp = await apiFetch('/api/retrain/status');
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
+export async function getRetrainConfig() {
+    const resp = await apiFetch('/api/retrain-config');
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
+export async function saveRetrainConfig(scriptPath, outputPath) {
+    return apiFetch('/api/retrain-config', {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({scriptPath, outputPath})
+    });
+}
+
 export async function requestCvGenerate(jobId, language) {
-    return fetch('/api/cv-generate', {
+    return apiFetch('/api/cv-generate', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({jobId, language})
@@ -242,7 +380,7 @@ export async function requestCvGenerate(jobId, language) {
 export async function pollCvGenerate(id, {intervalMs = 3000, timeoutMs = 15 * 60 * 1000} = {}) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
-        const resp = await fetch('/api/cv-generate/poll/' + encodeURIComponent(id));
+        const resp = await apiFetch('/api/cv-generate/poll/' + encodeURIComponent(id));
         const data = await resp.json();
         if (data.status !== 'PENDING') return data;
         await new Promise(r => setTimeout(r, intervalMs));
@@ -251,18 +389,30 @@ export async function pollCvGenerate(id, {intervalMs = 3000, timeoutMs = 15 * 60
 }
 
 export async function getGeneratedCv(jobId) {
-    return fetch('/api/cv-generate?jobId=' + encodeURIComponent(jobId));
+    return apiFetch('/api/cv-generate?jobId=' + encodeURIComponent(jobId));
+}
+
+export async function answerClarifications(jobId, language, answers) {
+    return apiFetch('/api/cv-generate/answer-clarifications', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({jobId, language, answers})
+    });
+}
+
+export async function getClarificationHistory(jobId) {
+    return apiFetch('/api/cv-generate/clarification-history?jobId=' + encodeURIComponent(jobId));
 }
 
 export async function deleteGeneratedCv(jobId) {
-    return fetch('/api/cv-generate?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
+    return apiFetch('/api/cv-generate?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
 }
 
 // Manual analogue of requestCvGenerate — generates a tailored CV from a pasted vacancy
 // description instead of a stored job. Poll the returned id with pollCvGenerate(); the DONE
 // result carries {contentJson, html} directly (no jobId, nothing stored server-side).
 export async function requestCvGenerateManual(description, language) {
-    return fetch('/api/cv-generate/manual', {
+    return apiFetch('/api/cv-generate/manual', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({description, language})
@@ -270,28 +420,182 @@ export async function requestCvGenerateManual(description, language) {
 }
 
 export async function downloadManualCvPdf(contentJson) {
-    return fetch('/api/cv-generate/manual/pdf', {
+    return apiFetch('/api/cv-generate/manual/pdf', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({contentJson})
     });
 }
 
+// Cover-letter generation — structural twin of the CV-generate helpers above.
+export async function requestCoverLetter(jobId, language) {
+    return apiFetch('/api/cover-letter', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({jobId, language})
+    });
+}
+
+// Polls GET /api/cover-letter/poll/{id} until the generation leaves PENDING (same long timeout as
+// pollCvGenerate — generation waits behind the shared rate-limited queue).
+export async function pollCoverLetter(id, {intervalMs = 3000, timeoutMs = 15 * 60 * 1000} = {}) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        const resp = await apiFetch('/api/cover-letter/poll/' + encodeURIComponent(id));
+        const data = await resp.json();
+        if (data.status !== 'PENDING') return data;
+        await new Promise(r => setTimeout(r, intervalMs));
+    }
+    return {status: 'FAILED', error: 'Timed out waiting for cover letter generation'};
+}
+
+// Manual analogue of the cover-letter helpers — generates a cover letter from a pasted vacancy
+// description instead of a stored job; poll the returned id with the same pollCoverLetter().
+export async function requestCoverLetterManual(description, language) {
+    return apiFetch('/api/cover-letter/manual', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({description, language})
+    });
+}
+
+export async function downloadManualCoverLetterPdf(contentJson) {
+    return apiFetch('/api/cover-letter/manual/pdf', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({contentJson})
+    });
+}
+
+export async function getGeneratedCoverLetter(jobId) {
+    return apiFetch('/api/cover-letter?jobId=' + encodeURIComponent(jobId));
+}
+
+export async function deleteGeneratedCoverLetter(jobId) {
+    return apiFetch('/api/cover-letter?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
+}
+
+// Knowledge-bank capture from the CV-match modal's "interview me about this skill" widget.
+// The suggestion is a pure UX convenience (prefills the Project field), so it degrades to
+// {project: null} on any failure rather than throwing and blocking the dialog from opening.
+export async function suggestKnowledgeBankProject(skill) {
+    const resp = await apiFetch('/api/knowledge-bank/suggest-project?skill=' + encodeURIComponent(skill));
+    if (!resp.ok) return {project: null};
+    return resp.json();
+}
+
+// Lower-cased skill names already in the knowledge bank — lets the CV-match modal fill in a skill's
+// pill solid instead of outlined once it's already covered. Degrades to an empty list on failure so a
+// transient error just leaves every pill outlined rather than blocking the modal.
+export async function getKnownKnowledgeBankSkills() {
+    const resp = await apiFetch('/api/knowledge-bank/known-skills');
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    return data.skills || [];
+}
+
+// Returns the raw Response (like requestCvMatch) so the caller can surface the server's own
+// validation message on a 400 instead of a generic failure. projectId is a best-effort hint
+// (CandidateProject.id, may be null for a free-text "Other" project) — never authoritative, see
+// CandidateProjectManager#findAllOrdered's staleness caveat.
+export async function submitKnowledgeBankInterview(jobId, skill, project, projectId, description) {
+    return apiFetch('/api/knowledge-bank/interview', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({jobId, skill, project, projectId, description})
+    });
+}
+
+// MANUAL-source knowledge-bank capture (source=MANUAL, no jobId) — upserts by (project, skill).
+// Used by /profile's Knowledge Bank form and by the unmatched-skill pills on the manual
+// CV-generate modal (cv-generate-manual.js), where there is no jobId to key an `interview` row by.
+// Same DRAFT -> AI-assistant-dialogue lifecycle as the interview widget.
+export async function upsertKnowledgeBankEntry(project, skill, description) {
+    return apiFetch('/api/knowledge-bank', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({project, skill, description})
+    });
+}
+
+// Enqueues the "Combine" bulk action for 2+ entries, merged under `skill` (returns {id} to poll, or
+// {error} on a validation 400 — e.g. a skill name containing spaces). Poll the returned id with
+// pollGeminiRequest(`/api/knowledge-bank/combine/poll/${id}`).
+export async function combineKnowledgeBankEntries(ids, skill) {
+    const resp = await apiFetch('/api/knowledge-bank/combine', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ids, skill})
+    });
+    return await resp.json();
+}
+
+// Flips one DEPRECATED (combined-away) row back to CONFIRMED.
+export async function revertKnowledgeBankEntry(id) {
+    return apiFetch(`/api/knowledge-bank/${encodeURIComponent(id)}/revert`, {method: 'POST'});
+}
+
+// The candidate's parsed-from-master-CV project catalog ({id, label} pairs), backing the "Project"
+// dropdown on the Knowledge Bank UI. Degrades to an empty list on failure — the caller falls back
+// to just the "Other" manual-entry option rather than blocking.
+export async function getCandidateProjects() {
+    const resp = await apiFetch('/api/candidate-projects');
+    if (!resp.ok) return {projects: []};
+    return resp.json();
+}
+
+// Knowledge-bank "AI assistant" dialogue widget (KnowledgeBankDialogueController).
+export async function getPendingKnowledgeBankDrafts() {
+    const resp = await apiFetch('/api/knowledge-bank/pending');
+    if (!resp.ok) return {drafts: [], count: 0};
+    return resp.json();
+}
+
+export async function enqueueKbDialogueTurn(entryId, answer, skipped) {
+    return apiFetch('/api/knowledge-bank/dialogue/turn', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({entryId, answer, skipped})
+    });
+}
+
+// Poll the returned id with pollGeminiRequest(`/api/knowledge-bank/dialogue/poll/${id}`,
+// {intervalMs: 3000, timeoutMs: 15*60*1000}) — same shared rate-limited-queue latency as CV
+// generation, hence the long timeout.
+
+export async function confirmKbDialogueDraft(entryId, finalText) {
+    return apiFetch('/api/knowledge-bank/dialogue/confirm', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({entryId, finalText})
+    });
+}
+
+// The candidate's "skip this whole interview" action — marks the draft SKIPPED, which drops it from
+// the widget's queue and permanently excludes it from CV-generation prompts (no un-skip; only delete).
+export async function skipKbDialogueDraft(entryId) {
+    return apiFetch('/api/knowledge-bank/dialogue/skip', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({entryId})
+    });
+}
+
 export async function getCvMatchRateLimitStatus() {
-    const resp = await fetch('/api/jobs/cv-match/rate-limit-status');
+    const resp = await apiFetch('/api/jobs/cv-match/rate-limit-status');
     if (!resp.ok) return {exhausted: false, untilEpochMillis: 0};
     return resp.json();
 }
 
 export async function getActiveLlmProvider() {
-    const resp = await fetch('/api/llm-config/status');
+    const resp = await apiFetch('/api/llm-config/status');
     if (!resp.ok) return 'GEMINI';
     const data = await resp.json();
     return data.activeProvider || 'GEMINI';
 }
 
 export async function setActiveLlmProvider(provider) {
-    return fetch('/api/llm-config/active', {
+    return apiFetch('/api/llm-config/active', {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({provider})
@@ -334,7 +638,7 @@ function showUnknownLocationsModal(locations, onOk) {
 }
 
 async function persistFilterState(param, value) {
-    fetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
+    apiFetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({value})
@@ -342,7 +646,7 @@ async function persistFilterState(param, value) {
 }
 
 async function clearFilterState(param) {
-    await fetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
+    await apiFetch(`/api/properties/filter-state/${encodeURIComponent(param)}`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({value: ''})
@@ -350,7 +654,7 @@ async function clearFilterState(param) {
 }
 
 export async function fetchTranslatePrompts() {
-    const resp = await fetch('/api/translate/prompts');
+    const resp = await apiFetch('/api/translate/prompts');
     return await resp.json();
 }
 
@@ -359,7 +663,7 @@ export async function fetchTranslatePrompts() {
 export async function pollGeminiRequest(statusUrl, {intervalMs = 1000, timeoutMs = 120000} = {}) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
-        const resp = await fetch(statusUrl);
+        const resp = await apiFetch(statusUrl);
         const data = await resp.json();
         if (data.status !== 'PENDING') return data;
         await new Promise(r => setTimeout(r, intervalMs));
@@ -368,7 +672,7 @@ export async function pollGeminiRequest(statusUrl, {intervalMs = 1000, timeoutMs
 }
 
 export async function translateText(text, promptKey) {
-    const resp = await fetch('/api/translate', {
+    const resp = await apiFetch('/api/translate', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({text, promptKey})
@@ -379,19 +683,19 @@ export async function translateText(text, promptKey) {
 }
 
 export async function loadNotes() {
-    const resp = await fetch('/api/notes');
+    const resp = await apiFetch('/api/notes');
     return await resp.json();
 }
 
 export async function saveNote(noteId, text, width, height) {
     if (noteId) {
-        return await fetch(`/api/notes/${noteId}`, {
+        return await apiFetch(`/api/notes/${noteId}`, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({text, width, height})
         });
     } else {
-        return await fetch('/api/notes', {
+        return await apiFetch('/api/notes', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({text, width, height})
@@ -400,7 +704,7 @@ export async function saveNote(noteId, text, width, height) {
 }
 
 export async function deleteNote(noteId) {
-    const resp = await fetch(`/api/notes/${noteId}`, {method: 'DELETE'});
+    const resp = await apiFetch(`/api/notes/${noteId}`, {method: 'DELETE'});
     return resp;
 }
 
@@ -408,21 +712,25 @@ export async function fetchVacanciesPage(pageNum) {
     const url = new URL('/api/vacancies/page', window.location.origin);
     url.searchParams.set('page', pageNum.toString());
     url.searchParams.set('noFilters', 'true');
-    const resp = await fetch(url.toString());
+    const resp = await apiFetch(url.toString());
     if (!resp.ok) throw new Error('Failed to fetch');
-    return await resp.json();
+    const data = await resp.json();
+    console.debug('[vacancies] fetchVacanciesPage: received page', pageNum, 'jobs=', data.jobs.content.length);
+    return data;
 }
 
 export { persistFilterState, clearFilterState };
 
 export async function getFilterState(name) {
-    const resp = await fetch(`/api/properties/filter-state/${encodeURIComponent(name)}`);
+    const resp = await apiFetch(`/api/properties/filter-state/${encodeURIComponent(name)}`);
     if (!resp.ok) return [];
-    return resp.json();
+    const data = await resp.json();
+    console.debug('[vacancies] getFilterState: received', name, data);
+    return data;
 }
 
 export async function addFilterValue(name, value, preferred) {
-    await fetch(`/api/properties/filter-state/${encodeURIComponent(name)}`, {
+    await apiFetch(`/api/properties/filter-state/${encodeURIComponent(name)}`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({value, preferred: preferred ? 'true' : 'false'})
@@ -430,7 +738,7 @@ export async function addFilterValue(name, value, preferred) {
 }
 
 export async function removeFilterValue(name, value) {
-    await fetch(`/api/properties/filter-state/${encodeURIComponent(name)}/${encodeURIComponent(value)}`, {
+    await apiFetch(`/api/properties/filter-state/${encodeURIComponent(name)}/${encodeURIComponent(value)}`, {
         method: 'DELETE'
     });
 }
@@ -497,6 +805,7 @@ function hideLoadingPanel() {
 export async function refreshVacanciesTable(page = 0) {
     showLoadingPanel();
 
+    const start = Date.now();
     try {
         const params = new URLSearchParams(window.location.search);
         const keyword = params.get('keyword') ?? '';
@@ -505,13 +814,15 @@ export async function refreshVacanciesTable(page = 0) {
         if (keyword) url.searchParams.set('keyword', keyword);
         params.getAll('actions').forEach(v => url.searchParams.append('actions', v));
 
-        const resp = await fetch(url.toString());
+        console.debug('[vacancies] refreshVacanciesTable: fetching', url.toString());
+        const resp = await apiFetch(url.toString());
         if (!resp.ok) return;
         const data = await resp.json();
+        console.debug('[vacancies] refreshVacanciesTable: response', resp.status, 'jobs=', data.jobs.content.length, 'jobIds=', data.jobs.content.map(j => j.jobId));
 
         if (data.cvMatchThresholds) window._cvMatchThresholds = data.cvMatchThresholds;
 
-        const tbody = document.querySelector('tbody');
+        const tbody = document.getElementById('vacanciesTableBody');
         tbody.innerHTML = '';
         if (data.jobs.content.length === 0) {
             const tr = document.createElement('tr');
@@ -532,8 +843,20 @@ export async function refreshVacanciesTable(page = 0) {
             const cvMatchQueueTooltips = data.cvMatchQueueTooltips || {};
             const generatedCvJobIds = new Set(data.generatedCvJobIds || []);
             const errorCvJobIds = new Set(data.errorCvJobIds || []);
-            data.jobs.content.forEach(job => tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds, null, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds)));
-            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds, preferredTitleNames: data.preferredTitleNames || [] };
+            const atsWarningCvJobIds = new Set(data.atsWarningCvJobIds || []);
+            const needsInputCvJobIds = new Set(data.needsInputCvJobIds || []);
+            const coverLetterJobIds = new Set(data.generatedCoverLetterJobIds || []);
+            const errorCoverLetterJobIds = new Set(data.errorCoverLetterJobIds || []);
+            const atsWarningCoverLetterJobIds = new Set(data.atsWarningCoverLetterJobIds || []);
+            for (const job of data.jobs.content) {
+                try {
+                    tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds, null, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds, coverLetterJobIds, errorCoverLetterJobIds, atsWarningCoverLetterJobIds));
+                } catch (e) {
+                    console.error('[vacancies] renderJobRow failed for job', job.jobId, e);
+                    continue;
+                }
+            }
+            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds, coverLetterJobIds, errorCoverLetterJobIds, atsWarningCoverLetterJobIds, preferredTitleNames: data.preferredTitleNames || [] };
         }
 
         const statsEl = document.getElementById('vacanciesStats');
@@ -543,6 +866,10 @@ export async function refreshVacanciesTable(page = 0) {
         }
 
         rebuildPaginationNav(page, data.jobs.totalPages);
+        console.debug('[vacancies] refreshVacanciesTable: render complete for page', page);
+    } catch (e) {
+        console.error('[vacancies] refreshVacanciesTable failed', e);
+        reportClientError({method: 'GET', url: '/api/vacancies/page', status: 0, message: e.message, duration: Date.now() - start});
     } finally {
         hideLoadingPanel();
     }

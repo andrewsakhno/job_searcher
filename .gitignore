@@ -4,3 +4,7 @@
 /.idea/
 /android/.gradle/
 /android/build/
+/creds/client_secret_78915793066-ultp83o8dab0b5g5nuudu6nvrobg86kf.apps.googleusercontent.com.json
+retrain-output/*
+!retrain-output/.gitkeep
+hf-cache/

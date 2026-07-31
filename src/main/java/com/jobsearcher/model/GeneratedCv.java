@@ -37,9 +37,37 @@ public class GeneratedCv {
     @Column(name = "provider")
     private String provider;
 
-    /** {@code "OK"} (a real CV) or {@code "ERROR"} (generation failed, {@link #htmlText} holds an error page, no PDF); NULL on rows predating this column, treated as {@code "OK"}. */
+    /**
+     * {@code "OK"} (a real CV), {@code "ERROR"} (generation failed, {@link #htmlText} holds an error
+     * page, no PDF), or {@code "NEEDS_INPUT"} (the LLM could not confidently map a vacancy
+     * technology/framework onto a specific master-CV project and asked the candidate to clarify — see
+     * {@link #pendingClarifications}); NULL on rows predating this column, treated as {@code "OK"}.
+     * A {@code "NEEDS_INPUT"} row keeps {@link #contentJson}/{@link #htmlText}/{@link #pdfBytes} null,
+     * same as {@code "ERROR"}, but it is not a failure — it is a deliberate request for candidate
+     * input; the pending questions live in {@link #pendingClarifications} until answered.
+     */
     @Column(name = "status")
     private String status = "OK";
+
+    /**
+     * When {@link #status} is {@code "NEEDS_INPUT"}: a raw JSON-array string of
+     * {@code {"topic":"...","question":"..."}} objects the LLM asked the candidate to clarify (stored
+     * as a raw JSON string, not a Java collection, mirroring {@link #contentJson}). Null in every other
+     * state. Cleared at the start of a fresh generation attempt, then repopulated only if that attempt
+     * asks again.
+     */
+    @Column(name = "pending_clarifications", columnDefinition = "TEXT")
+    private String pendingClarifications;
+
+    /**
+     * Best-effort ATS-readability warning recorded when the rendered PDF was verified
+     * ({@link com.jobsearcher.service.CvRenderService#verifyAts}): {@code null} means the PDF passed
+     * (or predates this check / has no PDF, e.g. an ERROR row); a non-null value is a human-readable
+     * reason the extracted text looked clipped, name-less, or glyph-corrupted. A warning never blocks
+     * generation — the CV/PDF are still stored and served; it's a passive quality signal only.
+     */
+    @Column(name = "ats_warning", columnDefinition = "TEXT")
+    private String atsWarning;
 
     @Column(name = "html_text", columnDefinition = "TEXT")
     private String htmlText;
@@ -84,6 +112,12 @@ public class GeneratedCv {
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+
+    public String getPendingClarifications() { return pendingClarifications; }
+    public void setPendingClarifications(String pendingClarifications) { this.pendingClarifications = pendingClarifications; }
+
+    public String getAtsWarning() { return atsWarning; }
+    public void setAtsWarning(String atsWarning) { this.atsWarning = atsWarning; }
 
     public String getHtmlText() { return htmlText; }
     public void setHtmlText(String htmlText) { this.htmlText = htmlText; }

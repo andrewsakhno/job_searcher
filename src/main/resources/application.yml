@@ -144,8 +144,6 @@ job-searcher:
     last-run-threshold: 7200000
 
   translate:
-    api-key: AIzaSyAH4IDyREn1cfWS24JYMZlj32XhBab47rA
-    model: gemini-2.5-flash
     prompts:
       fix-grammar:
         label: "Fix typos & grammar"

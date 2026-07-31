@@ -3,8 +3,10 @@ package com.jobsearcher.android.prefs;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -22,6 +24,9 @@ public class SyncPreferences {
     private static final String KEY_APP_LANGUAGE = "app_language";
     private static final String KEY_DISMISS_SWIPE_DIRECTION = "dismiss_swipe_direction";
     private static final String KEY_PENDING_ACK_JOB_IDS = "pending_ack_job_ids";
+    private static final String KEY_GEMINI_API_KEY = "gemini_api_key";
+    private static final String KEY_GEMINI_MODELS = "gemini_models";
+    private static final String KEY_KB_DIALOGUE_PROMPT = "kb_dialogue_prompt";
     private static final int DEFAULT_THRESHOLD_GREEN = 80;
     private static final int DEFAULT_THRESHOLD_YELLOW_LOW = 40;
     private static final int DEFAULT_THRESHOLD_YELLOW_HIGH = 60;
@@ -134,6 +139,36 @@ public class SyncPreferences {
 
     public void setPendingAckJobIds(Set<String> jobIds) {
         prefs.edit().putStringSet(KEY_PENDING_ACK_JOB_IDS, jobIds).apply();
+    }
+
+    /**
+     * Gemini API key mirrored from {@code /llm-config} on every sync — lets the AI Assistant tab
+     * call Gemini's {@code generateContent} directly from the phone, independent of the webapp
+     * being reachable. Same trust boundary as the rest of this device-local, single-user store
+     * (unencrypted, like the local Room DB); the key never leaves the device except to Google.
+     */
+    public String getGeminiApiKey() {
+        return prefs.getString(KEY_GEMINI_API_KEY, "");
+    }
+
+    /** The Gemini model cascade (heaviest first, stripped {@code models/} prefix) mirrored alongside the key. */
+    public List<String> getGeminiModels() {
+        String csv = prefs.getString(KEY_GEMINI_MODELS, "");
+        if (csv.isEmpty()) return Collections.emptyList();
+        return Arrays.asList(csv.split(","));
+    }
+
+    /** Current effective Knowledge Bank dialogue prompt, mirrored so the on-device dialogue engine builds the same prompt as the webapp. */
+    public String getKbDialoguePrompt() {
+        return prefs.getString(KEY_KB_DIALOGUE_PROMPT, "");
+    }
+
+    public void setGeminiConfig(String apiKey, List<String> models, String kbDialoguePrompt) {
+        prefs.edit()
+            .putString(KEY_GEMINI_API_KEY, apiKey != null ? apiKey : "")
+            .putString(KEY_GEMINI_MODELS, models != null ? String.join(",", models) : "")
+            .putString(KEY_KB_DIALOGUE_PROMPT, kbDialoguePrompt != null ? kbDialoguePrompt : "")
+            .apply();
     }
 
     public String buildBaseUrl(String host) {

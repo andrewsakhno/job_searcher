@@ -2,6 +2,12 @@ package com.jobsearcher.web;
 
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.service.ApplicationEmailMatchService;
+import com.jobsearcher.service.CoverLetterGenerationService;
+import com.jobsearcher.service.CvGenerationService;
+import com.jobsearcher.service.CvMatchService;
+import com.jobsearcher.service.KnowledgeBankCombineService;
+import com.jobsearcher.service.KnowledgeBankDialogueService;
 import com.jobsearcher.service.RateLimiterService;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LLMGeminiEngine;
@@ -19,6 +25,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.client.RestTemplate;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -68,6 +75,11 @@ public class LlmConfigController {
         response.put("llmQueue", llmQueue);
         response.put("llmQueueTotal", llmQueue.size());
         response.put("llmQueuePaused", rateLimiterService.isPaused());
+        // Checked across BOTH providers (not just the active one) so the navbar warning shows up even
+        // while the flagged model belongs to whichever provider isn't currently selected.
+        boolean hasUnavailableModels = Arrays.stream(LlmProvider.values())
+                .anyMatch(p -> !rateLimiterService.getEngine(p).unavailableModels().isEmpty());
+        response.put("hasUnavailableModels", hasUnavailableModels);
         return ResponseEntity.ok(response);
     }
 
@@ -114,11 +126,14 @@ public class LlmConfigController {
                     ? "•".repeat(Math.max(0, apiKey.length() - 4)) + apiKey.substring(Math.max(0, apiKey.length() - 4))
                     : "");
             response.put("models", modelsFromCsv(LLMGeminiEngine.MODELS_KEY));
+            response.put("availableModels", modelsFromCsv(LLMGeminiEngine.VERIFIED_MODELS_KEY));
             response.put("allModelsExhaustedWaitHours", gemini.getAllModelsExhaustedWaitHours());
+            response.put("unavailableModels", gemini.unavailableModels());
         } else {
             LLMOllamaEngine ollama = (LLMOllamaEngine) engine;
             response.put("baseUrl", ollama.currentBaseUrl());
             response.put("models", modelsFromCsv(LLMOllamaEngine.MODELS_KEY));
+            response.put("availableModels", modelsFromCsv(LLMOllamaEngine.VERIFIED_MODELS_KEY));
             response.put("timeoutSecs", ollama.getTimeoutSecs());
         }
         response.put("rateLimitIntervalSecs", engine.getIntervalSecs());
@@ -140,15 +155,73 @@ public class LlmConfigController {
 
         if (provider == LlmProvider.GEMINI) {
             String apiKey = String.valueOf(body.getOrDefault("apiKey", "")).trim();
+            // Blank apiKey means the user only changed the model selection (the field is never
+            // re-filled with the real key after load, only shown masked) — keep the stored key.
+            if (apiKey.isBlank()) apiKey = ((LLMGeminiEngine) rateLimiterService.getEngine(provider)).currentApiKey();
             if (apiKey.isBlank()) return ResponseEntity.badRequest().build();
             jsPropertyManager.save(new JsProperty(LLMGeminiEngine.API_KEY_KEY, apiKey));
             jsPropertyManager.save(new JsProperty(LLMGeminiEngine.MODELS_KEY, String.join(",", models)));
+            // A model dropped from the selection is no longer "flagged red" for the navbar/queue-badge
+            // warning — unavailableModels() otherwise stays stale forever since it's only cleared by a
+            // successful call (see LLMGeminiEngine#onModelSucceeded), which a deselected model never gets.
+            List<String> stillUnavailable = ((LLMGeminiEngine) rateLimiterService.getEngine(provider)).unavailableModels()
+                    .stream().filter(models::contains).toList();
+            jsPropertyManager.save(new JsProperty(LLMGeminiEngine.UNAVAILABLE_MODELS_KEY, String.join(",", stillUnavailable)));
         } else {
             String baseUrl = String.valueOf(body.getOrDefault("baseUrl", "")).trim();
+            if (baseUrl.isBlank()) baseUrl = ((LLMOllamaEngine) rateLimiterService.getEngine(provider)).currentBaseUrl();
             if (baseUrl.isBlank()) return ResponseEntity.badRequest().build();
             jsPropertyManager.save(new JsProperty(LLMOllamaEngine.BASE_URL_KEY, baseUrl));
             jsPropertyManager.save(new JsProperty(LLMOllamaEngine.MODELS_KEY, String.join(",", models)));
         }
+        return ResponseEntity.noContent().build();
+    }
+
+    /** `js_properties` key holding each generating/classifying request type's provider+model override (see {@link RateLimiterService#splitModelOverride}). VERIFY_KEY has no override. */
+    private static final Map<RateLimiterService.RequestType, String> MODEL_OVERRIDE_KEYS = Map.of(
+            RateLimiterService.RequestType.CV_MATCH, CvMatchService.VACANCY_SCORE_MODEL_KEY,
+            RateLimiterService.RequestType.CV_GENERATE, CvGenerationService.MODEL_OVERRIDE_KEY,
+            RateLimiterService.RequestType.COVER_LETTER_GENERATE, CoverLetterGenerationService.MODEL_OVERRIDE_KEY,
+            RateLimiterService.RequestType.EMAIL_CLASSIFY, ApplicationEmailMatchService.MODEL_OVERRIDE_KEY,
+            RateLimiterService.RequestType.TRANSLATE, TranslateController.MODEL_OVERRIDE_KEY,
+            RateLimiterService.RequestType.KB_DIALOGUE, KnowledgeBankDialogueService.MODEL_OVERRIDE_KEY,
+            RateLimiterService.RequestType.KB_COMBINE, KnowledgeBankCombineService.MODEL_OVERRIDE_KEY
+    );
+
+    /**
+     * Per-request-type model override — a dropdown combining BOTH providers' already-configured models
+     * (unlike the active-provider engine used by default), letting each of the five generating/classifying
+     * request types pin its own provider+model independent of the global active-provider toggle on
+     * `/vacancies`. Falls back to that type's normal default (active engine, heaviest- or lightest-first
+     * cascade depending on the type) if blank or no longer valid. VERIFY_KEY has no override (400).
+     */
+    @GetMapping("/api/llm-config/model-override/{type}")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getModelOverride(@PathVariable RateLimiterService.RequestType type) {
+        String key = MODEL_OVERRIDE_KEYS.get(type);
+        if (key == null) return ResponseEntity.badRequest().build();
+
+        List<Map<String, String>> models = new ArrayList<>();
+        modelsFromCsv(LLMGeminiEngine.MODELS_KEY).forEach(m -> models.add(Map.of("provider", "GEMINI", "model", m)));
+        modelsFromCsv(LLMOllamaEngine.MODELS_KEY).forEach(m -> models.add(Map.of("provider", "OLLAMA", "model", m)));
+
+        String[] sel = RateLimiterService.splitModelOverride(jsPropertyManager.findById(key).map(JsProperty::getValue).orElse(""));
+        Map<String, Object> response = new HashMap<>();
+        response.put("models", models);
+        response.put("selectedProvider", sel[0]);
+        response.put("selectedModel", sel[1]);
+        return ResponseEntity.ok(response);
+    }
+
+    @PutMapping("/api/llm-config/model-override/{type}")
+    @ResponseBody
+    public ResponseEntity<Void> saveModelOverride(@PathVariable RateLimiterService.RequestType type, @RequestBody Map<String, String> body) {
+        String key = MODEL_OVERRIDE_KEYS.get(type);
+        if (key == null) return ResponseEntity.badRequest().build();
+        String provider = String.valueOf(body.getOrDefault("provider", "")).trim();
+        String model = String.valueOf(body.getOrDefault("model", "")).trim();
+        String composite = (provider.isEmpty() || model.isEmpty()) ? "" : provider + "|" + model;
+        jsPropertyManager.save(new JsProperty(key, composite));
         return ResponseEntity.noContent().build();
     }
 
@@ -172,6 +245,10 @@ public class LlmConfigController {
         }
         try {
             List<String> models = listOllamaModels(baseUrl);
+            if (!models.isEmpty()) {
+                jsPropertyManager.save(new JsProperty(LLMOllamaEngine.BASE_URL_KEY, baseUrl));
+                jsPropertyManager.save(new JsProperty(LLMOllamaEngine.VERIFIED_MODELS_KEY, String.join(",", models)));
+            }
             return ResponseEntity.ok(Map.of("status", "DONE", "models", models));
         } catch (Exception e) {
             return ResponseEntity.ok(Map.of("status", "FAILED", "error", e.getMessage()));
@@ -275,6 +352,13 @@ public class LlmConfigController {
                 .map(m -> (String) m.get("name"))
                 .sorted()
                 .toList();
+
+        if (!modelNames.isEmpty()) {
+            // Remember the key + full catalog as soon as verification succeeds — the picker survives
+            // a page reload and future visits without burning another verify-key quota slot.
+            jsPropertyManager.save(new JsProperty(LLMGeminiEngine.API_KEY_KEY, apiKey));
+            jsPropertyManager.save(new JsProperty(LLMGeminiEngine.VERIFIED_MODELS_KEY, String.join(",", modelNames)));
+        }
 
         return Map.of("models", modelNames);
     }

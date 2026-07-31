@@ -18,7 +18,30 @@
     <string name="nav_vacancies">Vacancies</string>
     <string name="nav_filters">Filters</string>
     <string name="nav_notes">Notes</string>
+    <string name="nav_applications">Applications</string>
+    <string name="nav_ai_assistant">AI Assistant</string>
     <string name="nav_settings">Settings</string>
+
+    <string name="kb_queue_empty">No drafts to interview right now.</string>
+    <string name="kb_queue_pick_skill">Which skill should we start with?</string>
+    <string name="kb_not_synced">Sync with the webapp at least once to enable the AI Assistant (needs the Gemini key/models from /llm-config).</string>
+    <string name="kb_thinking">Thinking… this can take a minute.</string>
+    <string name="kb_error">Error: %1$s</string>
+    <string name="kb_answer_hint">Your answer…</string>
+    <string name="kb_skip_turn">Don\'t know / skip</string>
+    <string name="kb_send">Send</string>
+    <string name="kb_skip_entry">Skip entirely</string>
+    <string name="kb_skip_entry_confirm">Skip this topic entirely? The draft will no longer appear in the queue.</string>
+    <string name="kb_turn_skipped">skipped</string>
+    <string name="kb_save">Use</string>
+    <string name="kb_continue_hint">Clarify something else…</string>
+
+    <string name="app_status_interview">Interview</string>
+    <string name="app_status_rejection">Rejection</string>
+    <string name="app_status_other">Other</string>
+    <string name="app_status_none">—</string>
+    <string name="app_history_title">Reply history</string>
+    <string name="app_history_empty">No matches yet</string>
 
     <string name="tailscale_host_hint">e.g. 100.x.y.z or host.tailnet.ts.net</string>
     <string name="tailscale_host_title">Tailscale fallback host</string>
@@ -29,6 +52,7 @@
 
     <string name="search_hint">Search vacancies…</string>
     <string name="hide_applied_deleted">Hide applied &amp; deleted</string>
+    <string name="vacancy_count_format">Vacancies: %d</string>
     <string name="new_vacancies_banner">New vacancies found! Pull down to refresh.</string>
 
     <string name="toast_connecting_webapp">Connecting to webapp…</string>
@@ -42,6 +66,8 @@
     <string name="action_download_pdf">Download PDF</string>
     <string name="action_close">Close</string>
     <string name="toast_downloading_pdf">Downloading PDF to Downloads…</string>
+    <string name="toast_pdf_saved">PDF saved to Downloads</string>
+    <string name="toast_storage_permission_needed">Storage permission needed to save the PDF</string>
     <string name="toast_download_failed">Download failed: %1$s</string>
     <string name="generate_cv_title">Generate tailored CV</string>
     <string name="action_generate">Generate</string>

@@ -10,10 +10,20 @@ import org.yaml.snakeyaml.Yaml;
 import java.util.Map;
 
 /**
- * Loads {@code default-values.yml} — the "factory reset" text for the {@code /profile} master CV
- * (`candidate_profile_text`) and the CV-generation prompt (`cv_generate_prompt`), each editable
- * on {@code /profile} and persisted to {@code js_properties}. Backs the "Сбросить к дефолту"
- * buttons on those fields ({@code GET /api/profile/default}, {@code GET /api/cv-generate-settings/default}).
+ * Loads {@code default-values.yml} — the "factory reset" text for every user-editable prompt in the
+ * app, each of which is edited on {@code /profile} or {@code /cv} and persisted to
+ * {@code js_properties} under the same key name. Backs the "Сбросить к дефолту" buttons on those
+ * fields (each field's {@code GET /api/.../default} endpoint returns the value from here, never the
+ * saved one). Keys backed:
+ * <ul>
+ *   <li>{@code candidate_profile_text} — the {@code /profile} master CV</li>
+ *   <li>{@code cv_generate_prompt} — the CV-generation prompt</li>
+ *   <li>{@code cover_letter_generate_prompt} — the cover-letter-generation prompt</li>
+ *   <li>{@code cv_match_prompt} — the CV-match scoring prompt</li>
+ *   <li>{@code cv_generate_reviewer_prompt} — the optional CV drafter/reviewer second-pass prompt</li>
+ *   <li>{@code cv_generate_clarification_prompt} — the CV-generation "I can't map this skill" clarification contract</li>
+ *   <li>{@code kb_dialogue_prompt} — the Knowledge Bank AI assistant's dialogue prompt</li>
+ * </ul>
  */
 @Component
 public class DefaultValuesConfig {
@@ -22,6 +32,11 @@ public class DefaultValuesConfig {
 
     private String candidateProfileText = "";
     private String cvGeneratePrompt = "";
+    private String coverLetterGeneratePrompt = "";
+    private String cvMatchPrompt = "";
+    private String cvGenerateReviewerPrompt = "";
+    private String cvGenerateClarificationPrompt = "";
+    private String kbDialoguePrompt = "";
 
     public DefaultValuesConfig(@Value("classpath:default-values.yml") Resource resource) {
         try {
@@ -34,6 +49,11 @@ public class DefaultValuesConfig {
             if (data != null) {
                 candidateProfileText = String.valueOf(data.getOrDefault("candidate_profile_text", ""));
                 cvGeneratePrompt = String.valueOf(data.getOrDefault("cv_generate_prompt", ""));
+                coverLetterGeneratePrompt = String.valueOf(data.getOrDefault("cover_letter_generate_prompt", ""));
+                cvMatchPrompt = String.valueOf(data.getOrDefault("cv_match_prompt", ""));
+                cvGenerateReviewerPrompt = String.valueOf(data.getOrDefault("cv_generate_reviewer_prompt", ""));
+                cvGenerateClarificationPrompt = String.valueOf(data.getOrDefault("cv_generate_clarification_prompt", ""));
+                kbDialoguePrompt = String.valueOf(data.getOrDefault("kb_dialogue_prompt", ""));
             }
         } catch (Exception e) {
             log.error("Error loading default-values.yml", e);
@@ -46,5 +66,25 @@ public class DefaultValuesConfig {
 
     public String getCvGeneratePrompt() {
         return cvGeneratePrompt;
+    }
+
+    public String getCoverLetterGeneratePrompt() {
+        return coverLetterGeneratePrompt;
+    }
+
+    public String getCvMatchPrompt() {
+        return cvMatchPrompt;
+    }
+
+    public String getCvGenerateReviewerPrompt() {
+        return cvGenerateReviewerPrompt;
+    }
+
+    public String getCvGenerateClarificationPrompt() {
+        return cvGenerateClarificationPrompt;
+    }
+
+    public String getKbDialoguePrompt() {
+        return kbDialoguePrompt;
     }
 }

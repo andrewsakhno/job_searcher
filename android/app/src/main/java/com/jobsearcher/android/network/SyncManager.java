@@ -4,10 +4,15 @@ import android.content.Context;
 import android.util.Log;
 
 import com.jobsearcher.android.db.AppDatabase;
+import com.jobsearcher.android.db.entity.EmailMatchEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
+import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
 import com.jobsearcher.android.db.entity.NoteEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
+import com.jobsearcher.android.network.model.EmailMatchDto;
 import com.jobsearcher.android.network.model.FilterEntryDto;
+import com.jobsearcher.android.network.model.KnowledgeBankEntryDto;
+import com.jobsearcher.android.network.model.KnowledgeBankResolutionDto;
 import com.jobsearcher.android.network.model.MarkedUpdateDto;
 import com.jobsearcher.android.network.model.NoteDto;
 import com.jobsearcher.android.network.model.SyncRequest;
@@ -286,6 +291,18 @@ public class SyncManager {
             req.markedUpdates.add(dto);
         }
 
+        // Pending AI Assistant dialogue resolutions (confirmed/skipped on-device) — resent every
+        // attempt, same "resend until acked" idiom as vacancyStatusUpdates/markedUpdates above.
+        req.knowledgeBankResolutions = new ArrayList<>();
+        for (KnowledgeBankEntryEntity e : db.knowledgeBankEntryDao().findPendingResolutions()) {
+            KnowledgeBankResolutionDto dto = new KnowledgeBankResolutionDto();
+            dto.entryId = e.id;
+            dto.status = e.status;
+            dto.aiAssistantResult = e.aiAssistantResult;
+            dto.dialogueTranscript = e.dialogueTranscript;
+            req.knowledgeBankResolutions.add(dto);
+        }
+
         return req;
     }
 
@@ -349,12 +366,36 @@ public class SyncManager {
                     newEntities, filterEntities, prefs.isHideAppliedDeleted());
             }
 
+            // Capture any locally-cached PDF bytes for the incoming jobIds before the REPLACE upsert
+            // wipes them to NULL (same class of bug already fixed for has_generated_cv below); this
+            // pass restores them right after, so a re-download of an already-fetched CV stays offline.
+            java.util.Map<String, byte[]> cachedPdfs = new java.util.HashMap<>();
+            for (VacancyEntity e : entities) {
+                byte[] bytes = db.vacancyDao().getPdfBytes(e.jobId);
+                if (bytes != null) cachedPdfs.put(e.jobId, bytes);
+            }
+
             db.vacancyDao().upsertAll(entities);
+
+            for (java.util.Map.Entry<String, byte[]> entry : cachedPdfs.entrySet()) {
+                db.vacancyDao().updatePdfBytes(entry.getKey(), entry.getValue());
+            }
         }
 
         // Vacancies compacted on the webapp ("Compact Vacancies") since last sync — prune locally too.
         if (resp.removedJobIds != null && !resp.removedJobIds.isEmpty()) {
             db.vacancyDao().deleteByJobIds(resp.removedJobIds);
+        }
+
+        // Full-reconciliation safety net: the webapp is authoritative, so activeJobIds is the complete
+        // current snapshot of every job_id it still has (not a delta like removedJobIds above). Delete
+        // any local row whose job_id is absent from it — covers every deletion path robustly.
+        if (resp.activeJobIds != null) {
+            Set<String> stale = new HashSet<>(db.vacancyDao().getAllJobIds());
+            stale.removeAll(resp.activeJobIds);
+            if (!stale.isEmpty()) {
+                db.vacancyDao().deleteByJobIds(new ArrayList<>(stale));
+            }
         }
 
         // Generated-CV flags: full webapp-authoritative state, reapplied after the vacancy upserts
@@ -416,11 +457,91 @@ public class SyncManager {
             }
         }
 
+        // Replace email matches with the webapp's authoritative state (full snapshot every sync,
+        // no local pending state to preserve — unlike filter entries — so a plain deleteAll +
+        // insertAll in one transaction is correct).
+        if (resp.emailMatches != null) {
+            List<EmailMatchEntity> matchEntities = new ArrayList<>();
+            for (EmailMatchDto dto : resp.emailMatches) {
+                EmailMatchEntity e = new EmailMatchEntity();
+                e.id = dto.id != null ? dto.id : 0L;
+                e.jobId = dto.jobId;
+                e.gmailMessageId = dto.gmailMessageId;
+                e.senderEmail = dto.senderEmail;
+                e.senderDomain = dto.senderDomain;
+                e.subject = dto.subject;
+                e.snippet = dto.snippet;
+                e.classification = dto.classification;
+                e.classificationReason = dto.classificationReason;
+                e.receivedAt = dto.receivedAt;
+                matchEntities.add(e);
+            }
+            db.runInTransaction(() -> {
+                db.emailMatchDao().deleteAll();
+                db.emailMatchDao().insertAll(matchEntities);
+            });
+        }
+
         if (newVacanciesCount > 0) {
             final int finalCount = newVacanciesCount;
             if (listener != null) listener.onNewVacanciesFound(finalCount);
             NotificationHelper.notifyNewVacancies(context, finalCount);
         }
+
+        // Cache Gemini credentials/prompt for the AI Assistant tab to call generateContent directly,
+        // independent of the webapp being reachable afterward.
+        prefs.setGeminiConfig(resp.geminiApiKey, resp.geminiModels, resp.kbDialoguePrompt);
+        applyKnowledgeBankDrafts(db, resp.knowledgeBankDrafts);
+    }
+
+    /**
+     * Merges the webapp's authoritative DRAFT queue into the local mirror, but never clobbers a row
+     * the phone is actively working on: a {@code pendingResolution} row (confirmed/skipped locally,
+     * not yet acked — see {@link #buildRequest}) is left untouched entirely, and a row with local,
+     * not-yet-pushed {@code dialogueTranscript} progress keeps that transcript while its mirrored
+     * fields (project/skill/description/...) still refresh from the webapp. A plain replace here
+     * would otherwise wipe in-progress on-device dialogues on every periodic background sync tick.
+     */
+    private void applyKnowledgeBankDrafts(AppDatabase db, List<KnowledgeBankEntryDto> drafts) {
+        if (drafts == null) return;
+        List<Long> existingIds = db.knowledgeBankEntryDao().getAllIds();
+        Set<Long> incomingIds = new HashSet<>();
+
+        List<KnowledgeBankEntryEntity> toUpsert = new ArrayList<>();
+        for (KnowledgeBankEntryDto dto : drafts) {
+            if (dto.id == null) continue;
+            incomingIds.add(dto.id);
+            KnowledgeBankEntryEntity existing = db.knowledgeBankEntryDao().findById(dto.id);
+            if (existing != null && existing.pendingResolution) {
+                continue; // resolved locally, awaiting ack — don't resurrect as DRAFT
+            }
+            KnowledgeBankEntryEntity e = new KnowledgeBankEntryEntity();
+            e.id = dto.id;
+            e.project = dto.project;
+            e.skill = dto.skill;
+            e.description = dto.description;
+            e.jobId = dto.jobId;
+            e.vacancyText = dto.vacancyText;
+            // Keep any further-along local transcript; only seed from the server when nothing local yet.
+            e.dialogueTranscript = (existing != null && existing.dialogueTranscript != null && !existing.dialogueTranscript.isBlank())
+                ? existing.dialogueTranscript : dto.dialogueTranscript;
+            e.status = "DRAFT";
+            e.pendingResolution = false;
+            toUpsert.add(e);
+        }
+
+        List<Long> stale = new ArrayList<>();
+        for (Long id : existingIds) {
+            if (!incomingIds.contains(id)) {
+                KnowledgeBankEntryEntity existing = db.knowledgeBankEntryDao().findById(id);
+                if (existing == null || !existing.pendingResolution) stale.add(id);
+            }
+        }
+
+        db.runInTransaction(() -> {
+            if (!stale.isEmpty()) db.knowledgeBankEntryDao().deleteByIds(stale);
+            db.knowledgeBankEntryDao().upsertAll(toUpsert);
+        });
     }
 
     private static Set<String> extractJobIds(List<VacancyDto> vacancies) {

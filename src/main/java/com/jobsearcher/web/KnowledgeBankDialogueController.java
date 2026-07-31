@@ -1,0 +1,219 @@
+package com.jobsearcher.web;
+
+import com.jobsearcher.config.DefaultValuesConfig;
+import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.KnowledgeBankManager;
+import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.model.KnowledgeBankEntry;
+import com.jobsearcher.model.KnowledgeBankStatus;
+import com.jobsearcher.service.KnowledgeBankDialogueService;
+import com.jobsearcher.service.RateLimiterService;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.ResponseBody;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The app-wide "AI assistant" widget's backend: walks {@code DRAFT} knowledge-bank entries — whichever
+ * of the three entry points created them (the CV-match "interview me about this skill" widget, the
+ * {@code /profile} MANUAL form, or the CV-generation clarification chat) — through a
+ * {@link KnowledgeBankDialogueService} multi-turn dialogue, all finalizing into the same
+ * {@link KnowledgeBankEntry#getAiAssistantResult()} column.
+ * Follows the same enqueue/poll idiom as {@code CvGenerateController}:
+ * {@code POST .../turn} enqueues a turn (202 + id), the client polls {@code GET .../poll/{id}}, and the
+ * two terminal actions {@code POST .../confirm} and {@code POST .../skip} are synchronous, no-LLM
+ * writes — nothing is ever persisted as a fact except via the candidate's explicit confirm.
+ */
+@Controller
+public class KnowledgeBankDialogueController {
+
+    private final KnowledgeBankManager knowledgeBankManager;
+    private final KnowledgeBankDialogueService dialogueService;
+    private final RateLimiterService rateLimiterService;
+    private final JsPropertyManager jsPropertyManager;
+    private final DefaultValuesConfig defaultValuesConfig;
+
+    public KnowledgeBankDialogueController(KnowledgeBankManager knowledgeBankManager,
+                                            KnowledgeBankDialogueService dialogueService,
+                                            RateLimiterService rateLimiterService,
+                                            JsPropertyManager jsPropertyManager,
+                                            DefaultValuesConfig defaultValuesConfig) {
+        this.knowledgeBankManager = knowledgeBankManager;
+        this.dialogueService = dialogueService;
+        this.rateLimiterService = rateLimiterService;
+        this.jsPropertyManager = jsPropertyManager;
+        this.defaultValuesConfig = defaultValuesConfig;
+    }
+
+    /**
+     * The dialogue prompt as currently in effect — the saved {@code kb_dialogue_prompt} or, when it is
+     * absent/blank, the {@code default-values.yml} text (same fallback as
+     * {@code KnowledgeBankDialogueService#buildPrompt}). Edited on {@code /cv}.
+     */
+    @GetMapping("/api/knowledge-bank/dialogue/settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getDialogueSettings() {
+        String defaultPrompt = defaultValuesConfig.getKbDialoguePrompt();
+        String prompt = jsPropertyManager.findById(KnowledgeBankDialogueService.PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/knowledge-bank/dialogue/settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveDialogueSettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(KnowledgeBankDialogueService.PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the dialogue prompt — the `default-values.yml` text, never the saved one. */
+    @GetMapping("/api/knowledge-bank/dialogue/settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getDialogueSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getKbDialoguePrompt()));
+    }
+
+    /** The widget's processing queue — draft "preliminary diagnoses" awaiting a dialogue, oldest first. */
+    @GetMapping("/api/knowledge-bank/pending")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> pending() {
+        List<Map<String, Object>> drafts = knowledgeBankManager.findDraftQueue().stream()
+                .map(this::draftMeta)
+                .toList();
+        Map<String, Object> body = new HashMap<>();
+        body.put("drafts", drafts);
+        body.put("count", drafts.size());
+        return ResponseEntity.ok(body);
+    }
+
+    /**
+     * Enqueues one dialogue turn. Body {@code {entryId, answer?, skipped?}}: the first call for an
+     * entry omits {@code answer}/{@code skipped} to kick the dialogue off; later calls carry the
+     * candidate's reply (or {@code skipped:true} for the "can't answer" fallback). 409 if a turn for
+     * this entry is already in flight.
+     */
+    @PostMapping("/api/knowledge-bank/dialogue/turn")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> turn(@RequestBody Map<String, Object> body) {
+        Long entryId = asLong(body.get("entryId"));
+        if (entryId == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "entryId is required"));
+        }
+        KnowledgeBankEntry entry = knowledgeBankManager.findById(entryId).orElse(null);
+        if (entry == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "No knowledge bank entry " + entryId));
+        }
+        if (!KnowledgeBankStatus.DRAFT.name().equals(entry.getStatus())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Entry " + entryId + " is not a pending draft"));
+        }
+        if (dialogueService.isTurnQueued(entryId)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "A turn for this entry is already in progress"));
+        }
+        Object answerObj = body.get("answer");
+        String answer = answerObj == null ? null : answerObj.toString();
+        boolean skipped = Boolean.TRUE.equals(body.get("skipped"));
+        String id = dialogueService.enqueueTurn(entryId, answer, skipped);
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
+    }
+
+    @GetMapping("/api/knowledge-bank/dialogue/poll/{id}")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> poll(@PathVariable String id) {
+        return rateLimiterService.pollResult(id)
+                .map(r -> {
+                    Map<String, Object> body = new HashMap<>();
+                    body.put("status", r.status());
+                    if ("DONE".equals(r.status())) {
+                        body.putAll(r.result());
+                    } else if ("NEEDS_INPUT".equals(r.status())) {
+                        body.put("entryId", r.result().get("entryId"));
+                        body.put("question", r.result().get("question"));
+                    } else {
+                        body.put("error", r.error());
+                    }
+                    return ResponseEntity.ok(body);
+                })
+                .orElse(ResponseEntity.ok(Map.of("status", "PENDING")));
+    }
+
+    /**
+     * The one synchronous, no-LLM write in this flow — the candidate's explicit confirmation of the
+     * (possibly edited) proposed summary. Body {@code {entryId, finalText}}.
+     */
+    @PostMapping("/api/knowledge-bank/dialogue/confirm")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> confirm(@RequestBody Map<String, Object> body) {
+        Long entryId = asLong(body.get("entryId"));
+        Object finalTextObj = body.get("finalText");
+        String finalText = finalTextObj == null ? null : finalTextObj.toString();
+        if (entryId == null || finalText == null || finalText.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "entryId and finalText are required"));
+        }
+        if (knowledgeBankManager.findById(entryId).isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "No knowledge bank entry " + entryId));
+        }
+        KnowledgeBankEntry entry = knowledgeBankManager.finalizeDialogue(entryId, finalText);
+        return ResponseEntity.ok(draftMeta(entry));
+    }
+
+    /**
+     * The candidate's explicit "skip this whole interview" action — as opposed to {@link #confirm},
+     * this never writes {@link KnowledgeBankEntry#getAiAssistantResult()}; it just marks the entry
+     * {@code SKIPPED} so it stops appearing in the widget's queue and is permanently excluded from
+     * CV-generation prompts. Body {@code {entryId}}.
+     */
+    @PostMapping("/api/knowledge-bank/dialogue/skip")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> skip(@RequestBody Map<String, Object> body) {
+        Long entryId = asLong(body.get("entryId"));
+        if (entryId == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "entryId is required"));
+        }
+        KnowledgeBankEntry entry = knowledgeBankManager.findById(entryId).orElse(null);
+        if (entry == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "No knowledge bank entry " + entryId));
+        }
+        if (!KnowledgeBankStatus.DRAFT.name().equals(entry.getStatus())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Entry " + entryId + " is not a pending draft"));
+        }
+        KnowledgeBankEntry saved = knowledgeBankManager.skip(entryId);
+        return ResponseEntity.ok(draftMeta(saved));
+    }
+
+    private Long asLong(Object o) {
+        if (o == null) return null;
+        try {
+            return Long.valueOf(o.toString());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private Map<String, Object> draftMeta(KnowledgeBankEntry e) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("id", e.getId());
+        m.put("project", e.getProject());
+        m.put("skill", e.getSkill());
+        m.put("jobId", e.getJobId());
+        m.put("description", e.getDescription());
+        m.put("status", e.getStatus());
+        m.put("aiAssistantResult", e.getAiAssistantResult());
+        m.put("updatedAt", e.getUpdatedAt() == null ? null : e.getUpdatedAt().toString());
+        return m;
+    }
+}

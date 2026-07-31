@@ -9,16 +9,20 @@ import androidx.room.RoomDatabase;
 import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 
+import com.jobsearcher.android.db.dao.EmailMatchDao;
 import com.jobsearcher.android.db.dao.FilterEntryDao;
+import com.jobsearcher.android.db.dao.KnowledgeBankEntryDao;
 import com.jobsearcher.android.db.dao.NoteDao;
 import com.jobsearcher.android.db.dao.VacancyDao;
+import com.jobsearcher.android.db.entity.EmailMatchEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
+import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
 import com.jobsearcher.android.db.entity.NoteEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 
 @Database(
-    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class},
-    version = 5,
+    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class},
+    version = 8,
     exportSchema = false
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -57,9 +61,52 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    static final Migration MIGRATION_5_6 = new Migration(5, 6) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE vacancies ADD COLUMN pdf_bytes BLOB");
+        }
+    };
+
+    static final Migration MIGRATION_6_7 = new Migration(6, 7) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS email_matches ("
+                + "id INTEGER PRIMARY KEY NOT NULL, "
+                + "job_id TEXT, "
+                + "gmail_message_id TEXT, "
+                + "sender_email TEXT, "
+                + "sender_domain TEXT, "
+                + "subject TEXT, "
+                + "snippet TEXT, "
+                + "classification TEXT, "
+                + "classification_reason TEXT, "
+                + "received_at TEXT)");
+        }
+    };
+
+    static final Migration MIGRATION_7_8 = new Migration(7, 8) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS knowledge_bank_entries ("
+                + "id INTEGER PRIMARY KEY NOT NULL, "
+                + "project TEXT, "
+                + "skill TEXT, "
+                + "description TEXT, "
+                + "job_id TEXT, "
+                + "vacancy_text TEXT, "
+                + "dialogue_transcript TEXT, "
+                + "status TEXT, "
+                + "ai_assistant_result TEXT, "
+                + "pending_resolution INTEGER NOT NULL DEFAULT 0)");
+        }
+    };
+
     public abstract VacancyDao vacancyDao();
     public abstract FilterEntryDao filterEntryDao();
     public abstract NoteDao noteDao();
+    public abstract EmailMatchDao emailMatchDao();
+    public abstract KnowledgeBankEntryDao knowledgeBankEntryDao();
 
     public static AppDatabase get(Context context) {
         if (instance == null) {
@@ -69,7 +116,7 @@ public abstract class AppDatabase extends RoomDatabase {
                             context.getApplicationContext(),
                             AppDatabase.class,
                             "job_searcher.db")
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                         .build();
                 }
             }

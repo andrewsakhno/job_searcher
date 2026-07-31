@@ -1,11 +1,18 @@
 package com.jobsearcher.service;
 
+import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.manager.GeneratedCvManager;
+import com.jobsearcher.manager.JobApplicationEmailMatchManager;
 import com.jobsearcher.manager.JobPostingManager;
+import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.KnowledgeBankManager;
 import com.jobsearcher.manager.NoteManager;
 import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.model.Note;
+import com.jobsearcher.service.llm.LLMGeminiEngine;
 import com.jobsearcher.web.sync.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,17 +46,32 @@ public class SyncService {
     private final FilterStateManager filterStateManager;
     private final CvMatchService cvMatchService;
     private final GeneratedCvManager generatedCvManager;
+    private final JobApplicationEmailMatchManager matchManager;
+    private final KnowledgeBankManager knowledgeBankManager;
+    private final LLMGeminiEngine geminiEngine;
+    private final JsPropertyManager jsPropertyManager;
+    private final DefaultValuesConfig defaultValuesConfig;
 
     public SyncService(JobPostingManager jobPostingManager,
                        NoteManager noteManager,
                        FilterStateManager filterStateManager,
                        CvMatchService cvMatchService,
-                       GeneratedCvManager generatedCvManager) {
+                       GeneratedCvManager generatedCvManager,
+                       JobApplicationEmailMatchManager matchManager,
+                       KnowledgeBankManager knowledgeBankManager,
+                       LLMGeminiEngine geminiEngine,
+                       JsPropertyManager jsPropertyManager,
+                       DefaultValuesConfig defaultValuesConfig) {
         this.jobPostingManager = jobPostingManager;
         this.noteManager = noteManager;
         this.filterStateManager = filterStateManager;
         this.cvMatchService = cvMatchService;
         this.generatedCvManager = generatedCvManager;
+        this.matchManager = matchManager;
+        this.knowledgeBankManager = knowledgeBankManager;
+        this.geminiEngine = geminiEngine;
+        this.jsPropertyManager = jsPropertyManager;
+        this.defaultValuesConfig = defaultValuesConfig;
     }
 
     public SyncResponse sync(SyncRequest request) {
@@ -60,6 +82,7 @@ public class SyncService {
         applyFilterChanges(request.getFilterAdds(), request.getFilterRemoves());
         applyNoteChanges(request.getNoteUpserts(), request.getNoteDeletes());
         applyMarkedChanges(request.getMarkedUpdates());
+        applyKnowledgeBankResolutions(request.getKnowledgeBankResolutions());
 
         LocalDateTime syncedAt = LocalDateTime.now().minusSeconds(SYNC_CURSOR_SAFETY_BUFFER_SECONDS);
         CvMatchService.Thresholds thresholds = cvMatchService.getThresholds();
@@ -72,8 +95,48 @@ public class SyncService {
             thresholds.green(),
             thresholds.yellowLow(),
             thresholds.yellowHigh(),
-            generatedCvManager.findAllJobIds()
+            generatedCvManager.findAllJobIds(),
+            jobPostingManager.findAllJobIds(),
+            buildEmailMatches(),
+            geminiEngine.currentApiKey(),
+            geminiEngine.publicConfiguredModels(),
+            currentKbDialoguePrompt(),
+            buildKnowledgeBankDrafts()
         );
+    }
+
+    /** Applies Android-run AI Assistant dialogue outcomes — see {@link KnowledgeBankManager#applyAndroidResolution}. */
+    private void applyKnowledgeBankResolutions(List<KnowledgeBankResolutionDto> resolutions) {
+        if (resolutions == null || resolutions.isEmpty()) return;
+        for (KnowledgeBankResolutionDto r : resolutions) {
+            knowledgeBankManager.applyAndroidResolution(r.getEntryId(), r.getStatus(), r.getAiAssistantResult(), r.getDialogueTranscript());
+        }
+    }
+
+    /** Same fallback {@code KnowledgeBankDialogueController#getDialogueSettings} uses — the saved override or {@code default-values.yml}'s text. */
+    private String currentKbDialoguePrompt() {
+        String defaultPrompt = defaultValuesConfig.getKbDialoguePrompt();
+        return jsPropertyManager.findById(KnowledgeBankDialogueService.PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+    }
+
+    /** Full current DRAFT queue — mirrors {@link KnowledgeBankManager#findDraftQueue()}, wire-shaped for Android. */
+    private List<KnowledgeBankEntryDto> buildKnowledgeBankDrafts() {
+        return knowledgeBankManager.findDraftQueue().stream().map(this::toKnowledgeBankEntryDto).collect(Collectors.toList());
+    }
+
+    private KnowledgeBankEntryDto toKnowledgeBankEntryDto(KnowledgeBankEntry e) {
+        KnowledgeBankEntryDto dto = new KnowledgeBankEntryDto();
+        dto.setId(e.getId());
+        dto.setProject(e.getProject());
+        dto.setSkill(e.getSkill());
+        dto.setDescription(e.getDescription());
+        dto.setJobId(e.getJobId());
+        dto.setVacancyText(e.getVacancyText());
+        dto.setDialogueTranscript(e.getDialogueTranscript());
+        return dto;
     }
 
     /**
@@ -246,6 +309,28 @@ public class SyncService {
                 n.getId(), n.getAndroidId(), n.getText(), n.getWidth(), n.getHeight(),
                 formatDateTime(n.getCreatedAt()), formatDateTime(n.getUpdatedAt())))
             .collect(Collectors.toList());
+    }
+
+    /**
+     * Full current state (not a delta) of {@code job_application_email_matches} — every row, mapped
+     * to the wire DTO. Match volume is small (matches only attach to applied vacancies) and there's
+     * no cheap timestamp cursor, so the whole set is sent each sync and Android replaces its mirror.
+     */
+    private List<EmailMatchDto> buildEmailMatches() {
+        return matchManager.findAll().stream().map(m -> {
+            EmailMatchDto dto = new EmailMatchDto();
+            dto.setId(m.getId());
+            dto.setJobId(m.getJobId());
+            dto.setGmailMessageId(m.getGmailMessageId());
+            dto.setSenderEmail(m.getSenderEmail());
+            dto.setSenderDomain(m.getSenderDomain());
+            dto.setSubject(m.getSubject());
+            dto.setSnippet(m.getSnippet());
+            dto.setClassification(m.getClassification());
+            dto.setClassificationReason(m.getClassificationReason());
+            dto.setReceivedAt(formatDateTime(m.getReceivedAt()));
+            return dto;
+        }).collect(Collectors.toList());
     }
 
     private VacancyDto toVacancyDto(JobPosting j) {

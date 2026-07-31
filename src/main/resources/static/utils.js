@@ -63,17 +63,45 @@ function renderCvMatchButton(job, cvMatchQueuedJobIds, cvMatchQueueTooltips) {
     return `<button type="button" class="cv-match-btn${cls}" data-id="${escapeAttr(job.jobId)}" title="${escapeAttr(title)}">${inner}</button>`;
 }
 
-function renderCvGenButton(job, generatedCvJobIds, errorCvJobIds) {
-    const generated = generatedCvJobIds?.has(job.jobId) ?? false;
-    const errored = !generated && (errorCvJobIds?.has(job.jobId) ?? false);
-    const cls = generated ? 'btn-primary' : (errored ? 'btn-danger' : 'btn-outline-secondary');
-    const title = generated ? 'View generated CV' : (errored ? 'CV generation failed — click for details' : 'Generate tailored CV');
-    const icon = errored ? 'bi-exclamation-triangle-fill' : 'bi-file-earmark-person';
+function renderCvGenButton(job, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds) {
+    // A pending clarification from the LLM (NEEDS_INPUT) is the most actionable state — checked
+    // FIRST, ahead of generated/error, so a "needs your input" button is never masked by a stale
+    // look (in practice content_json is null while pending, so `generated` is already false).
+    const needsInput = needsInputCvJobIds?.has(job.jobId) ?? false;
+    const generated = !needsInput && (generatedCvJobIds?.has(job.jobId) ?? false);
+    const errored = !needsInput && !generated && (errorCvJobIds?.has(job.jobId) ?? false);
+    // A generated CV whose rendered PDF tripped the passive ATS-readability check: still a real,
+    // downloadable CV (distinct from an outright ERROR), just flagged. Amber vs. the danger-red error.
+    const atsWarn = generated && (atsWarningCvJobIds?.has(job.jobId) ?? false);
+    // needsInput reuses the amber btn-warning background (per requirement: "a response awaits your
+    // attention"), but a distinct chat-question icon keeps it visually apart from the amber ats-warning.
+    const cls = needsInput ? 'btn-warning' : (generated ? (atsWarn ? 'btn-warning' : 'btn-primary') : (errored ? 'btn-danger' : 'btn-outline-secondary'));
+    const title = needsInput
+        ? 'CV generation needs your input — click to answer'
+        : (generated
+            ? (atsWarn ? 'Generated CV — ATS readability warning, click for details' : 'View generated CV')
+            : (errored ? 'CV generation failed — click for details' : 'Generate tailored CV'));
+    const icon = needsInput ? 'bi-chat-left-question-fill' : (errored ? 'bi-exclamation-triangle-fill' : 'bi-file-earmark-person');
     return `<button class="btn btn-sm ${cls} me-1 cv-gen-btn" data-id="${escapeAttr(job.jobId)}"`
-        + ` data-generated="${generated}" data-error="${errored}" title="${title}"><i class="bi ${icon}"></i></button>`;
+        + ` data-generated="${generated}" data-error="${errored}" data-ats-warning="${atsWarn}" data-needs-input="${needsInput}" title="${title}"><i class="bi ${icon}"></i></button>`;
 }
 
-export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null, cvMatchQueuedJobIds = null, cvMatchQueueTooltips = null, generatedCvJobIds = null, errorCvJobIds = null) {
+// Per-row cover-letter button — structural twin of renderCvGenButton (same generated/error/
+// ats-warning states, distinct icon/class prefix so the two buttons are independent).
+function renderCoverLetterButton(job, coverLetterJobIds, errorCoverLetterJobIds, atsWarningCoverLetterJobIds) {
+    const generated = coverLetterJobIds?.has(job.jobId) ?? false;
+    const errored = !generated && (errorCoverLetterJobIds?.has(job.jobId) ?? false);
+    const atsWarn = generated && (atsWarningCoverLetterJobIds?.has(job.jobId) ?? false);
+    const cls = generated ? (atsWarn ? 'btn-warning' : 'btn-info') : (errored ? 'btn-danger' : 'btn-outline-secondary');
+    const title = generated
+        ? (atsWarn ? 'Generated cover letter — readability warning, click for details' : 'View generated cover letter')
+        : (errored ? 'Cover letter generation failed — click for details' : 'Generate cover letter');
+    const icon = errored ? 'bi-exclamation-triangle-fill' : 'bi-envelope-paper';
+    return `<button class="btn btn-sm ${cls} me-1 cover-letter-btn" data-id="${escapeAttr(job.jobId)}"`
+        + ` data-generated="${generated}" data-error="${errored}" data-ats-warning="${atsWarn}" title="${title}"><i class="bi ${icon}"></i></button>`;
+}
+
+export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null, cvMatchQueuedJobIds = null, cvMatchQueueTooltips = null, generatedCvJobIds = null, errorCvJobIds = null, atsWarningCvJobIds = null, needsInputCvJobIds = null, coverLetterJobIds = null, errorCoverLetterJobIds = null, atsWarningCoverLetterJobIds = null) {
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
@@ -122,6 +150,17 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
             </div>
             ${job.salary ? `<div class="mt-1"><span class="badge bg-success salary-badge">${escapeHtml(job.salary)}</span></div>` : ''}
             ${job.duplicateOf ? `<div class="mt-1"><a href="/vacancy?id=${escapeAttr(job.duplicateOf)}" class="badge bg-warning text-dark text-decoration-none">дубликат</a></div>` : ''}
+            <div class="d-flex flex-wrap gap-1 mt-1">
+                <button class="btn btn-sm btn-outline-success apply-btn" data-id="${escapeAttr(job.jobId)}" ${job.appliedAt || job.dismissed ? 'disabled' : ''}>Apply</button>
+                <button class="btn btn-sm btn-outline-danger delete-btn" data-id="${escapeAttr(job.jobId)}" ${job.appliedAt || job.dismissed ? 'disabled' : ''}>Delete</button>
+                <button class="btn btn-sm btn-outline-warning mark-btn" data-id="${escapeAttr(job.jobId)}">${job.marked ? 'Unmark' : 'Mark'}</button>
+            </div>
+            <div class="d-flex flex-wrap gap-1 mt-1">
+                ${renderCvGenButton(job, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds)}
+                ${renderCoverLetterButton(job, coverLetterJobIds, errorCoverLetterJobIds, atsWarningCoverLetterJobIds)}
+                ${refreshableSources?.has(job.source) ? `<button class="btn btn-sm btn-outline-secondary refresh-btn" data-id="${escapeAttr(job.jobId)}" data-url="${escapeAttr(job.url || '')}" title="Refresh vacancy data"><i class="bi bi-arrow-clockwise"></i></button>` : ''}
+            </div>
+            ${job.appliedAtLabel ? `<div class="text-muted small mt-1">${escapeHtml(job.appliedAtLabel)}</div>` : ''}
         </td>
         <td class="clickable-company" data-company="${escapeAttr(job.company || '')}">
             <span class="company-badge${prefCompanies.has(job.company || '') ? ' preferred-badge' : ''}">${escapeHtml(job.company || '')}</span>
@@ -139,14 +178,6 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         ${recruiterCell}
         <td class="${discoveredCellClass}">
             <strong>${formatDiscoveredTime(job.discoveredEpochMs)}</strong>
-        </td>
-        <td class="text-nowrap text-center sticky-r sticky-r-actions">
-            <button class="btn btn-sm btn-outline-success me-1 apply-btn" data-id="${escapeAttr(job.jobId)}" ${job.appliedAt || job.dismissed ? 'disabled' : ''}>Apply</button>
-            <button class="btn btn-sm btn-outline-danger me-1 delete-btn" data-id="${escapeAttr(job.jobId)}" ${job.appliedAt || job.dismissed ? 'disabled' : ''}>Delete</button>
-            <button class="btn btn-sm btn-outline-warning me-1 mark-btn" data-id="${escapeAttr(job.jobId)}">${job.marked ? 'Unmark' : 'Mark'}</button>
-            ${renderCvGenButton(job, generatedCvJobIds, errorCvJobIds)}
-            ${refreshableSources?.has(job.source) ? `<button class="btn btn-sm btn-outline-secondary refresh-btn" data-id="${escapeAttr(job.jobId)}" data-url="${escapeAttr(job.url || '')}" title="Refresh vacancy data"><i class="bi bi-arrow-clockwise"></i></button>` : ''}
-            ${job.appliedAtLabel ? `<div class="text-muted small mt-1">${escapeHtml(job.appliedAtLabel)}</div>` : ''}
         </td>
     `;
     return tr;
