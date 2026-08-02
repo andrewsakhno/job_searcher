@@ -23,7 +23,8 @@ public interface KnowledgeBankEntryDao {
     @Query("DELETE FROM knowledge_bank_entries WHERE id IN (:ids)")
     void deleteByIds(List<Long> ids);
 
-    @Query("SELECT * FROM knowledge_bank_entries WHERE status = 'DRAFT' ORDER BY id ASC")
+    /** The AI Assistant tab's whole queue — not-yet-started/in-progress dialogues, untrained skill gaps, and skills ready for their post-training quiz. */
+    @Query("SELECT * FROM knowledge_bank_entries WHERE status IN ('DRAFT', 'IN_PROGRESS', 'GAP', 'LEARNT') ORDER BY id ASC")
     LiveData<List<KnowledgeBankEntryEntity>> draftQueueLive();
 
     @Query("SELECT * FROM knowledge_bank_entries WHERE id = :id")

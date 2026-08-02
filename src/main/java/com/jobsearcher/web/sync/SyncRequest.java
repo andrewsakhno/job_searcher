@@ -14,6 +14,8 @@ public class SyncRequest {
     private List<String> acknowledgedVacancyJobIds = new ArrayList<>();
     /** Terminal outcomes of AI Assistant dialogues run locally on Android since the last sync. */
     private List<KnowledgeBankResolutionDto> knowledgeBankResolutions = new ArrayList<>();
+    /** New "skill gap" captures queued offline from the CV-match Differences pills since the last sync. */
+    private List<KnowledgeBankInterviewDto> knowledgeBankInterviews = new ArrayList<>();
 
     public String getLastSyncAt() { return lastSyncAt; }
     public void setLastSyncAt(String lastSyncAt) { this.lastSyncAt = lastSyncAt; }
@@ -33,4 +35,6 @@ public class SyncRequest {
     public void setAcknowledgedVacancyJobIds(List<String> acknowledgedVacancyJobIds) { this.acknowledgedVacancyJobIds = acknowledgedVacancyJobIds; }
     public List<KnowledgeBankResolutionDto> getKnowledgeBankResolutions() { return knowledgeBankResolutions; }
     public void setKnowledgeBankResolutions(List<KnowledgeBankResolutionDto> knowledgeBankResolutions) { this.knowledgeBankResolutions = knowledgeBankResolutions; }
+    public List<KnowledgeBankInterviewDto> getKnowledgeBankInterviews() { return knowledgeBankInterviews; }
+    public void setKnowledgeBankInterviews(List<KnowledgeBankInterviewDto> knowledgeBankInterviews) { this.knowledgeBankInterviews = knowledgeBankInterviews; }
 }

@@ -92,7 +92,7 @@ public class RateLimiterService {
     public static final String ACTIVE_PROVIDER_KEY = "llm_active_provider";
     public static final LlmProvider DEFAULT_ACTIVE_PROVIDER = LlmProvider.GEMINI;
 
-    public enum RequestType { CV_MATCH, TRANSLATE, VERIFY_KEY, CV_GENERATE, COVER_LETTER_GENERATE, EMAIL_CLASSIFY, KB_DIALOGUE, KB_COMBINE }
+    public enum RequestType { CV_MATCH, CV_MATCH_MANUAL, TRANSLATE, VERIFY_KEY, CV_GENERATE, COVER_LETTER_GENERATE, EMAIL_CLASSIFY, KB_DIALOGUE, KB_COMBINE }
 
     /**
      * Sentinel key a {@link RequestHandler} may put ({@code -> Boolean.TRUE}) in its returned map to

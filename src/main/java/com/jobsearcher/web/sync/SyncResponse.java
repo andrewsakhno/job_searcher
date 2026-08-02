@@ -30,13 +30,19 @@ public class SyncResponse {
      * vacancies) and there's no cheap timestamp cursor for it yet — Android replaces its mirror wholesale.
      */
     private List<EmailMatchDto> emailMatches;
-    /** Current Gemini API key from {@code /llm-config} — lets the Android AI Assistant tab call Gemini directly, independent of the webapp being reachable. Blank if unconfigured. */
+    /** Current Gemini (paid-tier) API key from {@code /llm-config} — lets the Android AI Assistant tab call Gemini directly, independent of the webapp being reachable. Blank if unconfigured. */
     private String geminiApiKey;
-    /** The configured Gemini model cascade (stripped {@code models/} prefix, heaviest first) — same list {@link #geminiApiKey} is paired with on {@code /llm-config}. */
+    /** The configured paid-tier Gemini model cascade (stripped {@code models/} prefix, heaviest first) — same list {@link #geminiApiKey} is paired with on {@code /llm-config}. */
     private List<String> geminiModels;
+    /** Current Gemini free-tier API key (own key, separate from {@link #geminiApiKey}) — see {@code LLMGeminiEngine}'s free/paid tier Javadoc. Blank if unconfigured. */
+    private String geminiFreeApiKey;
+    /** The configured free-tier Gemini model cascade (stripped {@code models/} prefix, heaviest first) — same list {@link #geminiFreeApiKey} is paired with on {@code /llm-config}'s "Бесплатный ключ" sub-tab. Android should try this cascade first, falling through to {@link #geminiModels}/{@link #geminiApiKey} once exhausted, mirroring the webapp's {@code LLMGeminiEngine#configuredModels()}. */
+    private List<String> geminiFreeModels;
     /** Current effective Knowledge Bank dialogue prompt (saved override or {@code default-values.yml} fallback) — needed to build the same prompt on-device. */
     private String kbDialoguePrompt;
-    /** Draft knowledge-bank entries awaiting an AI Assistant dialogue — full current queue (not a delta), mirrored into Android's Room so the dialogue can run fully offline. */
+    /** Current effective Knowledge Bank reinforcement-quiz prompt — same saved-override/default fallback as {@link #kbDialoguePrompt}, used only for {@code LEARNT} entries in {@link #knowledgeBankDrafts}. */
+    private String kbQuizPrompt;
+    /** Draft/in-progress/gap/learnt knowledge-bank entries for the AI Assistant tab — full current queue (not a delta), mirrored into Android's Room so the dialogue (or, for LEARNT, the quiz) can run fully offline. */
     private List<KnowledgeBankEntryDto> knowledgeBankDrafts;
 
     public SyncResponse(String syncedAt, List<VacancyDto> vacancies, List<String> removedJobIds,
@@ -44,7 +50,8 @@ public class SyncResponse {
                         int cvMatchThresholdGreen, int cvMatchThresholdYellowLow, int cvMatchThresholdYellowHigh,
                         List<String> generatedCvJobIds, List<String> activeJobIds,
                         List<EmailMatchDto> emailMatches, String geminiApiKey, List<String> geminiModels,
-                        String kbDialoguePrompt, List<KnowledgeBankEntryDto> knowledgeBankDrafts) {
+                        String geminiFreeApiKey, List<String> geminiFreeModels,
+                        String kbDialoguePrompt, String kbQuizPrompt, List<KnowledgeBankEntryDto> knowledgeBankDrafts) {
         this.syncedAt = syncedAt;
         this.vacancies = vacancies;
         this.removedJobIds = removedJobIds;
@@ -58,7 +65,10 @@ public class SyncResponse {
         this.emailMatches = emailMatches;
         this.geminiApiKey = geminiApiKey;
         this.geminiModels = geminiModels;
+        this.geminiFreeApiKey = geminiFreeApiKey;
+        this.geminiFreeModels = geminiFreeModels;
         this.kbDialoguePrompt = kbDialoguePrompt;
+        this.kbQuizPrompt = kbQuizPrompt;
         this.knowledgeBankDrafts = knowledgeBankDrafts;
     }
 
@@ -75,6 +85,9 @@ public class SyncResponse {
     public List<EmailMatchDto> getEmailMatches() { return emailMatches; }
     public String getGeminiApiKey() { return geminiApiKey; }
     public List<String> getGeminiModels() { return geminiModels; }
+    public String getGeminiFreeApiKey() { return geminiFreeApiKey; }
+    public List<String> getGeminiFreeModels() { return geminiFreeModels; }
     public String getKbDialoguePrompt() { return kbDialoguePrompt; }
+    public String getKbQuizPrompt() { return kbQuizPrompt; }
     public List<KnowledgeBankEntryDto> getKnowledgeBankDrafts() { return knowledgeBankDrafts; }
 }

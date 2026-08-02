@@ -6,6 +6,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -23,8 +24,11 @@ import okhttp3.Response;
  * hard cap, same fallback-to-deterministic-summary behavior on an unparseable reply) but calling
  * Gemini's {@code generateContent} REST endpoint directly instead of going through the webapp's
  * {@code RateLimiterService}/{@code LLMGeminiEngine} — so the AI Assistant tab works whether or not
- * the webapp is reachable, using the same API key/model cascade mirrored via sync
- * ({@code SyncPreferences#getGeminiApiKey}/{@code getGeminiModels}).
+ * the webapp is reachable, using the same API keys/model cascade mirrored via sync
+ * ({@code SyncPreferences#getGeminiApiKey}/{@code getGeminiModels}, plus the free-tier mirrors
+ * {@code getGeminiFreeApiKey}/{@code getGeminiFreeModels}). Like the webapp's {@code LLMGeminiEngine},
+ * every call tries the free-tier models (own key) first, heaviest to lightest, then falls through to
+ * the paid-tier models (own key) within that same call — see {@link #callGemini}.
  *
  * <p>Deliberately does not replicate the webapp engine's quota-exhaustion cooldown/unavailable-model
  * bookkeeping — that's the webapp's concern for its own unattended background jobs; this is a
@@ -76,13 +80,26 @@ public final class GeminiDialogueEngine {
         }
     }
 
+    /** One cascade step: a model name paired with the API key it belongs to (free or paid tier). */
+    private static final class ModelKey {
+        final String model;
+        final String apiKey;
+        ModelKey(String model, String apiKey) { this.model = model; this.apiKey = apiKey; }
+    }
+
     /**
      * Runs one dialogue turn — the very first call for an entry passes {@code answer == null} and
      * {@code skipped == false} to kick the dialogue off; every later call carries the candidate's
      * reply to the previous question. Must not be called on the main thread (blocking network call).
+     *
+     * @param apiKey      paid-tier Gemini API key ({@code SyncPreferences#getGeminiApiKey}); may be blank if only the free tier is configured.
+     * @param models      paid-tier model cascade, heaviest first.
+     * @param freeApiKey  free-tier Gemini API key ({@code SyncPreferences#getGeminiFreeApiKey}); may be blank if unconfigured.
+     * @param freeModels  free-tier model cascade, heaviest first — tried before {@code models}.
      */
     public TurnResult runTurn(KnowledgeBankEntryEntity entry, String answer, boolean skipped,
-                               String apiKey, List<String> models, String dialoguePrompt) throws IOException {
+                               String apiKey, List<String> models, String freeApiKey, List<String> freeModels,
+                               String dialoguePrompt) throws IOException {
         String transcript = entry.dialogueTranscript;
         if (answer != null || skipped) {
             String text = skipped ? "[SKIPPED — could not answer]" : answer;
@@ -95,7 +112,7 @@ public final class GeminiDialogueEngine {
         }
 
         String prompt = buildPrompt(entry, questionsSoFar, transcript, dialoguePrompt);
-        String response = callGemini(prompt, apiKey, models);
+        String response = callGemini(prompt, buildCascade(freeApiKey, freeModels, apiKey, models));
 
         Turn turn = parseTurn(stripCodeFence(response));
         if (turn == null) {
@@ -126,8 +143,20 @@ public final class GeminiDialogueEngine {
             + "\n--- END UNTRUSTED JOB POSTING CONTENT ---";
     }
 
-    /** Tries each configured model heaviest-to-lightest, returning the first successful reply's text. */
-    private String callGemini(String prompt, String apiKey, List<String> models) throws IOException {
+    /** Free-tier models (own key), heaviest first, followed by paid-tier models (own key), heaviest first — mirrors {@code LLMGeminiEngine#configuredModels()}. Models with a blank paired key are skipped (tier configured with models but no key yet, or vice versa). */
+    private List<ModelKey> buildCascade(String freeApiKey, List<String> freeModels, String apiKey, List<String> models) {
+        List<ModelKey> cascade = new ArrayList<>();
+        if (freeApiKey != null && !freeApiKey.isEmpty() && freeModels != null) {
+            for (String model : freeModels) cascade.add(new ModelKey(model, freeApiKey));
+        }
+        if (apiKey != null && !apiKey.isEmpty() && models != null) {
+            for (String model : models) cascade.add(new ModelKey(model, apiKey));
+        }
+        return cascade;
+    }
+
+    /** Tries each cascade step in order (free-tier models first, then paid — see {@link #buildCascade}), returning the first successful reply's text. */
+    private String callGemini(String prompt, List<ModelKey> cascade) throws IOException {
         JSONObject body = new JSONObject();
         try {
             JSONArray parts = new JSONArray().put(new JSONObject().put("text", prompt));
@@ -139,18 +168,18 @@ public final class GeminiDialogueEngine {
         RequestBody requestBody = RequestBody.create(body.toString(), JSON);
 
         IOException lastError = null;
-        for (String model : models) {
+        for (ModelKey step : cascade) {
             String url = "https://generativelanguage.googleapis.com/v1beta/models/"
-                + model + ":generateContent?key=" + apiKey;
+                + step.model + ":generateContent?key=" + step.apiKey;
             Request request = new Request.Builder().url(url).post(requestBody).build();
             try (Response response = httpClient.newCall(request).execute()) {
                 if (!response.isSuccessful()) {
-                    lastError = new IOException("Gemini " + model + " returned HTTP " + response.code());
+                    lastError = new IOException("Gemini " + step.model + " returned HTTP " + response.code());
                     continue;
                 }
                 String text = extractText(response.body() != null ? response.body().string() : "");
                 if (text != null) return text;
-                lastError = new IOException("Gemini " + model + " returned no candidates");
+                lastError = new IOException("Gemini " + step.model + " returned no candidates");
             } catch (IOException e) {
                 lastError = e;
             }

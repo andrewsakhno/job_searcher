@@ -27,6 +27,9 @@ public interface KnowledgeBankEntryRepository extends JpaRepository<KnowledgeBan
     /** Draft "preliminary diagnosis" rows awaiting a dialogue, oldest first — the widget's processing queue. */
     List<KnowledgeBankEntry> findByStatusOrderByCreatedAtAsc(String status);
 
+    /** Same queue as {@link #findByStatusOrderByCreatedAtAsc}, widened to also pick up {@code IN_PROGRESS} (unfinished) chats. */
+    List<KnowledgeBankEntry> findByStatusInOrderByCreatedAtAsc(List<String> statuses);
+
     /**
      * Every finalized fact — {@code status = 'CONFIRMED'} (the candidate explicitly confirmed it) or
      * {@code status IS NULL} (legacy rows predating this column) — for prompt injection. Deliberately a
@@ -39,4 +42,8 @@ public interface KnowledgeBankEntryRepository extends JpaRepository<KnowledgeBan
      */
     @Query("SELECT e FROM KnowledgeBankEntry e WHERE e.status IS NULL OR e.status = :confirmed ORDER BY e.project ASC, e.skill ASC")
     List<KnowledgeBankEntry> findAllConfirmedOrderByProjectAscSkillAsc(@Param("confirmed") String confirmed);
+
+    /** Every distinct skill value in the bank (any status), raw — case/whitespace dedup happens in {@code KnowledgeBankManager}. */
+    @Query("SELECT DISTINCT e.skill FROM KnowledgeBankEntry e WHERE e.skill IS NOT NULL AND e.skill <> ''")
+    List<String> findDistinctSkills();
 }

@@ -13,4 +13,5 @@ public class SyncRequest {
     @SerializedName("markedUpdates")         public List<MarkedUpdateDto> markedUpdates;
     @SerializedName("acknowledgedVacancyJobIds") public List<String> acknowledgedVacancyJobIds;
     @SerializedName("knowledgeBankResolutions")  public List<KnowledgeBankResolutionDto> knowledgeBankResolutions;
+    @SerializedName("knowledgeBankInterviews")   public List<KnowledgeBankInterviewDto> knowledgeBankInterviews;
 }

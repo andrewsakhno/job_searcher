@@ -12,17 +12,22 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.google.android.flexbox.FlexWrap;
 import com.google.android.flexbox.FlexboxLayout;
 import com.google.android.material.card.MaterialCardView;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
+import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.ui.FilterTypeLabels;
@@ -429,22 +434,123 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                 .show();
         }
 
+        /**
+         * CV-match details: "Matches" as a plain checklist, "Differences" as tappable pills — tapping
+         * one opens {@link #showAddSkillGapDialog} to queue a "skill gap" interview for that skill,
+         * mirroring the webapp's CV-match modal (see {@code cv-match.js}'s interview-skill-btn).
+         */
         private void showCvMatchDialog(Context ctx, VacancyEntity v) {
-            StringBuilder sb = new StringBuilder();
-            sb.append(ctx.getString(R.string.cv_match_matches_label)).append(":\n");
+            LinearLayout root = new LinearLayout(ctx);
+            root.setOrientation(LinearLayout.VERTICAL);
+            int pad = dp(ctx, 16);
+            root.setPadding(pad, pad, pad, pad);
+
+            root.addView(sectionLabel(ctx, ctx.getString(R.string.cv_match_matches_label)));
             List<String> matches = splitLines(v.cvMatchMatches);
-            if (matches.isEmpty()) sb.append("—\n");
-            else for (String m : matches) sb.append("✓ ").append(m).append("\n");
-            sb.append("\n").append(ctx.getString(R.string.cv_match_differences_label)).append(":\n");
+            if (matches.isEmpty()) {
+                root.addView(makeDash(ctx));
+            } else {
+                for (String m : matches) root.addView(plainLine(ctx, "✓ " + m));
+            }
+
+            TextView diffLabel = sectionLabel(ctx, ctx.getString(R.string.cv_match_differences_label));
+            LinearLayout.LayoutParams diffLabelParams = (LinearLayout.LayoutParams) diffLabel.getLayoutParams();
+            diffLabelParams.topMargin = dp(ctx, 12);
+            root.addView(diffLabel);
             List<String> diffs = splitLines(v.cvMatchDifferences);
-            if (diffs.isEmpty()) sb.append("—\n");
-            else for (String d : diffs) sb.append("✗ ").append(d).append("\n");
+            if (diffs.isEmpty()) {
+                root.addView(makeDash(ctx));
+            } else {
+                FlexboxLayout diffFlex = new FlexboxLayout(ctx);
+                diffFlex.setFlexWrap(FlexWrap.WRAP);
+                for (String d : diffs) {
+                    TextView pill = makePill(ctx, d, SKILL_BG, BORDER_DEFAULT, 1, SKILL_TEXT, 4);
+                    pill.setOnClickListener(v2 -> showAddSkillGapDialog(ctx, v.jobId, d));
+                    diffFlex.addView(pill);
+                }
+                root.addView(diffFlex);
+            }
+
+            ScrollView scroll = new ScrollView(ctx);
+            scroll.addView(root);
 
             new android.app.AlertDialog.Builder(ctx)
                 .setTitle(ctx.getString(R.string.cv_match_dialog_title, v.cvMatchScore))
-                .setMessage(sb.toString().trim())
+                .setView(scroll)
                 .setPositiveButton(R.string.action_close, null)
                 .show();
+        }
+
+        private TextView sectionLabel(Context ctx, String text) {
+            TextView tv = new TextView(ctx);
+            tv.setText(text);
+            tv.setTextColor(Color.BLACK);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            tv.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return tv;
+        }
+
+        private TextView plainLine(Context ctx, String text) {
+            TextView tv = new TextView(ctx);
+            tv.setText(text);
+            tv.setTextColor(SKILL_TEXT);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            return tv;
+        }
+
+        /**
+         * "Add a skill gap" — a lightweight capture widget mirroring the webapp's
+         * {@code openKnowledgeBankInterviewDialog} (project + free-text answer), minus its
+         * candidate-project catalog/autosuggest (not mirrored to Android): the project field is plain
+         * free text here. Saving queues a {@link PendingKbInterviewEntity} row, pushed to the webapp on
+         * the next sync as a fresh knowledge-bank {@code DRAFT} — which then flows back down into the
+         * AI Assistant tab's dialogue queue like any other draft.
+         */
+        private void showAddSkillGapDialog(Context ctx, String jobId, String skill) {
+            LinearLayout root = new LinearLayout(ctx);
+            root.setOrientation(LinearLayout.VERTICAL);
+            int pad = dp(ctx, 20);
+            root.setPadding(pad, dp(ctx, 8), pad, 0);
+
+            EditText project = new EditText(ctx);
+            project.setHint(R.string.kb_interview_project_hint);
+            root.addView(project);
+
+            EditText description = new EditText(ctx);
+            description.setHint(R.string.kb_interview_description_hint);
+            description.setMinLines(3);
+            LinearLayout.LayoutParams descParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            descParams.topMargin = dp(ctx, 8);
+            description.setLayoutParams(descParams);
+            root.addView(description);
+
+            new android.app.AlertDialog.Builder(ctx)
+                .setTitle(skill)
+                .setMessage(ctx.getString(R.string.kb_interview_question, skill))
+                .setView(root)
+                .setPositiveButton(R.string.kb_save, (dialog, which) -> {
+                    String projectText = project.getText().toString().trim();
+                    String descriptionText = description.getText().toString().trim();
+                    if (projectText.isEmpty() || descriptionText.isEmpty()) return;
+                    saveSkillGapInterview(ctx, jobId, skill, projectText, descriptionText);
+                })
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+        }
+
+        /** Writes a pending skill-gap interview to Room — picked up and pushed to the webapp by the next sync (periodic or manual), same as a pending filter add. */
+        private void saveSkillGapInterview(Context ctx, String jobId, String skill, String project, String description) {
+            Context appCtx = ctx.getApplicationContext();
+            FILTER_EXECUTOR.execute(() -> {
+                PendingKbInterviewEntity entry = new PendingKbInterviewEntity();
+                entry.jobId = jobId;
+                entry.skill = skill;
+                entry.project = project;
+                entry.description = description;
+                AppDatabase.get(appCtx).pendingKbInterviewDao().insert(entry);
+            });
         }
 
         private String formatDiscovered(String discoveredAt) {

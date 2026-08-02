@@ -3,8 +3,12 @@
 import { pollGeminiRequest, apiFetch } from './api.js';
 
 const tabButtons = document.querySelectorAll('#providerTabs [data-provider]');
+const geminiTierTabs = document.getElementById('geminiTierTabs');
+const geminiTierHint = document.getElementById('geminiTierHint');
+const geminiTierButtons = document.querySelectorAll('#geminiTierTabs [data-tier]');
 const providerTitle = document.getElementById('providerTitle');
 const currentConfigInfo = document.getElementById('currentConfigInfo');
+const activeControls = document.getElementById('activeControls');
 const activeBadge = document.getElementById('activeBadge');
 const makeActiveBtn = document.getElementById('makeActiveBtn');
 
@@ -37,6 +41,8 @@ const saveRateLimitBtn = document.getElementById('saveRateLimitBtn');
 const saveRateLimitSpinner = document.getElementById('saveRateLimitSpinner');
 const saveRateLimitMsg = document.getElementById('saveRateLimitMsg');
 const effectiveIntervalEl = document.getElementById('effectiveIntervalSecs');
+const backoffReasonWrap = document.getElementById('backoffReasonWrap');
+const backoffReasonEl = document.getElementById('backoffReason');
 const quotaExhaustedNoticeEl = document.getElementById('quotaExhaustedNotice');
 const llmQueuePauseBtn = document.getElementById('llmQueuePauseBtn');
 const llmQueueStopClearBtn = document.getElementById('llmQueueStopClearBtn');
@@ -49,10 +55,15 @@ const modelOverrideSelect = document.getElementById('modelOverrideSelect');
 const saveModelOverrideBtn = document.getElementById('saveModelOverrideBtn');
 const saveModelOverrideSpinner = document.getElementById('saveModelOverrideSpinner');
 const saveModelOverrideMsg = document.getElementById('saveModelOverrideMsg');
+const cascadeSliderWrap = document.getElementById('cascadeSliderWrap');
+const cascadeSlider = document.getElementById('cascadeSlider');
+const cascadeSliderTicks = document.getElementById('cascadeSliderTicks');
+const cascadeSliderModelName = document.getElementById('cascadeSliderModelName');
 
 // Human labels for the model-override request types (data-provider values = RateLimiterService.RequestType enum names).
 const REQUEST_TYPE_LABELS = {
     CV_MATCH: 'Vacancy score',
+    CV_MATCH_MANUAL: 'Vacancy score (manual paste)',
     CV_GENERATE: 'CV Generate',
     COVER_LETTER_GENERATE: 'Cover Letter',
     EMAIL_CLASSIFY: 'Email Classify',
@@ -67,9 +78,27 @@ const PROVIDER_OPTGROUP_LABELS = { GEMINI: 'Gemini', OLLAMA: 'Ollama (local)' };
 let currentProvider = 'GEMINI';
 let activeProvider = 'GEMINI';
 let llmQueuePaused = false;
+// Which Gemini key tab is showing — 'paid' (default) or 'free'. Irrelevant for every other tab.
+let currentGeminiTier = 'paid';
+
+// Every normal call tries the free-tier cascade first, falling through to the paid one within the
+// same request (see LLMGeminiEngine's Javadoc) — these just point the shared form at the right
+// `js_properties` keys/endpoints for whichever sub-tab is showing.
+function geminiConfigUrl() {
+    return currentGeminiTier === 'free' ? '/api/llm-config/gemini-free' : '/api/llm-config/GEMINI';
+}
+function geminiRateLimitUrl() {
+    return currentGeminiTier === 'free' ? '/api/llm-config/gemini-free/rate-limit' : '/api/llm-config/GEMINI/rate-limit';
+}
+function geminiVerifyUrl() {
+    return currentGeminiTier === 'free' ? '/api/llm-config/gemini-free/verify' : '/api/llm-config/GEMINI/verify';
+}
 
 // Cascade order (heaviest first, lightest last) = the order models were checked in, tracked separately from DOM order.
 let selectedModelOrder = [];
+
+// Active-provider cascade (heaviest -> lightest) for the model-override slider — only populated on the CV_MATCH tab.
+let cascadeModels = [];
 
 function formatEta(seconds) {
     if (seconds <= 0) return 'now';
@@ -128,12 +157,16 @@ function renderModelCheckboxes(modelNames, preSelected = [], unavailable = []) {
 
 function switchTab(provider) {
     currentProvider = provider;
+    currentGeminiTier = 'paid';
+    geminiTierButtons.forEach(btn => btn.classList.toggle('active', btn.dataset.tier === 'paid'));
     tabButtons.forEach(btn => btn.classList.toggle('active', btn.dataset.provider === provider));
 
     if (MODEL_OVERRIDE_TYPES.includes(provider)) {
         providerConfigCard.classList.add('d-none');
         rateLimitCard.classList.add('d-none');
         modelOverrideCard.classList.remove('d-none');
+        geminiTierTabs.classList.add('d-none');
+        geminiTierHint.classList.add('d-none');
         saveModelOverrideMsg.textContent = '';
         loadModelOverrideConfig(provider);
         return;
@@ -141,11 +174,12 @@ function switchTab(provider) {
     providerConfigCard.classList.remove('d-none');
     rateLimitCard.classList.remove('d-none');
     modelOverrideCard.classList.add('d-none');
+    geminiTierTabs.classList.toggle('d-none', provider !== 'GEMINI');
+    geminiTierHint.classList.toggle('d-none', provider !== 'GEMINI');
 
-    providerTitle.textContent = provider === 'GEMINI' ? 'Gemini config' : 'Ollama config';
+    updateGeminiTierUi();
     geminiApiKeyWrap.classList.toggle('d-none', provider !== 'GEMINI');
     ollamaBaseUrlWrap.classList.toggle('d-none', provider !== 'OLLAMA');
-    allModelsExhaustedWaitHoursWrap.classList.toggle('d-none', provider !== 'GEMINI');
     ollamaTimeoutWrap.classList.toggle('d-none', provider !== 'OLLAMA');
     verifyError.textContent = '';
     saveConfigMsg.textContent = '';
@@ -156,15 +190,40 @@ function switchTab(provider) {
 
 tabButtons.forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.provider)));
 
+// Title/active-controls/wait-hours field depend on which Gemini sub-tab (paid/free) is showing —
+// separated from switchTab's provider-level toggles since this also runs on a tier switch alone.
+function updateGeminiTierUi() {
+    const isGeminiFree = currentProvider === 'GEMINI' && currentGeminiTier === 'free';
+    providerTitle.textContent = currentProvider !== 'GEMINI'
+        ? 'Ollama config'
+        : (isGeminiFree ? 'Gemini config — бесплатный ключ' : 'Gemini config — платный ключ');
+    // The active-provider toggle is a GEMINI-vs-OLLAMA switch on /vacancies — the free tier isn't a
+    // peer-selectable provider (it's always tried first automatically), so it has no toggle of its own.
+    activeControls.classList.toggle('d-none', isGeminiFree);
+    allModelsExhaustedWaitHoursWrap.classList.toggle('d-none', currentProvider !== 'GEMINI' || isGeminiFree);
+}
+
+geminiTierButtons.forEach(btn => btn.addEventListener('click', () => {
+    currentGeminiTier = btn.dataset.tier;
+    geminiTierButtons.forEach(b => b.classList.toggle('active', b === btn));
+    updateGeminiTierUi();
+    verifyError.textContent = '';
+    saveConfigMsg.textContent = '';
+    saveRateLimitMsg.textContent = '';
+    resetModelSelection();
+    loadCurrentConfig();
+}));
+
 async function loadCurrentConfig() {
-    const resp = await apiFetch(`/api/llm-config/${currentProvider}`);
+    const configUrl = currentProvider === 'GEMINI' ? geminiConfigUrl() : `/api/llm-config/${currentProvider}`;
+    const resp = await apiFetch(configUrl);
     const data = await resp.json();
 
     if (currentProvider === 'GEMINI') {
         currentConfigInfo.textContent = data.hasApiKey
             ? `Current: ${data.apiKeyMasked} — models (heaviest → lightest): ${(data.models || []).join(' → ') || '—'}`
             : 'No API key configured yet.';
-        allModelsExhaustedWaitHoursInput.value = data.allModelsExhaustedWaitHours || 6;
+        if (currentGeminiTier !== 'free') allModelsExhaustedWaitHoursInput.value = data.allModelsExhaustedWaitHours || 6;
     } else {
         ollamaBaseUrlInput.value = data.baseUrl || '';
         currentConfigInfo.textContent = data.baseUrl
@@ -184,9 +243,32 @@ async function loadCurrentConfig() {
     rateLimitIntervalInput.value = data.rateLimitIntervalSecs || 60;
     quotaMaxAttemptsInput.value = data.maxAttempts || 10;
     effectiveIntervalEl.textContent = data.effectiveIntervalSecs ?? '—';
+    backoffReasonEl.textContent = data.backoffReason || '—';
+    backoffReasonWrap.classList.toggle('d-none', !data.backoffReason);
     activeBadge.classList.toggle('d-none', !data.isActive);
     makeActiveBtn.classList.toggle('d-none', data.isActive);
 }
+
+// Renders the breakpoint slider for the active provider's cascade (heaviest -> lightest).
+function renderCascadeSlider(models) {
+    cascadeModels = models;
+    cascadeSliderTicks.innerHTML = models.map((_, i) => `<option value="${i}"></option>`).join('');
+    cascadeSlider.max = String(Math.max(models.length - 1, 0));
+    cascadeSlider.value = '0';
+    cascadeSliderModelName.textContent = models[0] || '—';
+}
+
+// Slider is only shown on the CV_MATCH tab, and only while the override is left at "default cascade".
+function updateCascadeSliderVisibility() {
+    const show = currentProvider === 'CV_MATCH' && modelOverrideSelect.value === '' && cascadeModels.length > 0;
+    cascadeSliderWrap.classList.toggle('d-none', !show);
+}
+
+cascadeSlider.addEventListener('input', () => {
+    cascadeSliderModelName.textContent = cascadeModels[Number(cascadeSlider.value)] || '—';
+});
+
+modelOverrideSelect.addEventListener('change', updateCascadeSliderVisibility);
 
 async function loadModelOverrideConfig(type) {
     modelOverrideTitle.textContent = `Model override — ${REQUEST_TYPE_LABELS[type] || type}`;
@@ -201,19 +283,32 @@ async function loadModelOverrideConfig(type) {
     const groups = new Map();
     for (const m of models) {
         if (!groups.has(m.provider)) groups.set(m.provider, []);
-        groups.get(m.provider).push(m.model);
+        groups.get(m.provider).push(m);
     }
     let html = '<option value="">По умолчанию (обычный каскад)</option>';
-    for (const [provider, modelNames] of groups) {
+    for (const [provider, entries] of groups) {
         const label = PROVIDER_OPTGROUP_LABELS[provider] || provider;
         html += `<optgroup label="${label}">`;
-        html += modelNames.map(model => `<option value="${provider}|${model}">${model}</option>`).join('');
+        // `free` is display-only — the composite value stays "provider|model" either way, since which
+        // key a call actually uses is resolved at call time (LLMGeminiEngine#isFreeModel), not stored here.
+        html += entries.map(e => `<option value="${e.provider}|${e.model}">${e.model}${e.free === 'true' ? ' (free)' : ''}</option>`).join('');
         html += '</optgroup>';
     }
     modelOverrideSelect.innerHTML = html;
     modelOverrideSelect.value = (data.selectedProvider && data.selectedModel)
         ? `${data.selectedProvider}|${data.selectedModel}`
         : '';
+
+    // The default cascade (no override) steps through the ACTIVE provider's models, heaviest first —
+    // only wire up the slider on CV_MATCH for now, per request. For GEMINI, always trust the server's
+    // geminiCascade (ModelTakerManager, re-derived from gemini-model-pricing.properties on every load)
+    // over the raw stored MODELS_KEY order, since that order can go stale relative to actual pricing.
+    let sliderModels = [];
+    if (type === 'CV_MATCH') {
+        sliderModels = activeProvider === 'GEMINI' ? (data.geminiCascade || []) : (groups.get(activeProvider) || []).map(e => e.model);
+    }
+    renderCascadeSlider(sliderModels);
+    updateCascadeSliderVisibility();
 }
 
 function renderQuotaExhausted(data) {
@@ -268,7 +363,7 @@ verifyBtn.addEventListener('click', async () => {
     verifySpinner.classList.remove('d-none');
 
     try {
-        const resp = await apiFetch('/api/llm-config/GEMINI/verify', {
+        const resp = await apiFetch(geminiVerifyUrl(), {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({apiKey})
@@ -350,7 +445,8 @@ saveConfigBtn.addEventListener('click', async () => {
     saveConfigMsg.textContent = '';
 
     try {
-        const resp = await apiFetch(`/api/llm-config/${currentProvider}`, {
+        const configUrl = currentProvider === 'GEMINI' ? geminiConfigUrl() : `/api/llm-config/${currentProvider}`;
+        const resp = await apiFetch(configUrl, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify(body)
@@ -385,7 +481,7 @@ saveRateLimitBtn.addEventListener('click', async () => {
     }
 
     const body = {intervalSecs, maxAttempts};
-    if (currentProvider === 'GEMINI') {
+    if (currentProvider === 'GEMINI' && currentGeminiTier !== 'free') {
         const allModelsExhaustedWaitHours = parseInt(allModelsExhaustedWaitHoursInput.value, 10);
         if (!Number.isInteger(allModelsExhaustedWaitHours) || allModelsExhaustedWaitHours <= 0) {
             saveRateLimitMsg.className = 'small text-danger';
@@ -393,7 +489,7 @@ saveRateLimitBtn.addEventListener('click', async () => {
             return;
         }
         body.allModelsExhaustedWaitHours = allModelsExhaustedWaitHours;
-    } else {
+    } else if (currentProvider === 'OLLAMA') {
         const timeoutSecs = parseInt(ollamaTimeoutInput.value, 10);
         if (!Number.isInteger(timeoutSecs) || timeoutSecs <= 0) {
             saveRateLimitMsg.className = 'small text-danger';
@@ -407,7 +503,8 @@ saveRateLimitBtn.addEventListener('click', async () => {
     saveRateLimitSpinner.classList.remove('d-none');
 
     try {
-        const resp = await apiFetch(`/api/llm-config/${currentProvider}/rate-limit`, {
+        const rateLimitUrl = currentProvider === 'GEMINI' ? geminiRateLimitUrl() : `/api/llm-config/${currentProvider}/rate-limit`;
+        const resp = await apiFetch(rateLimitUrl, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify(body)

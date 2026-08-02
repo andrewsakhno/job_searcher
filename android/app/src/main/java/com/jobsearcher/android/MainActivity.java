@@ -17,6 +17,7 @@ import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.TextView;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
@@ -28,10 +29,13 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.fragment.app.Fragment;
+import androidx.core.view.GravityCompat;
 
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.google.android.material.navigation.NavigationBarView;
+import com.google.android.material.navigation.NavigationView;
 import com.jobsearcher.android.network.SyncManager;
 import com.jobsearcher.android.network.SyncScheduler;
 import com.jobsearcher.android.prefs.SyncPreferences;
@@ -68,14 +72,14 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
 
         tvSyncStatus = findViewById(R.id.tv_sync_status);
 
+        DrawerLayout drawerLayout = findViewById(R.id.drawer_layout);
+        NavigationView navView = findViewById(R.id.nav_view);
+
         BottomNavigationView bottomNav = findViewById(R.id.bottom_navigation);
         bottomNav.setOnItemSelectedListener(item -> {
             Fragment fragment = null;
             int id = item.getItemId();
             if (id == R.id.nav_vacancies) fragment = new VacanciesFragment();
-            else if (id == R.id.nav_filters) fragment = new FiltersFragment();
-            else if (id == R.id.nav_notes)   fragment = new NotesFragment();
-            else if (id == R.id.nav_applications) fragment = new ApplicationsFragment();
             else if (id == R.id.nav_ai_assistant) fragment = new AiAssistantFragment();
             if (fragment != null) {
                 getSupportFragmentManager().beginTransaction()
@@ -86,15 +90,48 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             return false;
         });
 
-        ImageButton btnSettings = findViewById(R.id.btn_settings);
-        btnSettings.setOnClickListener(v -> getSupportFragmentManager().beginTransaction()
-            .replace(R.id.fragment_container, new SettingsFragment())
-            .commit());
+        ImageButton btnMenu = findViewById(R.id.btn_menu);
+        btnMenu.setOnClickListener(v -> drawerLayout.openDrawer(GravityCompat.START));
+
+        navView.setNavigationItemSelectedListener(item -> {
+            Fragment fragment = null;
+            int id = item.getItemId();
+            if (id == R.id.nav_filters) fragment = new FiltersFragment();
+            else if (id == R.id.nav_notes) fragment = new NotesFragment();
+            else if (id == R.id.nav_applications) fragment = new ApplicationsFragment();
+            else if (id == R.id.nav_settings) fragment = new SettingsFragment();
+            if (fragment != null) {
+                getSupportFragmentManager().beginTransaction()
+                    .replace(R.id.fragment_container, fragment)
+                    .commit();
+            }
+            drawerLayout.closeDrawer(GravityCompat.START);
+            return fragment != null;
+        });
 
         // Initial fragment
         getSupportFragmentManager().beginTransaction()
             .replace(R.id.fragment_container, new VacanciesFragment())
             .commit();
+
+        // Back always lands on Vacancies first (closing the drawer if it's open along the way);
+        // only a back press already on Vacancies exits the app.
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (drawerLayout.isDrawerOpen(GravityCompat.START)) {
+                    drawerLayout.closeDrawer(GravityCompat.START);
+                    return;
+                }
+                Fragment current = getSupportFragmentManager().findFragmentById(R.id.fragment_container);
+                if (current instanceof VacanciesFragment) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                } else {
+                    bottomNav.setSelectedItemId(R.id.nav_vacancies);
+                }
+            }
+        });
 
         syncManager = new SyncManager(this);
         syncManager.setListener(this);

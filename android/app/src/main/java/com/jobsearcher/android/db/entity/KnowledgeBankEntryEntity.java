@@ -34,7 +34,13 @@ public class KnowledgeBankEntryEntity {
     @ColumnInfo(name = "dialogue_transcript")
     public String dialogueTranscript;
 
-    /** {@code "DRAFT"} while queued; set to {@code "CONFIRMED"}/{@code "SKIPPED"} locally the moment the candidate resolves it, ahead of the webapp knowing. */
+    /**
+     * {@code "DRAFT"}/{@code "IN_PROGRESS"}/{@code "GAP"}/{@code "LEARNT"} while queued (mirrored
+     * verbatim from the server — see {@code SyncManager#applyKnowledgeBankDrafts}); set to
+     * {@code "CONFIRMED"}/{@code "SKIPPED"} locally the moment the candidate resolves it (or
+     * {@code "LEARNT"}, from {@code "GAP"}, once a training lecture is marked done), ahead of the
+     * webapp knowing.
+     */
     public String status = "DRAFT";
 
     @ColumnInfo(name = "ai_assistant_result")

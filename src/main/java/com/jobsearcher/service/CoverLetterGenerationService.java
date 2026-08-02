@@ -8,6 +8,7 @@ import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.GeneratedCoverLetterManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
@@ -54,6 +55,7 @@ public class CoverLetterGenerationService {
     private final RateLimiterService rateLimiterService;
     private final JobPostingManager jobPostingManager;
     private final JsPropertyManager jsPropertyManager;
+    private final ModelOverrideManager modelOverrideManager;
     private final GeneratedCoverLetterManager coverLetterManager;
     private final CoverLetterRenderService renderService;
     private final DefaultValuesConfig defaultValuesConfig;
@@ -62,12 +64,14 @@ public class CoverLetterGenerationService {
     public CoverLetterGenerationService(RateLimiterService rateLimiterService,
                                         JobPostingManager jobPostingManager,
                                         JsPropertyManager jsPropertyManager,
+                                        ModelOverrideManager modelOverrideManager,
                                         GeneratedCoverLetterManager coverLetterManager,
                                         CoverLetterRenderService renderService,
                                         DefaultValuesConfig defaultValuesConfig) {
         this.rateLimiterService = rateLimiterService;
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
+        this.modelOverrideManager = modelOverrideManager;
         this.coverLetterManager = coverLetterManager;
         this.renderService = renderService;
         this.defaultValuesConfig = defaultValuesConfig;
@@ -86,7 +90,7 @@ public class CoverLetterGenerationService {
      */
     private void putOverride(Map<String, String> payload) {
         String[] override = RateLimiterService.splitModelOverride(
-                jsPropertyManager.findById(MODEL_OVERRIDE_KEY).map(JsProperty::getValue).orElse(""));
+                modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
         if (!override[0].isEmpty()) {
             payload.put("llmProvider", override[0]);
             payload.put("llmModel", override[1]);

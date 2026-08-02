@@ -2,6 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Package visibility (Android 11+) for AiAssistantFragment#launchTraining's explicit-package
+         ACTION_SEND to the Gemini app — without this, resolveActivity() against that package always
+         returns null even when Gemini is installed, so the code would always fall through to the
+         generic chooser instead of opening Gemini directly. -->
+    <queries>
+        <package android:name="com.google.android.apps.bard" />
+    </queries>
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -33,5 +41,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Bubble host for the AI Assistant (see AiAssistantBubbleHelper). resizeableActivity +
+             allowEmbedded let the platform run it inside a floating bubble window (Android 11+,
+             surfaced by the system as "App bubbles" since Android 17); documentLaunchMode keeps
+             each bubble launch its own task instead of piling onto MainActivity's. -->
+        <activity
+            android:name=".ui.aiassistant.AiAssistantBubbleActivity"
+            android:exported="false"
+            android:theme="@style/Theme.JobSearcher"
+            android:resizeableActivity="true"
+            android:allowEmbedded="true"
+            android:documentLaunchMode="always"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

@@ -10,4 +10,6 @@ public class KnowledgeBankEntryDto {
     @SerializedName("jobId")              public String jobId;
     @SerializedName("vacancyText")        public String vacancyText;
     @SerializedName("dialogueTranscript") public String dialogueTranscript;
+    /** {@code DRAFT}/{@code IN_PROGRESS}/{@code GAP}/{@code LEARNT} — see {@code KnowledgeBankEntryEntity#status}. */
+    @SerializedName("status")             public String status;
 }

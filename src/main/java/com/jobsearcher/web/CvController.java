@@ -88,6 +88,35 @@ public class CvController {
         return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getCvMatchPrompt()));
     }
 
+    @GetMapping("/api/cv-match-manual-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getCvMatchManualSettings() {
+        String defaultPrompt = defaultValuesConfig.getCvMatchManualPrompt();
+        String prompt = jsPropertyManager.findById(CvMatchService.MANUAL_PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/cv-match-manual-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveCvMatchManualSettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(CvMatchService.MANUAL_PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the manual "Check skills" CV-match prompt — the `default-values.yml` text, never the saved one. */
+    @GetMapping("/api/cv-match-manual-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getCvMatchManualSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getCvMatchManualPrompt()));
+    }
+
     @GetMapping("/api/cv-generate-settings")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> getCvGenerateSettings() {

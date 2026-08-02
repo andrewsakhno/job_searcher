@@ -89,6 +89,56 @@ document.getElementById('resetCvMatchPromptBtn').addEventListener('click', async
 
 loadCvMatchSettings();
 
+async function loadCvMatchManualSettings() {
+    const resp = await apiFetch('/api/cv-match-manual-settings');
+    const data = await resp.json();
+    document.getElementById('cvMatchManualPrompt').value = data.prompt || '';
+}
+
+async function saveCvMatchManualPrompt(prompt) {
+    const btn = document.getElementById('saveCvMatchManualSettingsBtn');
+    const spinner = document.getElementById('saveCvMatchManualSettingsSpinner');
+    const msg = document.getElementById('saveCvMatchManualSettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/cv-match-manual-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadCvMatchManualSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveCvMatchManualSettingsBtn').addEventListener('click', () =>
+    saveCvMatchManualPrompt(document.getElementById('cvMatchManualPrompt').value));
+
+document.getElementById('resetCvMatchManualPromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт ручного CV-мэтчинга дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/cv-match-manual-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveCvMatchManualPrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadCvMatchManualSettings();
+
 async function loadCvGenerateSettings() {
     const resp = await apiFetch('/api/cv-generate-settings');
     const data = await resp.json();
@@ -342,3 +392,53 @@ document.getElementById('resetKbDialoguePromptBtn').addEventListener('click', as
 });
 
 loadKbDialogueSettings();
+
+async function loadKbQuizSettings() {
+    const resp = await apiFetch('/api/knowledge-bank/quiz/settings');
+    const data = await resp.json();
+    document.getElementById('kbQuizPrompt').value = data.prompt || '';
+}
+
+async function saveKbQuizPrompt(prompt) {
+    const btn = document.getElementById('saveKbQuizSettingsBtn');
+    const spinner = document.getElementById('saveKbQuizSettingsSpinner');
+    const msg = document.getElementById('saveKbQuizSettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/knowledge-bank/quiz/settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadKbQuizSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveKbQuizSettingsBtn').addEventListener('click', () =>
+    saveKbQuizPrompt(document.getElementById('kbQuizPrompt').value));
+
+document.getElementById('resetKbQuizPromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт квиза Knowledge Bank дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/knowledge-bank/quiz/settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveKbQuizPrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadKbQuizSettings();

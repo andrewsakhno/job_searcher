@@ -1,6 +1,8 @@
 package com.jobsearcher.web;
 
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.ModelOverrideManager;
+import com.jobsearcher.manager.ModelTakerManager;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.ApplicationEmailMatchService;
 import com.jobsearcher.service.CoverLetterGenerationService;
@@ -27,6 +29,7 @@ import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,12 +45,17 @@ import java.util.Map;
 public class LlmConfigController {
 
     private final JsPropertyManager jsPropertyManager;
+    private final ModelOverrideManager modelOverrideManager;
+    private final ModelTakerManager modelTakerManager;
     private final RestTemplate restTemplate;
     private final RateLimiterService rateLimiterService;
 
-    public LlmConfigController(JsPropertyManager jsPropertyManager, RestTemplate restTemplate,
+    public LlmConfigController(JsPropertyManager jsPropertyManager, ModelOverrideManager modelOverrideManager,
+                                ModelTakerManager modelTakerManager, RestTemplate restTemplate,
                                 RateLimiterService rateLimiterService) {
         this.jsPropertyManager = jsPropertyManager;
+        this.modelOverrideManager = modelOverrideManager;
+        this.modelTakerManager = modelTakerManager;
         this.restTemplate = restTemplate;
         this.rateLimiterService = rateLimiterService;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.VERIFY_KEY, this::runVerifyGemini);
@@ -70,6 +78,7 @@ public class LlmConfigController {
         response.put("activeProvider", active.name());
         response.put("queueSize", activeEngine.getQueueSize());
         response.put("effectiveIntervalSecs", activeEngine.getEffectiveIntervalSecs());
+        response.put("backoffReason", activeEngine.getBackoffReason());
         response.put("quotaExhausted", activeEngine.isQuotaExhausted());
         response.put("quotaExhaustedUntilMillis", activeEngine.getQuotaExhaustedUntilMillis());
         response.put("llmQueue", llmQueue);
@@ -128,21 +137,96 @@ public class LlmConfigController {
             response.put("models", modelsFromCsv(LLMGeminiEngine.MODELS_KEY));
             response.put("availableModels", modelsFromCsv(LLMGeminiEngine.VERIFIED_MODELS_KEY));
             response.put("allModelsExhaustedWaitHours", gemini.getAllModelsExhaustedWaitHours());
-            response.put("unavailableModels", gemini.unavailableModels());
+            response.put("unavailableModels", gemini.unavailablePaidModels());
+            response.put("rateLimitIntervalSecs", engine.getIntervalSecs());
+            response.put("maxAttempts", longProperty(RateLimiterService.QUOTA_MAX_ATTEMPTS_KEY, RateLimiterService.DEFAULT_QUOTA_MAX_ATTEMPTS));
+            response.put("effectiveIntervalSecs", gemini.getEffectiveIntervalSecs(gemini.configuredPaidModels()));
+            response.put("backoffReason", gemini.getBackoffReason(gemini.configuredPaidModels()));
         } else {
             LLMOllamaEngine ollama = (LLMOllamaEngine) engine;
             response.put("baseUrl", ollama.currentBaseUrl());
             response.put("models", modelsFromCsv(LLMOllamaEngine.MODELS_KEY));
             response.put("availableModels", modelsFromCsv(LLMOllamaEngine.VERIFIED_MODELS_KEY));
             response.put("timeoutSecs", ollama.getTimeoutSecs());
+            response.put("rateLimitIntervalSecs", engine.getIntervalSecs());
+            response.put("maxAttempts", longProperty(LLMOllamaEngine.MAX_ATTEMPTS_KEY, LLMOllamaEngine.DEFAULT_MAX_ATTEMPTS));
+            response.put("effectiveIntervalSecs", engine.getEffectiveIntervalSecs());
+            response.put("backoffReason", engine.getBackoffReason());
         }
-        response.put("rateLimitIntervalSecs", engine.getIntervalSecs());
-        response.put("maxAttempts", engine instanceof LLMGeminiEngine
-                ? longProperty(RateLimiterService.QUOTA_MAX_ATTEMPTS_KEY, RateLimiterService.DEFAULT_QUOTA_MAX_ATTEMPTS)
-                : longProperty(LLMOllamaEngine.MAX_ATTEMPTS_KEY, LLMOllamaEngine.DEFAULT_MAX_ATTEMPTS));
-        response.put("effectiveIntervalSecs", engine.getEffectiveIntervalSecs());
         response.put("isActive", rateLimiterService.getActiveProvider() == provider);
         return ResponseEntity.ok(response);
+    }
+
+    /** Free-tier mirror of {@link #getConfig} — same shape, scoped to {@link LLMGeminiEngine}'s free key/models/rate-limit. No {@code isActive}/active-provider toggle: the free tier isn't a peer-selectable provider, it's tried first automatically within the GEMINI cascade (see {@link LLMGeminiEngine} Javadoc). */
+    @GetMapping("/api/llm-config/gemini-free")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getGeminiFreeConfig() {
+        LLMGeminiEngine gemini = (LLMGeminiEngine) rateLimiterService.getEngine(LlmProvider.GEMINI);
+        String apiKey = gemini.currentFreeApiKey();
+        boolean hasApiKey = !apiKey.isBlank();
+        Map<String, Object> response = new HashMap<>();
+        response.put("hasApiKey", hasApiKey);
+        response.put("apiKeyMasked", hasApiKey
+                ? "•".repeat(Math.max(0, apiKey.length() - 4)) + apiKey.substring(Math.max(0, apiKey.length() - 4))
+                : "");
+        response.put("models", modelsFromCsv(LLMGeminiEngine.FREE_MODELS_KEY));
+        response.put("availableModels", modelsFromCsv(LLMGeminiEngine.FREE_VERIFIED_MODELS_KEY));
+        response.put("unavailableModels", gemini.unavailableFreeModels());
+        response.put("rateLimitIntervalSecs", longProperty(LLMGeminiEngine.FREE_RATE_LIMIT_INTERVAL_SECS_KEY, LLMGeminiEngine.FREE_DEFAULT_INTERVAL_SECS));
+        response.put("maxAttempts", longProperty(LLMGeminiEngine.FREE_QUOTA_MAX_ATTEMPTS_KEY, LLMGeminiEngine.FREE_DEFAULT_QUOTA_MAX_ATTEMPTS));
+        response.put("effectiveIntervalSecs", gemini.getEffectiveIntervalSecs(gemini.configuredFreeModels()));
+        response.put("backoffReason", gemini.getBackoffReason(gemini.configuredFreeModels()));
+        return ResponseEntity.ok(response);
+    }
+
+    /** Free-tier mirror of {@link #saveConfig} for GEMINI. */
+    @PutMapping("/api/llm-config/gemini-free")
+    @ResponseBody
+    public ResponseEntity<Void> saveGeminiFreeConfig(@RequestBody Map<String, Object> body) {
+        List<String> models = body.get("models") instanceof List<?> list
+                ? list.stream().map(String::valueOf).map(String::trim).filter(m -> !m.isEmpty()).toList()
+                : List.of();
+        if (models.isEmpty()) return ResponseEntity.badRequest().build();
+
+        LLMGeminiEngine gemini = (LLMGeminiEngine) rateLimiterService.getEngine(LlmProvider.GEMINI);
+        String apiKey = String.valueOf(body.getOrDefault("apiKey", "")).trim();
+        // Blank apiKey means the user only changed the model selection — keep the stored free key, same as the paid tab.
+        if (apiKey.isBlank()) apiKey = gemini.currentFreeApiKey();
+        if (apiKey.isBlank()) return ResponseEntity.badRequest().build();
+        jsPropertyManager.save(new JsProperty(LLMGeminiEngine.FREE_API_KEY_KEY, apiKey));
+        jsPropertyManager.save(new JsProperty(LLMGeminiEngine.FREE_MODELS_KEY, String.join(",", models)));
+        List<String> stillUnavailable = gemini.unavailableFreeModels().stream().filter(models::contains).toList();
+        jsPropertyManager.save(new JsProperty(LLMGeminiEngine.FREE_UNAVAILABLE_MODELS_KEY, String.join(",", stillUnavailable)));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Free-tier mirror of {@code POST /api/llm-config/GEMINI/verify} — rides the same {@code VERIFY_KEY} queue lane/handler ({@link #runVerifyGemini}), tagged {@code tier=free} so the handler persists into the free-tier keys instead of the paid ones. Polled via the existing {@code GET /api/llm-config/GEMINI/verify/{id}} (provider/tier-agnostic — it just echoes {@link RateLimiterService#pollResult}). */
+    @PostMapping("/api/llm-config/gemini-free/verify")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> verifyGeminiFree(@RequestBody Map<String, String> body) {
+        String apiKey = body.getOrDefault("apiKey", "");
+        if (apiKey.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "API key is empty"));
+        }
+        String id = rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.VERIFY_KEY, Map.of("apiKey", apiKey, "tier", "free"));
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
+    }
+
+    /** Free-tier mirror of {@link #saveRateLimit} for GEMINI. */
+    @PutMapping("/api/llm-config/gemini-free/rate-limit")
+    @ResponseBody
+    public ResponseEntity<?> saveGeminiFreeRateLimit(@RequestBody Map<String, Object> body) {
+        long intervalSecs;
+        long maxAttempts;
+        try {
+            intervalSecs = positiveLong(body.get("intervalSecs"));
+            maxAttempts = positiveLong(body.get("maxAttempts"));
+        } catch (NumberFormatException | NullPointerException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", "intervalSecs/maxAttempts must be positive numbers"));
+        }
+        jsPropertyManager.save(new JsProperty(LLMGeminiEngine.FREE_RATE_LIMIT_INTERVAL_SECS_KEY, String.valueOf(intervalSecs)));
+        jsPropertyManager.save(new JsProperty(LLMGeminiEngine.FREE_QUOTA_MAX_ATTEMPTS_KEY, String.valueOf(maxAttempts)));
+        return ResponseEntity.noContent().build();
     }
 
     @PutMapping("/api/llm-config/{provider}")
@@ -164,7 +248,7 @@ public class LlmConfigController {
             // A model dropped from the selection is no longer "flagged red" for the navbar/queue-badge
             // warning — unavailableModels() otherwise stays stale forever since it's only cleared by a
             // successful call (see LLMGeminiEngine#onModelSucceeded), which a deselected model never gets.
-            List<String> stillUnavailable = ((LLMGeminiEngine) rateLimiterService.getEngine(provider)).unavailableModels()
+            List<String> stillUnavailable = ((LLMGeminiEngine) rateLimiterService.getEngine(provider)).unavailablePaidModels()
                     .stream().filter(models::contains).toList();
             jsPropertyManager.save(new JsProperty(LLMGeminiEngine.UNAVAILABLE_MODELS_KEY, String.join(",", stillUnavailable)));
         } else {
@@ -180,6 +264,7 @@ public class LlmConfigController {
     /** `js_properties` key holding each generating/classifying request type's provider+model override (see {@link RateLimiterService#splitModelOverride}). VERIFY_KEY has no override. */
     private static final Map<RateLimiterService.RequestType, String> MODEL_OVERRIDE_KEYS = Map.of(
             RateLimiterService.RequestType.CV_MATCH, CvMatchService.VACANCY_SCORE_MODEL_KEY,
+            RateLimiterService.RequestType.CV_MATCH_MANUAL, CvMatchService.MANUAL_MODEL_KEY,
             RateLimiterService.RequestType.CV_GENERATE, CvGenerationService.MODEL_OVERRIDE_KEY,
             RateLimiterService.RequestType.COVER_LETTER_GENERATE, CoverLetterGenerationService.MODEL_OVERRIDE_KEY,
             RateLimiterService.RequestType.EMAIL_CLASSIFY, ApplicationEmailMatchService.MODEL_OVERRIDE_KEY,
@@ -201,15 +286,35 @@ public class LlmConfigController {
         String key = MODEL_OVERRIDE_KEYS.get(type);
         if (key == null) return ResponseEntity.badRequest().build();
 
+        // "free" is display-only (whether to show a "(free)" suffix in the dropdown) — the composite
+        // value is still just "GEMINI|<model>" either way, since which key a call actually uses is
+        // resolved at call time by LLMGeminiEngine#isFreeModel, not by anything stored in the override.
         List<Map<String, String>> models = new ArrayList<>();
-        modelsFromCsv(LLMGeminiEngine.MODELS_KEY).forEach(m -> models.add(Map.of("provider", "GEMINI", "model", m)));
-        modelsFromCsv(LLMOllamaEngine.MODELS_KEY).forEach(m -> models.add(Map.of("provider", "OLLAMA", "model", m)));
+        modelsFromCsv(LLMGeminiEngine.FREE_MODELS_KEY).forEach(m -> models.add(Map.of("provider", "GEMINI", "model", m, "free", "true")));
+        modelsFromCsv(LLMGeminiEngine.MODELS_KEY).forEach(m -> models.add(Map.of("provider", "GEMINI", "model", m, "free", "false")));
+        modelsFromCsv(LLMOllamaEngine.MODELS_KEY).forEach(m -> models.add(Map.of("provider", "OLLAMA", "model", m, "free", "false")));
 
-        String[] sel = RateLimiterService.splitModelOverride(jsPropertyManager.findById(key).map(JsProperty::getValue).orElse(""));
+        String currentValue = key.endsWith("_model_override")
+                ? modelOverrideManager.findValueByKey(key).orElse("")
+                : jsPropertyManager.findById(key).map(JsProperty::getValue).orElse("");
+        String[] sel = RateLimiterService.splitModelOverride(currentValue);
         Map<String, Object> response = new HashMap<>();
         response.put("models", models);
         response.put("selectedProvider", sel[0]);
         response.put("selectedModel", sel[1]);
+        // CV_MATCH's cascade-preview slider (see llm-config.js#renderCascadeSlider) must never trust the
+        // stored GEMINI cascade order blindly — re-derive heaviest-first from actual gemini-model-pricing.properties
+        // via ModelTakerManager on every load, so a stale/manually-reordered cascade can't mislead the preview.
+        // Mirrors LLMGeminiEngine#configuredModels(): free tier's own heaviest-first order, then paid's.
+        if (type == RateLimiterService.RequestType.CV_MATCH) {
+            List<String> freeCascade = new ArrayList<>(modelTakerManager.orderWeakestToStrongest(modelsFromCsv(LLMGeminiEngine.FREE_MODELS_KEY)));
+            Collections.reverse(freeCascade);
+            List<String> paidCascade = new ArrayList<>(modelTakerManager.orderWeakestToStrongest(modelsFromCsv(LLMGeminiEngine.MODELS_KEY)));
+            Collections.reverse(paidCascade);
+            List<String> geminiCascade = new ArrayList<>(freeCascade);
+            geminiCascade.addAll(paidCascade);
+            response.put("geminiCascade", geminiCascade);
+        }
         return ResponseEntity.ok(response);
     }
 
@@ -221,7 +326,11 @@ public class LlmConfigController {
         String provider = String.valueOf(body.getOrDefault("provider", "")).trim();
         String model = String.valueOf(body.getOrDefault("model", "")).trim();
         String composite = (provider.isEmpty() || model.isEmpty()) ? "" : provider + "|" + model;
-        jsPropertyManager.save(new JsProperty(key, composite));
+        if (key.endsWith("_model_override")) {
+            modelOverrideManager.save(key, composite);
+        } else {
+            jsPropertyManager.save(new JsProperty(key, composite));
+        }
         return ResponseEntity.noContent().build();
     }
 
@@ -337,6 +446,7 @@ public class LlmConfigController {
     @SuppressWarnings("unchecked")
     private Map<String, Object> runVerifyGemini(Map<String, String> payload) {
         String apiKey = payload.get("apiKey");
+        boolean free = "free".equals(payload.get("tier"));
         String url = "https://generativelanguage.googleapis.com/v1beta/models?key=" + apiKey;
 
         Map<String, Object> response = restTemplate.getForObject(url, Map.class);
@@ -355,9 +465,12 @@ public class LlmConfigController {
 
         if (!modelNames.isEmpty()) {
             // Remember the key + full catalog as soon as verification succeeds — the picker survives
-            // a page reload and future visits without burning another verify-key quota slot.
-            jsPropertyManager.save(new JsProperty(LLMGeminiEngine.API_KEY_KEY, apiKey));
-            jsPropertyManager.save(new JsProperty(LLMGeminiEngine.VERIFIED_MODELS_KEY, String.join(",", modelNames)));
+            // a page reload and future visits without burning another verify-key quota slot. Tagged
+            // "tier=free" (see #verifyGeminiFree) persists into the free-tier keys instead.
+            String apiKeyKey = free ? LLMGeminiEngine.FREE_API_KEY_KEY : LLMGeminiEngine.API_KEY_KEY;
+            String verifiedModelsKey = free ? LLMGeminiEngine.FREE_VERIFIED_MODELS_KEY : LLMGeminiEngine.VERIFIED_MODELS_KEY;
+            jsPropertyManager.save(new JsProperty(apiKeyKey, apiKey));
+            jsPropertyManager.save(new JsProperty(verifiedModelsKey, String.join(",", modelNames)));
         }
 
         return Map.of("models", modelNames);

@@ -447,6 +447,7 @@ async function openClarificationChat(jobId) {
             setBtnState(jobId, hadGenerated ? 'generated' : 'error');
             threadEl.insertAdjacentHTML('beforeend',
                 `<div class="alert alert-danger py-2 small mb-0">${escapeHtml(result.error || 'Generation failed')}</div>`);
+            threadEl.scrollTop = threadEl.scrollHeight;
             return;
         }
 
@@ -463,6 +464,7 @@ async function openClarificationChat(jobId) {
 
         threadEl.insertAdjacentHTML('beforeend',
             '<div class="alert alert-success py-2 small mb-0"><i class="bi bi-check-circle-fill me-1"></i>CV обновлён.</div>');
+        threadEl.scrollTop = threadEl.scrollHeight;
         const viewBtn = document.createElement('button');
         viewBtn.type = 'button';
         viewBtn.className = 'btn btn-success btn-sm';

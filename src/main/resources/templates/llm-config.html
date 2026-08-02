@@ -27,6 +27,9 @@
             <button class="nav-link" id="tab-btn-CV_MATCH" data-provider="CV_MATCH">Vacancy score</button>
         </li>
         <li class="nav-item">
+            <button class="nav-link" id="tab-btn-CV_MATCH_MANUAL" data-provider="CV_MATCH_MANUAL">Vacancy score (manual)</button>
+        </li>
+        <li class="nav-item">
             <button class="nav-link" id="tab-btn-CV_GENERATE" data-provider="CV_GENERATE">CV Generate</button>
         </li>
         <li class="nav-item">
@@ -48,11 +51,25 @@
 
     <button onclick="history.back()" class="btn btn-secondary mb-3">← Вернуться</button>
 
+    <ul class="nav nav-pills mb-3 d-none" id="geminiTierTabs">
+        <li class="nav-item">
+            <button class="nav-link active" id="tab-btn-tier-paid" data-tier="paid">Платный ключ</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-tier-free" data-tier="free">Бесплатный ключ</button>
+        </li>
+    </ul>
+    <p id="geminiTierHint" class="text-muted small d-none">
+        Каждый обычный вызов сначала пробует бесплатный ключ (модели ниже, тяжёлая → лёгкая), и только когда
+        весь его каскад исчерпан — переходит на платный ключ, в рамках того же запроса. Часы блокировки "если
+        исчерпаны ВСЕ модели" (вкладка "Платный ключ") срабатывают только когда исчерпаны ОБА ключа.
+    </p>
+
     <div class="card shadow-sm mb-4" id="providerConfigCard">
         <div class="card-body">
             <div class="d-flex justify-content-between align-items-center mb-3">
                 <h5 class="card-title mb-0" id="providerTitle">Gemini config</h5>
-                <div>
+                <div id="activeControls">
                     <span id="activeBadge" class="badge bg-success d-none">Active</span>
                     <button id="makeActiveBtn" class="btn btn-sm btn-outline-primary ms-2">Сделать активной</button>
                 </div>
@@ -120,6 +137,7 @@
                     </div>
                     <span class="text-muted small">Текущий таймаут (с учётом backoff): <strong id="effectiveIntervalSecs">—</strong> с.</span>
                 </div>
+                <div id="backoffReasonWrap" class="text-muted small mt-1 d-none">Причина увеличения: <strong id="backoffReason">—</strong></div>
             </div>
             <div class="mb-3">
                 <label for="quotaMaxAttempts" class="form-label">Макс. попыток на модель перед спуском к более лёгкой</label>
@@ -154,11 +172,19 @@
                 Модель, с которой начинается обработка этого типа запроса. При сбое запрос всё так же
                 спускается по каскаду к более лёгким моделям, как обычно.
             </p>
-            <div class="mb-3" style="max-width: 400px;">
-                <label for="modelOverrideSelect" class="form-label">Модель</label>
-                <select id="modelOverrideSelect" class="form-select">
-                    <option value="">По умолчанию (обычный каскад)</option>
-                </select>
+            <div class="mb-3 d-flex flex-wrap gap-4">
+                <div style="max-width: 400px; flex: 1 1 300px;">
+                    <label for="modelOverrideSelect" class="form-label">Модель</label>
+                    <select id="modelOverrideSelect" class="form-select">
+                        <option value="">По умолчанию (обычный каскад)</option>
+                    </select>
+                </div>
+                <div id="cascadeSliderWrap" class="d-none" style="flex: 1 1 240px; max-width: 320px;">
+                    <label for="cascadeSlider" class="form-label">Каскад (heaviest → lightest)</label>
+                    <input type="range" id="cascadeSlider" class="form-range" min="0" max="0" step="1" value="0" list="cascadeSliderTicks">
+                    <datalist id="cascadeSliderTicks"></datalist>
+                    <div class="text-center small mt-1"><strong id="cascadeSliderModelName">—</strong></div>
+                </div>
             </div>
             <button id="saveModelOverrideBtn" class="btn btn-success">
                 <span id="saveModelOverrideSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>

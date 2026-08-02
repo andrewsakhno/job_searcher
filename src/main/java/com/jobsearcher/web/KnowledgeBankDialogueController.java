@@ -88,6 +88,40 @@ public class KnowledgeBankDialogueController {
         return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getKbDialoguePrompt()));
     }
 
+    /**
+     * The post-training reinforcement-quiz prompt as currently in effect — same saved-override/default
+     * fallback shape as {@link #getDialogueSettings}, just under {@link KnowledgeBankDialogueService#QUIZ_PROMPT_KEY}.
+     * Edited on {@code /cv}; only ever consumed on-device (Android's {@code LEARNT} queue), never by this backend.
+     */
+    @GetMapping("/api/knowledge-bank/quiz/settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getQuizSettings() {
+        String defaultPrompt = defaultValuesConfig.getKbQuizPrompt();
+        String prompt = jsPropertyManager.findById(KnowledgeBankDialogueService.QUIZ_PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/knowledge-bank/quiz/settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveQuizSettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(KnowledgeBankDialogueService.QUIZ_PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the quiz prompt's "Сбросить к дефолту" button — the `default-values.yml` text, never the saved one. */
+    @GetMapping("/api/knowledge-bank/quiz/settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getQuizSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getKbQuizPrompt()));
+    }
+
     /** The widget's processing queue — draft "preliminary diagnoses" awaiting a dialogue, oldest first. */
     @GetMapping("/api/knowledge-bank/pending")
     @ResponseBody
@@ -118,7 +152,7 @@ public class KnowledgeBankDialogueController {
         if (entry == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "No knowledge bank entry " + entryId));
         }
-        if (!KnowledgeBankStatus.DRAFT.name().equals(entry.getStatus())) {
+        if (!isResumable(entry)) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Entry " + entryId + " is not a pending draft"));
         }
         if (dialogueService.isTurnQueued(entryId)) {
@@ -188,11 +222,21 @@ public class KnowledgeBankDialogueController {
         if (entry == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "No knowledge bank entry " + entryId));
         }
-        if (!KnowledgeBankStatus.DRAFT.name().equals(entry.getStatus())) {
+        if (!isResumable(entry)) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Entry " + entryId + " is not a pending draft"));
         }
         KnowledgeBankEntry saved = knowledgeBankManager.skip(entryId);
         return ResponseEntity.ok(draftMeta(saved));
+    }
+
+    /**
+     * {@code DRAFT}/{@code GAP} (not started) or {@code IN_PROGRESS} (unfinished chat) — all resumable
+     * via {@code turn}/{@code skip}.
+     */
+    private boolean isResumable(KnowledgeBankEntry entry) {
+        return KnowledgeBankStatus.DRAFT.name().equals(entry.getStatus())
+                || KnowledgeBankStatus.GAP.name().equals(entry.getStatus())
+                || KnowledgeBankStatus.IN_PROGRESS.name().equals(entry.getStatus());
     }
 
     private Long asLong(Object o) {
@@ -213,6 +257,9 @@ public class KnowledgeBankDialogueController {
         m.put("description", e.getDescription());
         m.put("status", e.getStatus());
         m.put("aiAssistantResult", e.getAiAssistantResult());
+        // Raw JSON array string ([{"role","text","skipped"}, ...]) — the frontend parses it directly
+        // to replay history when the candidate reopens an IN_PROGRESS (unfinished) chat.
+        m.put("dialogueTranscript", e.getDialogueTranscript());
         m.put("updatedAt", e.getUpdatedAt() == null ? null : e.getUpdatedAt().toString());
         return m;
     }

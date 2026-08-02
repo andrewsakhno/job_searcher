@@ -9,6 +9,7 @@ import com.jobsearcher.manager.GeneratedCvManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.KnowledgeBankManager;
+import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.GeneratedCv;
 import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.model.KnowledgeBankSource;
@@ -106,6 +107,7 @@ public class CvGenerationService {
     private final RateLimiterService rateLimiterService;
     private final JobPostingManager jobPostingManager;
     private final JsPropertyManager jsPropertyManager;
+    private final ModelOverrideManager modelOverrideManager;
     private final GeneratedCvManager generatedCvManager;
     private final KnowledgeBankManager knowledgeBankManager;
     private final CvRenderService renderService;
@@ -121,6 +123,7 @@ public class CvGenerationService {
     public CvGenerationService(RateLimiterService rateLimiterService,
                                JobPostingManager jobPostingManager,
                                JsPropertyManager jsPropertyManager,
+                               ModelOverrideManager modelOverrideManager,
                                GeneratedCvManager generatedCvManager,
                                KnowledgeBankManager knowledgeBankManager,
                                CvRenderService renderService,
@@ -128,6 +131,7 @@ public class CvGenerationService {
         this.rateLimiterService = rateLimiterService;
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
+        this.modelOverrideManager = modelOverrideManager;
         this.generatedCvManager = generatedCvManager;
         this.knowledgeBankManager = knowledgeBankManager;
         this.renderService = renderService;
@@ -153,7 +157,7 @@ public class CvGenerationService {
      */
     private void putOverride(Map<String, String> payload) {
         String[] override = RateLimiterService.splitModelOverride(
-                jsPropertyManager.findById(MODEL_OVERRIDE_KEY).map(JsProperty::getValue).orElse(""));
+                modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
         if (!override[0].isEmpty()) {
             payload.put("llmProvider", override[0]);
             payload.put("llmModel", override[1]);

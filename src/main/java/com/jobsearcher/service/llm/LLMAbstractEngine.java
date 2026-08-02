@@ -58,7 +58,7 @@ public abstract class LLMAbstractEngine {
     /** The lane dedicated to {@code model}, created on first use (thread name {@code <provider>-<model>-llm-lane}). */
     private Lane laneFor(String model) {
         return lanesByModel.computeIfAbsent(model,
-                m -> new Lane(getProviderId().name().toLowerCase(Locale.ROOT) + "-" + m + "-llm-lane"));
+                m -> new Lane(getProviderId().name().toLowerCase(Locale.ROOT) + "-" + m + "-llm-lane", m));
     }
 
     /** Which provider this engine implements — also the {@code llm_active_provider} value ({@link RateLimiterService#getEngine()}) that selects it. */
@@ -79,11 +79,44 @@ public abstract class LLMAbstractEngine {
     /** Whether a failure is transient and worth retrying/stepping down through the cascade rather than failing the whole call immediately. */
     protected abstract boolean isRetryable(Throwable e);
 
+    /** Short human-readable summary of a retryable failure (e.g. "429 quota exceeded", "503 model overloaded", "connect/read timeout") — shown next to the effective interval on `/llm-config` so an elevated backoff is explainable at a glance. Default falls back to the raw response body/message; {@link LLMGeminiEngine} overrides this with proper categorization. */
+    protected String describeFailure(Throwable e) {
+        return RateLimiterService.responseBodyOrMessage(e);
+    }
+
+    /**
+     * Called on every retryable failure, before the normal same-model-retry/step-down handling — lets
+     * a subclass force an immediate jump to a different cascade level instead of that normal handling
+     * (skipping any further retries/backoff on the current level and every level in between). Default:
+     * no override ({@code -1}). {@link LLMGeminiEngine} uses this so a genuine 429 from a free-tier
+     * model jumps straight to the first paid model instead of retrying/stepping through the rest of
+     * the free tier — a free-tier 429 means that key's quota is genuinely exhausted, not a transient
+     * blip worth waiting out.
+     */
+    protected int forceLevelOnFailure(String model, Throwable e, List<String> models, int currentLevel) {
+        return -1;
+    }
+
     /** Configured minimum delay between consecutive calls, in seconds — also used by callers (e.g. queue ETA display) outside this engine. */
     public abstract long getIntervalSecs();
 
+    /**
+     * Same as {@link #getIntervalSecs()} but scoped to a specific model — default just delegates to
+     * the no-arg version. Overridden by {@link LLMGeminiEngine} so its free-tier models (own key,
+     * typically a stricter per-minute limit) can pace independently of the paid-tier models sharing
+     * the same cascade/lane machinery.
+     */
+    public long getIntervalSecs(String model) {
+        return getIntervalSecs();
+    }
+
     /** Attempts allowed on a single model (initial call included) before stepping down to the next. */
     protected abstract long getMaxAttemptsPerModel();
+
+    /** Same as {@link #getMaxAttemptsPerModel()} but scoped to a specific model — default delegates to the no-arg version; overridden by {@link LLMGeminiEngine} for its free/paid tiers. */
+    protected long getMaxAttemptsPerModel(String model) {
+        return getMaxAttemptsPerModel();
+    }
 
     /** {@code true} while this engine is in a post-exhaustion cooldown and should refuse new work. Default: never. */
     public boolean isQuotaExhausted() {
@@ -133,6 +166,48 @@ public abstract class LLMAbstractEngine {
             max = Math.max(max, lane.getEffectiveIntervalSecs());
         }
         return max;
+    }
+
+    /**
+     * Same as {@link #getEffectiveIntervalSecs()} but restricted to the given models' own lanes —
+     * lets a caller with multiple model tiers sharing one engine (Gemini's free/paid cascades) show
+     * an effective interval scoped to just its own tier. A model with no lane created yet falls back
+     * to its own configured {@link #getIntervalSecs(String)}.
+     */
+    public long getEffectiveIntervalSecs(List<String> models) {
+        if (models.isEmpty()) {
+            return getIntervalSecs();
+        }
+        long max = 0L;
+        for (String model : models) {
+            Lane lane = lanesByModel.get(model);
+            max = Math.max(max, lane != null ? lane.getEffectiveIntervalSecs() : getIntervalSecs(model));
+        }
+        return max;
+    }
+
+    /** Why {@link #getEffectiveIntervalSecs()} is currently elevated above its configured base — empty once no lane is backed off. When more than one lane is elevated, reports the one with the largest interval (mirrors which lane {@link #getEffectiveIntervalSecs()} itself reads). */
+    public String getBackoffReason() {
+        return backoffReasonAmong(lanesByModel.values());
+    }
+
+    /** Same as {@link #getBackoffReason()} but restricted to the given models' own lanes — mirrors {@link #getEffectiveIntervalSecs(List)}. */
+    public String getBackoffReason(List<String> models) {
+        List<Lane> lanes = models.stream().map(lanesByModel::get).filter(java.util.Objects::nonNull).toList();
+        return backoffReasonAmong(lanes);
+    }
+
+    private String backoffReasonAmong(java.util.Collection<Lane> lanes) {
+        long max = 0L;
+        String reason = "";
+        for (Lane lane : lanes) {
+            long interval = lane.getEffectiveIntervalSecs();
+            if (interval > max) {
+                max = interval;
+                reason = lane.getBackoffReason();
+            }
+        }
+        return reason;
     }
 
     /** Number of calls currently queued or in-flight across this engine's per-model lanes. */
@@ -249,18 +324,28 @@ public abstract class LLMAbstractEngine {
                 onModelFailed(model, e);
                 if (!isRetryable(e)) throw e;
 
+                int forcedLevel = forceLevelOnFailure(model, e, models, level);
+                if (forcedLevel >= 0 && forcedLevel < models.size() && forcedLevel != level) {
+                    lane.resetToBase();
+                    attemptsOnCurrentModel = 0;
+                    level = forcedLevel;
+                    log.warn("{}: call failed on model {} ({}); jumping straight to {} instead of retrying/stepping through the rest of the cascade.",
+                            getProviderId(), model, describeFailure(e), models.get(level));
+                    continue;
+                }
+
                 if (triedFallbackProbe) {
                     onAllModelsExhausted(e);
                     throw e;
                 }
 
                 attemptsOnCurrentModel++;
-                long maxAttempts = getMaxAttemptsPerModel();
+                long maxAttempts = getMaxAttemptsPerModel(model);
                 if (attemptsOnCurrentModel < maxAttempts) {
-                    long waitSecs = lane.onFailureBackoff();
+                    String reason = describeFailure(e);
+                    long waitSecs = lane.onFailureBackoff(reason);
                     log.warn("{}: call failed on model {} (attempt {}/{}); backing off {}s before retry. {}",
-                            getProviderId(), model, attemptsOnCurrentModel, maxAttempts, waitSecs,
-                            RateLimiterService.responseBodyOrMessage(e));
+                            getProviderId(), model, attemptsOnCurrentModel, maxAttempts, waitSecs, reason);
                     continue;
                 }
 
@@ -296,10 +381,15 @@ public abstract class LLMAbstractEngine {
     private final class Lane {
         private final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
         private final ExecutorService worker;
+        /** The model this lane paces — passed to the model-aware {@link #getIntervalSecs(String)} so free/paid-tier models (Gemini) can have different configured intervals. */
+        private final String model;
         private volatile long lastRunAt = 0L;
         private final AtomicLong effectiveIntervalSecs = new AtomicLong(0L);
+        /** Why {@link #effectiveIntervalSecs} is currently elevated (see {@link #onFailureBackoff}) — cleared whenever the interval drops back to (or starts below) the configured base. */
+        private volatile String backoffReason = "";
 
-        Lane(String threadName) {
+        Lane(String threadName, String model) {
+            this.model = model;
             this.worker = Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, threadName);
                 t.setDaemon(true);
@@ -352,29 +442,34 @@ public abstract class LLMAbstractEngine {
             lastRunAt = System.currentTimeMillis();
         }
 
-        long onFailureBackoff() {
+        long onFailureBackoff(String reason) {
             long doubled = Math.min(currentIntervalSecs() * 2, MAX_BACKOFF_SECS);
             effectiveIntervalSecs.set(doubled);
+            backoffReason = reason;
             return doubled;
         }
 
         void onCallSucceeded() {
-            long configured = getIntervalSecs();
+            long configured = getIntervalSecs(model);
             long current = effectiveIntervalSecs.get();
             if (current > configured) {
                 effectiveIntervalSecs.set(Math.max((long) (current / 1.5), configured));
+            } else {
+                backoffReason = "";
             }
         }
 
         void resetToBase() {
-            effectiveIntervalSecs.set(getIntervalSecs());
+            effectiveIntervalSecs.set(getIntervalSecs(model));
+            backoffReason = "";
         }
 
         private long currentIntervalSecs() {
-            long configured = getIntervalSecs();
+            long configured = getIntervalSecs(model);
             long current = effectiveIntervalSecs.get();
             if (current < configured) {
                 effectiveIntervalSecs.set(configured);
+                backoffReason = "";
                 return configured;
             }
             return current;
@@ -382,6 +477,10 @@ public abstract class LLMAbstractEngine {
 
         long getEffectiveIntervalSecs() {
             return currentIntervalSecs();
+        }
+
+        String getBackoffReason() {
+            return backoffReason;
         }
 
         private void processLoop() {

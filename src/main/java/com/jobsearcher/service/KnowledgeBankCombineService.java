@@ -2,6 +2,7 @@ package com.jobsearcher.service;
 
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.KnowledgeBankManager;
+import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
@@ -16,20 +17,24 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * LLM-assisted merge behind the {@code /profile} Knowledge Bank "Combine" bulk action: takes 2+
- * confirmed rows (possibly describing different skills — the candidate types the resulting skill name
- * in the combine dialog) and asks the model to synthesize their descriptions into one coherent fact
- * under that name, then hands the result to {@link KnowledgeBankManager#combine} to file the new
- * {@code COMBINED} row and deprecate the sources. Also renames any leftover mentions of the merged-away
- * skill names in the Master CV text (see {@link #renameSkillInMasterCv}), since those are otherwise
- * silently orphaned. Enqueue/poll like every other LLM call in this app
- * ({@link RateLimiterService.RequestType#KB_COMBINE}) — see
- * {@code KnowledgeBankController#combine}/{@code #pollCombine}.
+ * LLM-assisted merge behind the {@code /profile} Knowledge Bank "Combine" bulk action, split into two
+ * steps so the candidate can review/edit the synthesized text before anything is written:
+ * <ol>
+ *   <li>{@link #enqueuePreview}/{@link #runPreview} — takes 2+ confirmed rows (possibly describing
+ *   different skills — the candidate types the resulting skill name in the combine dialog) and asks the
+ *   model to synthesize their descriptions into one coherent fact under that name. Read-only: no DB
+ *   writes. Enqueue/poll like every other LLM call in this app
+ *   ({@link RateLimiterService.RequestType#KB_COMBINE}) — see
+ *   {@code KnowledgeBankController#previewCombine}/{@code #pollCombine}.</li>
+ *   <li>{@link #confirmCombine} — synchronous, no LLM call: takes the (possibly candidate-edited)
+ *   merged text from step 1 and hands it to {@link KnowledgeBankManager#combine} to file the new
+ *   {@code COMBINED} row and deprecate the sources. Also renames any leftover mentions of the
+ *   merged-away skill names in the Master CV text (see {@link #renameSkillInMasterCv}), since those are
+ *   otherwise silently orphaned. See {@code KnowledgeBankController#confirmCombine}.</li>
+ * </ol>
  */
 @Service
 public class KnowledgeBankCombineService {
@@ -53,23 +58,25 @@ public class KnowledgeBankCombineService {
     private final RateLimiterService rateLimiterService;
     private final KnowledgeBankManager knowledgeBankManager;
     private final JsPropertyManager jsPropertyManager;
+    private final ModelOverrideManager modelOverrideManager;
 
     public KnowledgeBankCombineService(RateLimiterService rateLimiterService, KnowledgeBankManager knowledgeBankManager,
-                                        JsPropertyManager jsPropertyManager) {
+                                        JsPropertyManager jsPropertyManager, ModelOverrideManager modelOverrideManager) {
         this.rateLimiterService = rateLimiterService;
         this.knowledgeBankManager = knowledgeBankManager;
         this.jsPropertyManager = jsPropertyManager;
-        rateLimiterService.registerHandler(RateLimiterService.RequestType.KB_COMBINE, this::runCombine);
+        this.modelOverrideManager = modelOverrideManager;
+        rateLimiterService.registerHandler(RateLimiterService.RequestType.KB_COMBINE, this::runPreview);
     }
 
-    /** Enqueues a combine of {@code ids} under the candidate-typed {@code resultSkill} — the caller ({@code KnowledgeBankController#combine}) has already validated there are 2+ ids and that {@code resultSkill} is a single space-free token. */
-    public String enqueueCombine(List<Long> ids, String resultSkill) {
+    /** Enqueues a preview merge of {@code ids} under the candidate-typed {@code resultSkill} — the caller ({@code KnowledgeBankController#previewCombine}) has already validated there are 2+ ids and that {@code resultSkill} is a single space-free token. Nothing is written yet; poll for {@code mergedText} and pass it (as-is or edited) to {@link #confirmCombine}. */
+    public String enqueuePreview(List<Long> ids, String resultSkill) {
         String joined = ids.stream().map(String::valueOf).collect(Collectors.joining(","));
         Map<String, String> payload = new HashMap<>();
         payload.put("ids", joined);
         payload.put("resultSkill", resultSkill);
         String[] override = RateLimiterService.splitModelOverride(
-                jsPropertyManager.findById(MODEL_OVERRIDE_KEY).map(JsProperty::getValue).orElse(""));
+                modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
         if (!override[0].isEmpty()) {
             payload.put("llmProvider", override[0]);
             payload.put("llmModel", override[1]);
@@ -77,11 +84,8 @@ public class KnowledgeBankCombineService {
         return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.KB_COMBINE, payload);
     }
 
-    private Map<String, Object> runCombine(Map<String, String> payload) throws Exception {
-        List<Long> ids = new ArrayList<>();
-        for (String s : payload.get("ids").split(",")) {
-            ids.add(Long.valueOf(s));
-        }
+    private Map<String, Object> runPreview(Map<String, String> payload) throws Exception {
+        List<Long> ids = parseIds(payload.get("ids"));
         String resultSkill = payload.get("resultSkill");
         List<KnowledgeBankEntry> entries = knowledgeBankManager.findByIds(ids);
         if (entries.size() < 2) {
@@ -96,7 +100,21 @@ public class KnowledgeBankCombineService {
         log.info("KB combine: LLM request merging {} entries into skill '{}'", entries.size(), resultSkill);
         String merged = engine.submitFrom(prompt, preferredModel, true).trim();
 
-        KnowledgeBankEntry combined = knowledgeBankManager.combine(entries, merged, resultSkill);
+        return Map.of("mergedText", merged);
+    }
+
+    /**
+     * Synchronous, no LLM call: files {@code mergedText} (the preview from {@link #runPreview}, as-is
+     * or edited by the candidate) under {@code resultSkill} via {@link KnowledgeBankManager#combine},
+     * then sweeps the Master CV text. The caller ({@code KnowledgeBankController#confirmCombine}) has
+     * already validated {@code ids}/{@code resultSkill}/{@code mergedText} are non-blank/well-formed.
+     */
+    public Map<String, Object> confirmCombine(List<Long> ids, String resultSkill, String mergedText) {
+        List<KnowledgeBankEntry> entries = knowledgeBankManager.findByIds(ids);
+        if (entries.size() < 2) {
+            throw new IllegalStateException("Not enough entries left to combine (one or more were deleted in the meantime)");
+        }
+        KnowledgeBankEntry combined = knowledgeBankManager.combine(entries, mergedText, resultSkill);
         renameSkillInMasterCv(entries, resultSkill);
         return Map.of(
                 "id", combined.getId(),
@@ -104,6 +122,14 @@ public class KnowledgeBankCombineService {
                 "skill", combined.getSkill(),
                 "description", combined.getDescription()
         );
+    }
+
+    private List<Long> parseIds(String joined) {
+        List<Long> ids = new ArrayList<>();
+        for (String s : joined.split(",")) {
+            ids.add(Long.valueOf(s));
+        }
+        return ids;
     }
 
     /**
@@ -125,23 +151,12 @@ public class KnowledgeBankCombineService {
 
         String updated = profileText;
         for (String oldSkill : oldSkills) {
-            updated = replaceMentions(updated, oldSkill, resultSkill);
+            updated = MasterCvSkillMentions.replace(updated, oldSkill, resultSkill);
         }
         if (!updated.equals(profileText)) {
             jsPropertyManager.save(new JsProperty(PROFILE_TEXT_KEY, updated));
             log.info("KB combine: renamed Master CV mentions of {} to '{}'", oldSkills, resultSkill);
         }
-    }
-
-    /** Replaces {@code &oldSkill} (the autocomplete mention — bounded like its own trigger regex, i.e. up to whitespace/'&') and {@code **oldSkill**} (manual bold) with {@code newSkill}, case-insensitively. */
-    private String replaceMentions(String text, String oldSkill, String newSkill) {
-        String quoted = Pattern.quote(oldSkill);
-        String replacement = Matcher.quoteReplacement(newSkill);
-        text = Pattern.compile("&" + quoted + "(?=[\\s&]|$)", Pattern.CASE_INSENSITIVE)
-                .matcher(text).replaceAll("&" + replacement);
-        text = Pattern.compile("\\*\\*" + quoted + "\\*\\*", Pattern.CASE_INSENSITIVE)
-                .matcher(text).replaceAll("**" + replacement + "**");
-        return text;
     }
 
     private String buildPrompt(List<KnowledgeBankEntry> entries, String resultSkill) {

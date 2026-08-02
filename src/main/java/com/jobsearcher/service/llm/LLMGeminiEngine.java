@@ -21,6 +21,19 @@ import java.util.Map;
  * final probe all fail on a genuine 429 — see {@link #onAllModelsExhausted}. Settings are read fresh
  * from `js_properties` on every call so a key/model/rate-limit change saved on `/llm-config` applies
  * immediately, including mid-retry.
+ *
+ * <p><b>Free/paid tiers:</b> Google issues a separate "free" API key (its own, typically stricter,
+ * per-minute quota) from the "paid" key configured for billing. {@link #configuredModels()} exposes
+ * both tiers as ONE cascade — every configured free model (heaviest&rarr;lightest), followed by
+ * every configured paid model (heaviest&rarr;lightest) — so a normal call always tries the free key
+ * first and only starts spending the paid key once the whole free tier's attempts are used up on
+ * this call, all within the base class's existing heavy&rarr;light&rarr;final-probe algorithm with
+ * no extra persisted state. Which key/interval/max-attempts apply is resolved per-model via
+ * {@link #isFreeModel(String)} — a model belongs to whichever of {@link #FREE_MODELS_KEY}/
+ * {@link #MODELS_KEY} it was selected into on `/llm-config`, never both. {@link #onAllModelsExhausted}
+ * (the hours-long block-everything cooldown) therefore now only fires once BOTH tiers, combined,
+ * have failed the full cascade plus final probe — i.e. the existing persisted wait state effectively
+ * represents "even the paid key is exhausted", not just "free is exhausted".
  */
 @Service
 public class LLMGeminiEngine extends LLMAbstractEngine {
@@ -37,6 +50,16 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
     /** Persisted state (not a user-editable setting): epoch millis until which new work is blocked. */
     public static final String QUOTA_EXHAUSTED_UNTIL_KEY = "gemini_quota_exhausted_until_millis";
 
+    /** Free-tier mirrors of the keys above — same shape/semantics, own key, own model cascade, own rate limit, tried first on every call. See class Javadoc. */
+    public static final String FREE_API_KEY_KEY = "gemini_free_api_key";
+    public static final String FREE_MODELS_KEY = "gemini_free_models";
+    public static final String FREE_VERIFIED_MODELS_KEY = "gemini_free_verified_models";
+    public static final String FREE_UNAVAILABLE_MODELS_KEY = "gemini_free_unavailable_models";
+    public static final String FREE_RATE_LIMIT_INTERVAL_SECS_KEY = "gemini_free_rate_limit_interval_secs";
+    public static final long FREE_DEFAULT_INTERVAL_SECS = 60L;
+    public static final String FREE_QUOTA_MAX_ATTEMPTS_KEY = "gemini_free_quota_max_attempts";
+    public static final long FREE_DEFAULT_QUOTA_MAX_ATTEMPTS = 10L;
+
     private final RestTemplate restTemplate;
 
     public LLMGeminiEngine(JsPropertyManager jsPropertyManager, RestTemplate restTemplate) {
@@ -51,27 +74,59 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
 
     @Override
     public boolean isConfigured() {
-        return !currentApiKey().isBlank() && !configuredModels().isEmpty();
+        return (!currentApiKey().isBlank() && !configuredPaidModels().isEmpty())
+                || (!currentFreeApiKey().isBlank() && !configuredFreeModels().isEmpty());
     }
 
-    /** Reads the current Gemini API key fresh from `js_properties` — never cached, so a key rotated on `/llm-config` applies to the very next call, including a retry mid backoff. */
+    /** Reads the current Gemini (paid) API key fresh from `js_properties` — never cached, so a key rotated on `/llm-config` applies to the very next call, including a retry mid backoff. */
     public String currentApiKey() {
         return jsPropertyManager.findById(API_KEY_KEY).map(JsProperty::getValue).orElse("");
     }
 
+    /** Reads the current free-tier Gemini API key fresh from `js_properties`. Blank if the free tier isn't configured. */
+    public String currentFreeApiKey() {
+        return jsPropertyManager.findById(FREE_API_KEY_KEY).map(JsProperty::getValue).orElse("");
+    }
+
     /**
-     * The model cascade chosen on `/llm-config` (`js_properties` key {@code gemini_models},
+     * The paid-tier model cascade chosen on `/llm-config` (`js_properties` key {@code gemini_models},
      * comma-separated, heaviest first). The models.list response's `name` field is already prefixed
      * ("models/gemini-2.5-flash") — strip it before rebuilding the generateContent URL.
      */
-    @Override
-    protected List<String> configuredModels() {
-        return jsPropertyManager.findById(MODELS_KEY).map(JsProperty::getValue).stream()
+    public List<String> configuredPaidModels() {
+        return modelsFromCsv(MODELS_KEY);
+    }
+
+    /** Same as {@link #configuredPaidModels()} but for the free-tier cascade (`js_properties` key {@code gemini_free_models}). */
+    public List<String> configuredFreeModels() {
+        return modelsFromCsv(FREE_MODELS_KEY);
+    }
+
+    private List<String> modelsFromCsv(String key) {
+        return jsPropertyManager.findById(key).map(JsProperty::getValue).stream()
                 .flatMap(csv -> Arrays.stream(csv.split(",")))
                 .map(String::trim)
                 .filter(m -> !m.isEmpty())
                 .map(m -> m.startsWith("models/") ? m.substring("models/".length()) : m)
                 .toList();
+    }
+
+    /**
+     * The whole cascade this engine steps through on a call: every free-tier model
+     * (heaviest&rarr;lightest) followed by every paid-tier model (heaviest&rarr;lightest) — see class
+     * Javadoc. A model's tier (and therefore which key/interval/max-attempts apply) is decided by
+     * {@link #isFreeModel(String)}.
+     */
+    @Override
+    protected List<String> configuredModels() {
+        List<String> combined = new ArrayList<>(configuredFreeModels());
+        combined.addAll(configuredPaidModels());
+        return combined;
+    }
+
+    /** {@code true} if {@code model} (already stripped, as {@link #configuredModels()} returns it) was selected into the free-tier cascade rather than the paid one. */
+    private boolean isFreeModel(String model) {
+        return configuredFreeModels().contains(model);
     }
 
     /** Public mirror of {@link #configuredModels()} — the Android sync endpoint needs the same stripped cascade to call Gemini's {@code generateContent} directly from the phone. */
@@ -82,8 +137,9 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
     @SuppressWarnings("unchecked")
     @Override
     protected Map<String, Object> callModel(String model, String prompt) throws Exception {
+        String apiKey = isFreeModel(model) ? currentFreeApiKey() : currentApiKey();
         String url = "https://generativelanguage.googleapis.com/v1beta/models/"
-                + model + ":generateContent?key=" + currentApiKey();
+                + model + ":generateContent?key=" + apiKey;
         Map<String, Object> requestBody = Map.of(
                 "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt))))
         );
@@ -137,32 +193,51 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
         unmarkModelUnavailable(model);
     }
 
+    /** Union of both tiers' unavailable-model lists — used by `/llm-config`'s status banner, which doesn't distinguish tiers. */
     @Override
     public List<String> unavailableModels() {
-        return jsPropertyManager.findById(UNAVAILABLE_MODELS_KEY).map(JsProperty::getValue).stream()
+        List<String> combined = new ArrayList<>(unavailableModelsFromCsv(UNAVAILABLE_MODELS_KEY));
+        combined.addAll(unavailableModelsFromCsv(FREE_UNAVAILABLE_MODELS_KEY));
+        return combined;
+    }
+
+    /** Paid-tier unavailable models only — `/llm-config`'s paid model picker only needs to flag its own models. */
+    public List<String> unavailablePaidModels() {
+        return unavailableModelsFromCsv(UNAVAILABLE_MODELS_KEY);
+    }
+
+    /** Free-tier unavailable models only — `/llm-config`'s free model picker only needs to flag its own models. */
+    public List<String> unavailableFreeModels() {
+        return unavailableModelsFromCsv(FREE_UNAVAILABLE_MODELS_KEY);
+    }
+
+    private List<String> unavailableModelsFromCsv(String key) {
+        return jsPropertyManager.findById(key).map(JsProperty::getValue).stream()
                 .flatMap(csv -> Arrays.stream(csv.split(",")))
                 .map(String::trim)
                 .filter(m -> !m.isEmpty())
                 .toList();
     }
 
-    /** {@code model} arrives stripped (see {@link #configuredModels()}) — re-add the {@code models/} prefix so this matches the exact strings {@link #MODELS_KEY}/{@link #VERIFIED_MODELS_KEY} use, which is what the `/llm-config` picker compares against. */
+    /** {@code model} arrives stripped (see {@link #configuredModels()}) — re-add the {@code models/} prefix so this matches the exact strings {@link #MODELS_KEY}/{@link #VERIFIED_MODELS_KEY} (or their free-tier counterparts) use, which is what the `/llm-config` picker compares against. */
     private void markModelUnavailable(String model) {
+        String key = isFreeModel(model) ? FREE_UNAVAILABLE_MODELS_KEY : UNAVAILABLE_MODELS_KEY;
         String prefixed = "models/" + model;
-        List<String> current = unavailableModels();
+        List<String> current = unavailableModelsFromCsv(key);
         if (!current.contains(prefixed)) {
             List<String> updated = new ArrayList<>(current);
             updated.add(prefixed);
-            jsPropertyManager.save(new JsProperty(UNAVAILABLE_MODELS_KEY, String.join(",", updated)));
+            jsPropertyManager.save(new JsProperty(key, String.join(",", updated)));
         }
     }
 
     private void unmarkModelUnavailable(String model) {
+        String key = isFreeModel(model) ? FREE_UNAVAILABLE_MODELS_KEY : UNAVAILABLE_MODELS_KEY;
         String prefixed = "models/" + model;
-        List<String> current = unavailableModels();
+        List<String> current = unavailableModelsFromCsv(key);
         if (current.contains(prefixed)) {
             List<String> updated = current.stream().filter(m -> !m.equals(prefixed)).toList();
-            jsPropertyManager.save(new JsProperty(UNAVAILABLE_MODELS_KEY, String.join(",", updated)));
+            jsPropertyManager.save(new JsProperty(key, String.join(",", updated)));
         }
     }
 
@@ -173,18 +248,59 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
         return false;
     }
 
-    /** Shares the base interval setting with {@link RateLimiterService}'s translate/verify-key lane — one `js_properties` value governs the whole Gemini key regardless of which lane is calling. */
+    /** Categorizes a retryable failure for display next to the effective interval on `/llm-config`, instead of the raw (often large, JSON) response body {@link LLMAbstractEngine}'s default would show. */
+    @Override
+    protected String describeFailure(Throwable e) {
+        if (isQuotaExceeded(e)) return "429 quota exceeded";
+        if (isServiceUnavailable(e)) return "503 model overloaded";
+        if (isModelNotFound(e)) return "404 model not found";
+        if (isTimeout(e)) return "connect/read timeout";
+        return super.describeFailure(e);
+    }
+
+    /**
+     * A genuine 429 from a free-tier model means that free key's quota is exhausted for real (unlike
+     * a 503/timeout, which are transient) — so instead of retrying the same free model or stepping
+     * down through the remaining free models, jump straight to the first configured paid model on the
+     * very next attempt. Paid-tier 429s (and any 429 once no paid model is configured) fall through to
+     * the normal per-model retry/step-down/final-probe handling, same as before.
+     */
+    @Override
+    protected int forceLevelOnFailure(String model, Throwable e, List<String> models, int currentLevel) {
+        if (isFreeModel(model) && isQuotaExceeded(e)) {
+            List<String> paidModels = configuredPaidModels();
+            if (!paidModels.isEmpty()) {
+                return models.indexOf(paidModels.get(0));
+            }
+        }
+        return super.forceLevelOnFailure(model, e, models, currentLevel);
+    }
+
+    /** Paid-tier base interval — shares it with {@link RateLimiterService}'s translate/verify-key lane, same as before the free tier existed. */
     @Override
     public long getIntervalSecs() {
         return longProperty(RateLimiterService.RATE_LIMIT_INTERVAL_SECS_KEY, RateLimiterService.DEFAULT_INTERVAL_SECS);
     }
 
-    /** Shares {@code gemini_quota_max_attempts} with {@link RateLimiterService}'s translate/verify-key lane, same reasoning as {@link #getIntervalSecs()}. */
+    /** Free-tier models pace on their own configured interval instead of the paid one; paid-tier models are unaffected (delegates to {@link #getIntervalSecs()}). */
+    @Override
+    public long getIntervalSecs(String model) {
+        return isFreeModel(model) ? longProperty(FREE_RATE_LIMIT_INTERVAL_SECS_KEY, FREE_DEFAULT_INTERVAL_SECS) : getIntervalSecs();
+    }
+
+    /** Paid-tier base max-attempts — shares {@code gemini_quota_max_attempts} with {@link RateLimiterService}'s translate/verify-key lane, same reasoning as {@link #getIntervalSecs()}. */
     @Override
     protected long getMaxAttemptsPerModel() {
         return longProperty(RateLimiterService.QUOTA_MAX_ATTEMPTS_KEY, RateLimiterService.DEFAULT_QUOTA_MAX_ATTEMPTS);
     }
 
+    /** Free-tier models use their own configured max-attempts instead of the paid one; paid-tier models are unaffected (delegates to {@link #getMaxAttemptsPerModel()}). */
+    @Override
+    protected long getMaxAttemptsPerModel(String model) {
+        return isFreeModel(model) ? longProperty(FREE_QUOTA_MAX_ATTEMPTS_KEY, FREE_DEFAULT_QUOTA_MAX_ATTEMPTS) : getMaxAttemptsPerModel();
+    }
+
+    /** How long, once the WHOLE combined free+paid cascade (plus final probe) has failed on a genuine quota error, new work is refused — see class Javadoc. */
     public long getAllModelsExhaustedWaitHours() {
         return longProperty(ALL_MODELS_EXHAUSTED_WAIT_HOURS_KEY, DEFAULT_ALL_MODELS_EXHAUSTED_WAIT_HOURS);
     }

@@ -8,10 +8,12 @@ import com.jobsearcher.android.db.entity.EmailMatchEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
 import com.jobsearcher.android.db.entity.NoteEntity;
+import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.network.model.EmailMatchDto;
 import com.jobsearcher.android.network.model.FilterEntryDto;
 import com.jobsearcher.android.network.model.KnowledgeBankEntryDto;
+import com.jobsearcher.android.network.model.KnowledgeBankInterviewDto;
 import com.jobsearcher.android.network.model.KnowledgeBankResolutionDto;
 import com.jobsearcher.android.network.model.MarkedUpdateDto;
 import com.jobsearcher.android.network.model.NoteDto;
@@ -59,6 +61,14 @@ public class SyncManager {
     private final Executor executor = Executors.newSingleThreadExecutor();
     private SyncListener listener;
 
+    // Local row ids of the pending_kb_interviews sent in the request currently in flight — set by
+    // buildRequest() and consumed right after a successful sync to delete exactly those rows (not a
+    // blanket clear, so an interview added by the candidate concurrently with this sync round-trip
+    // isn't silently dropped before it's ever sent). Safe as plain instance state: this class's
+    // single-thread executor guarantees buildRequest() and the post-success cleanup in syncNow()
+    // never interleave with another sync attempt.
+    private List<Long> pendingInterviewIdsInRequest = new ArrayList<>();
+
     public SyncManager(Context context) {
         this.context = context.getApplicationContext();
         this.prefs = new SyncPreferences(context);
@@ -104,6 +114,11 @@ public class SyncManager {
             }
 
             applyResponse(response.body());
+            // The webapp applied this request's knowledgeBankInterviews in the same round-trip that
+            // just succeeded, so it's now safe to drop exactly the rows that were sent.
+            if (!pendingInterviewIdsInRequest.isEmpty()) {
+                AppDatabase.get(context).pendingKbInterviewDao().deleteByIds(pendingInterviewIdsInRequest);
+            }
             // Only now, after the vacancies delta above was durably applied, do we consider this
             // response's jobIds confirmable — sent back as acknowledgedVacancyJobIds on the *next*
             // request, so the webapp can safely mark them android_synced_at (see SyncService).
@@ -303,6 +318,20 @@ public class SyncManager {
             req.knowledgeBankResolutions.add(dto);
         }
 
+        // Pending "add a skill gap" captures from the CV-match Differences pills — resent until
+        // acked (see the pendingInterviewIdsInRequest cleanup in syncNow()).
+        req.knowledgeBankInterviews = new ArrayList<>();
+        pendingInterviewIdsInRequest = new ArrayList<>();
+        for (PendingKbInterviewEntity e : db.pendingKbInterviewDao().findAll()) {
+            KnowledgeBankInterviewDto dto = new KnowledgeBankInterviewDto();
+            dto.jobId = e.jobId;
+            dto.skill = e.skill;
+            dto.project = e.project;
+            dto.description = e.description;
+            req.knowledgeBankInterviews.add(dto);
+            pendingInterviewIdsInRequest.add(e.id);
+        }
+
         return req;
     }
 
@@ -490,7 +519,8 @@ public class SyncManager {
 
         // Cache Gemini credentials/prompt for the AI Assistant tab to call generateContent directly,
         // independent of the webapp being reachable afterward.
-        prefs.setGeminiConfig(resp.geminiApiKey, resp.geminiModels, resp.kbDialoguePrompt);
+        prefs.setGeminiConfig(resp.geminiApiKey, resp.geminiModels, resp.geminiFreeApiKey, resp.geminiFreeModels,
+                resp.kbDialoguePrompt, resp.kbQuizPrompt);
         applyKnowledgeBankDrafts(db, resp.knowledgeBankDrafts);
     }
 
@@ -525,7 +555,10 @@ public class SyncManager {
             // Keep any further-along local transcript; only seed from the server when nothing local yet.
             e.dialogueTranscript = (existing != null && existing.dialogueTranscript != null && !existing.dialogueTranscript.isBlank())
                 ? existing.dialogueTranscript : dto.dialogueTranscript;
-            e.status = "DRAFT";
+            // Preserve the server's real status (DRAFT/IN_PROGRESS/GAP/LEARNT) instead of coalescing —
+            // the AI Assistant tab needs it to tell an untrained skill gap (GAP) apart from one ready
+            // for its reinforcement quiz (LEARNT). Falls back to DRAFT only if the server ever omits it.
+            e.status = (dto.status != null && !dto.status.isBlank()) ? dto.status : "DRAFT";
             e.pendingResolution = false;
             toUpsert.add(e);
         }

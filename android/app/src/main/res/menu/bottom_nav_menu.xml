@@ -7,21 +7,6 @@
         android:title="@string/nav_vacancies"/>
 
     <item
-        android:id="@+id/nav_filters"
-        android:icon="@drawable/ic_filter"
-        android:title="@string/nav_filters"/>
-
-    <item
-        android:id="@+id/nav_notes"
-        android:icon="@android:drawable/ic_menu_edit"
-        android:title="@string/nav_notes"/>
-
-    <item
-        android:id="@+id/nav_applications"
-        android:icon="@android:drawable/ic_menu_send"
-        android:title="@string/nav_applications"/>
-
-    <item
         android:id="@+id/nav_ai_assistant"
         android:icon="@android:drawable/ic_menu_help"
         android:title="@string/nav_ai_assistant"/>

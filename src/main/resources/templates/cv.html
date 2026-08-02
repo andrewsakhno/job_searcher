@@ -30,6 +30,9 @@
             <button class="nav-link" id="tab-btn-cvmatch" data-bs-toggle="tab" data-bs-target="#tab-cvmatch" type="button" role="tab">CV Match</button>
         </li>
         <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-cvmatchmanual" data-bs-toggle="tab" data-bs-target="#tab-cvmatchmanual" type="button" role="tab">CV Match (manual paste)</button>
+        </li>
+        <li class="nav-item" role="presentation">
             <button class="nav-link" id="tab-btn-cvgenerate" data-bs-toggle="tab" data-bs-target="#tab-cvgenerate" type="button" role="tab">CV Generation</button>
         </li>
         <li class="nav-item" role="presentation">
@@ -86,6 +89,29 @@
             </button>
             <button id="resetCvMatchPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
             <span id="saveCvMatchSettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-cvmatchmanual" role="tabpanel">
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">CV Match (manual paste) — prompt</h5>
+            <p class="text-muted small">
+                Used by the "Check skills" button on the manual CV-generate modal (`/vacancies`, "Generate CV from
+                pasted vacancy text") — kept independent of the "CV Match" prompt above so tuning one can't
+                silently change the other.
+            </p>
+            <div class="mb-3">
+                <label class="form-label small text-muted">Prompt used to compute unmatched skills for a pasted vacancy description</label>
+                <textarea id="cvMatchManualPrompt" class="form-control" rows="8"></textarea>
+            </div>
+            <button id="saveCvMatchManualSettingsBtn" class="btn btn-success">
+                <span id="saveCvMatchManualSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetCvMatchManualPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveCvMatchManualSettingsMsg" class="small ms-2"></span>
         </div>
     </div>
     </div>
@@ -204,6 +230,31 @@
             </button>
             <button id="resetKbDialoguePromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
             <span id="saveKbDialogueSettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">Knowledge Bank AI Assistant — reinforcement-quiz prompt</h5>
+            <div class="mb-3">
+                <label class="form-label small text-muted">
+                    Prompt for the on-device (Android-only) quiz run after a candidate completes a training
+                    lecture for a skill gap (status LEARNT → re-selecting the skill quizzes them on it, then
+                    finalizes it into the Knowledge Bank as a confirmed fact, same as a normal interview).
+                </label>
+                <textarea id="kbQuizPrompt" class="form-control" rows="12"></textarea>
+                <div class="form-text">
+                    Same fixed two-JSON-shape contract as the dialogue prompt above
+                    (<code>{"stage":"question",...}</code> / <code>{"stage":"sufficient",...}</code>) — this
+                    prompt is only ever consumed by the Android app, never by this server.
+                </div>
+            </div>
+            <button id="saveKbQuizSettingsBtn" class="btn btn-success">
+                <span id="saveKbQuizSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetKbQuizPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveKbQuizSettingsMsg" class="small ms-2"></span>
         </div>
     </div>
     </div>

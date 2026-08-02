@@ -88,12 +88,25 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
     List<String> findDistinctSkills(@Param("keyword") String keyword);
 
     @Query("""
-            SELECT s FROM JobPosting j
+            SELECT s AS skill, j.title AS title, j.description AS description FROM JobPosting j
             JOIN j.skillList s
             WHERE (j.dismissed IS NULL OR j.dismissed = false)
               AND s IS NOT NULL AND s <> ''
+            ORDER BY j.discoveredAt DESC
             """)
-    List<String> findActiveSkillTokens();
+    List<SkillOccurrenceRow> findActiveSkillOccurrences();
+
+    /**
+     * One (skill, title, description) row from {@link #findActiveSkillOccurrences()} — carries the
+     * posting's own title/description inline so the skill-gap table can show which posting demanded a
+     * skill without a second lookup (and without needing to worry about that posting being archived by
+     * the time it's shown — no jobId is retained to look up later).
+     */
+    interface SkillOccurrenceRow {
+        String getSkill();
+        String getTitle();
+        String getDescription();
+    }
 
     /**
      * Rows not yet confirmed synced by the Android app (whether never delivered, or delivered with

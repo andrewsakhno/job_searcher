@@ -100,6 +100,23 @@ public class KnowledgeBankManager {
         return result;
     }
 
+    /**
+     * Distinct skill names across the whole bank for the Master CV textarea's {@code '&'}-triggered
+     * autocomplete — deduped case-insensitively (keeping the first-seen casing) so near-duplicates like
+     * {@code ".NET"}/{@code ".net"}/{@code ".Net"} collapse to a single suggestion instead of each
+     * appearing as its own entry.
+     */
+    @Transactional(readOnly = true)
+    public List<String> findDistinctSkillNames() {
+        java.util.Map<String, String> byLowerCase = new java.util.LinkedHashMap<>();
+        for (String skill : repository.findDistinctSkills()) {
+            if (skill == null || skill.isBlank()) continue;
+            String trimmed = skill.trim();
+            byLowerCase.putIfAbsent(trimmed.toLowerCase(java.util.Locale.ROOT), trimmed);
+        }
+        return byLowerCase.values().stream().sorted(String.CASE_INSENSITIVE_ORDER).toList();
+    }
+
     @Transactional(readOnly = true)
     public Optional<KnowledgeBankEntry> findById(Long id) {
         return repository.findById(id);
@@ -111,10 +128,48 @@ public class KnowledgeBankManager {
         return repository.findAllById(ids);
     }
 
-    /** Draft "preliminary diagnosis" rows awaiting a dialogue, oldest first — the widget's processing queue. */
+    /**
+     * The widget's processing queue: draft "preliminary diagnosis" rows awaiting a dialogue, plus
+     * {@code IN_PROGRESS} rows whose dialogue was started but not finished — both are resumable from
+     * the same {@code turn}/{@code skip} endpoints, oldest first.
+     */
     @Transactional(readOnly = true)
     public List<KnowledgeBankEntry> findDraftQueue() {
-        return repository.findByStatusOrderByCreatedAtAsc(KnowledgeBankStatus.DRAFT.name());
+        return repository.findByStatusInOrderByCreatedAtAsc(
+                List.of(KnowledgeBankStatus.DRAFT.name(), KnowledgeBankStatus.IN_PROGRESS.name(),
+                        KnowledgeBankStatus.GAP.name()));
+    }
+
+    /**
+     * Flips a {@code DRAFT}/{@code GAP} entry to {@link KnowledgeBankStatus#IN_PROGRESS} the moment its
+     * dialogue actually starts (the first question is asked) — distinguishes a not-yet-started draft
+     * from an unfinished chat so the AI-assistant widget can highlight the latter differently. A no-op
+     * once already {@code IN_PROGRESS} (every later turn calls this again).
+     */
+    @Transactional
+    public void markInProgress(Long entryId) {
+        repository.findById(entryId).ifPresent(entry -> {
+            if (!isUnstarted(entry.getStatus())) return;
+            entry.setStatus(KnowledgeBankStatus.IN_PROGRESS.name());
+            repository.save(entry);
+        });
+    }
+
+    private boolean isUnstarted(String status) {
+        return KnowledgeBankStatus.DRAFT.name().equals(status) || KnowledgeBankStatus.GAP.name().equals(status);
+    }
+
+    /**
+     * The Android AI Assistant tab's quiz queue: {@code LEARNT} entries — a training lecture was
+     * completed for the skill gap, now awaiting the on-device reinforcement quiz. Deliberately kept
+     * separate from {@link #findDraftQueue()} (which the webapp's own widget also reads) rather than
+     * folded in, since the webapp has no quiz UI and {@code KnowledgeBankDialogueController#isResumable}
+     * doesn't accept {@code LEARNT} — mixing it into the shared queue would render a chip there that
+     * 409s on tap.
+     */
+    @Transactional(readOnly = true)
+    public List<KnowledgeBankEntry> findLearntQueue() {
+        return repository.findByStatusInOrderByCreatedAtAsc(List.of(KnowledgeBankStatus.LEARNT.name()));
     }
 
     /**
@@ -140,9 +195,11 @@ public class KnowledgeBankManager {
     /**
      * The {@code /profile} MANUAL form's write: upsert-by-{@code (project, skill, jobId=null)}
      * (case-insensitive on project/skill) exactly like {@link #upsert}, but always leaving the row
-     * {@link KnowledgeBankStatus#DRAFT} so a manually-typed note also goes through the AI-assistant dialogue before
-     * becoming a usable fact. The upsert semantics are load-bearing for the form: editing an existing
-     * (project, skill) and re-saving must overwrite in place rather than pile up duplicates.
+     * {@link KnowledgeBankStatus#DRAFT} (or {@link KnowledgeBankStatus#GAP} when {@code fromGap} is
+     * true — the {@code /profile} "Skill Gap" tab's "Add skill" button, as opposed to this same
+     * upsert's other callers) so a manually-typed note also goes through the AI-assistant dialogue
+     * before becoming a usable fact. The upsert semantics are load-bearing for the form: editing an
+     * existing (project, skill) and re-saving must overwrite in place rather than pile up duplicates.
      *
      * <p>Any previous {@link KnowledgeBankEntry#getAiAssistantResult()} and
      * {@link KnowledgeBankEntry#getDialogueTranscript()} are cleared — the freshly-edited raw text is a
@@ -150,14 +207,14 @@ public class KnowledgeBankManager {
      */
     @Transactional
     public KnowledgeBankEntry upsertDraft(String project, String skill, String description,
-                                           String question, KnowledgeBankSource source) {
+                                           String question, KnowledgeBankSource source, boolean fromGap) {
         LocalDateTime now = LocalDateTime.now();
         KnowledgeBankEntry entry = repository.findByProjectIgnoreCaseAndSkillIgnoreCaseAndJobId(project, skill, null)
                 .orElseGet(() -> new KnowledgeBankEntry(project, skill, description, question, source.name(), null, now, now));
         entry.setDescription(description);
         entry.setQuestion(question);
         entry.setSource(source.name());
-        entry.setStatus(KnowledgeBankStatus.DRAFT.name());
+        entry.setStatus((fromGap ? KnowledgeBankStatus.GAP : KnowledgeBankStatus.DRAFT).name());
         entry.setAiAssistantResult(null);
         entry.setDialogueTranscript(null);
         entry.setUpdatedAt(now);
@@ -228,17 +285,21 @@ public class KnowledgeBankManager {
 
     /**
      * Applies the terminal outcome of a dialogue run entirely on Android (see
-     * {@code KnowledgeBankResolutionDto}) — same two shapes as {@link #finalizeDialogue}/{@link #skip},
-     * except the transcript is supplied wholesale (built turn-by-turn on the phone, not via
-     * {@link #appendTranscriptTurn}) so the webapp's copy reflects the phone-run conversation. A stale
-     * entry (already resolved, e.g. by the desktop, before this sync request landed) is left untouched
-     * rather than overwritten, mirroring {@code JobPostingRepository.confirmAndroidSynced}'s
-     * stale-ack tolerance.
+     * {@code KnowledgeBankResolutionDto}) — same two shapes as {@link #finalizeDialogue}/{@link #skip}
+     * (plus the {@code GAP}→{@code LEARNT} "training completed" transition, which carries no
+     * {@code aiAssistantResult}), except the transcript is supplied wholesale (built turn-by-turn on
+     * the phone, not via {@link #appendTranscriptTurn}) so the webapp's copy reflects the phone-run
+     * conversation. A stale entry (already resolved, e.g. by the desktop, before this sync request
+     * landed) is left untouched rather than overwritten, mirroring
+     * {@code JobPostingRepository.confirmAndroidSynced}'s stale-ack tolerance.
      */
     @Transactional
     public void applyAndroidResolution(Long entryId, String status, String aiAssistantResult, String dialogueTranscript) {
         repository.findById(entryId).ifPresent(entry -> {
-            if (!KnowledgeBankStatus.DRAFT.name().equals(entry.getStatus())) return;
+            boolean unresolved = isUnstarted(entry.getStatus())
+                    || KnowledgeBankStatus.IN_PROGRESS.name().equals(entry.getStatus())
+                    || KnowledgeBankStatus.LEARNT.name().equals(entry.getStatus());
+            if (!unresolved) return;
             entry.setDialogueTranscript(dialogueTranscript);
             entry.setStatus(status);
             if (KnowledgeBankStatus.CONFIRMED.name().equals(status)) {
@@ -278,6 +339,22 @@ public class KnowledgeBankManager {
     @Transactional
     public void delete(Long id) {
         repository.deleteById(id);
+    }
+
+    /**
+     * Renames the skill on a single entry — backs the {@code /profile} Knowledge Bank table's
+     * clickable skill pill. Unlike {@link #combine}, this never touches {@link #status}: it's a plain
+     * label edit on whichever row was clicked, not a lifecycle transition. The caller
+     * ({@code KnowledgeBankController#renameSkill}) is responsible for sweeping the Master CV text for
+     * leftover mentions of the old name, since that's a cross-cutting concern this manager doesn't own.
+     */
+    @Transactional
+    public KnowledgeBankEntry renameSkill(Long id, String newSkill) {
+        KnowledgeBankEntry entry = repository.findById(id)
+                .orElseThrow(() -> new IllegalStateException("No knowledge bank entry " + id));
+        entry.setSkill(newSkill);
+        entry.setUpdatedAt(LocalDateTime.now());
+        return repository.save(entry);
     }
 
     /**

@@ -4,6 +4,7 @@ import com.jobsearcher.model.ArchivedJobPosting;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.repository.ArchivedJobPostingRepository;
 import com.jobsearcher.repository.JobPostingRepository;
+import com.jobsearcher.service.SkillGapService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -136,8 +137,10 @@ public class JobPostingManager {
         return repository.findDistinctSkills(keyword);
     }
 
-    public List<String> findActiveSkillTokens() {
-        return repository.findActiveSkillTokens();
+    public List<SkillGapService.SkillOccurrence> findActiveSkillOccurrences() {
+        return repository.findActiveSkillOccurrences().stream()
+                .map(row -> new SkillGapService.SkillOccurrence(row.getSkill(), row.getTitle(), row.getDescription()))
+                .toList();
     }
 
 }

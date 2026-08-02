@@ -20,9 +20,11 @@ import java.util.Map;
  *   <li>{@code cv_generate_prompt} — the CV-generation prompt</li>
  *   <li>{@code cover_letter_generate_prompt} — the cover-letter-generation prompt</li>
  *   <li>{@code cv_match_prompt} — the CV-match scoring prompt</li>
+ *   <li>{@code cv_match_manual_prompt} — the manual "Check skills" (pasted-text) CV-match scoring prompt</li>
  *   <li>{@code cv_generate_reviewer_prompt} — the optional CV drafter/reviewer second-pass prompt</li>
  *   <li>{@code cv_generate_clarification_prompt} — the CV-generation "I can't map this skill" clarification contract</li>
  *   <li>{@code kb_dialogue_prompt} — the Knowledge Bank AI assistant's dialogue prompt</li>
+ *   <li>{@code kb_quiz_prompt} — the Knowledge Bank AI assistant's post-training reinforcement-quiz prompt (Android {@code LEARNT} queue only)</li>
  * </ul>
  */
 @Component
@@ -34,9 +36,11 @@ public class DefaultValuesConfig {
     private String cvGeneratePrompt = "";
     private String coverLetterGeneratePrompt = "";
     private String cvMatchPrompt = "";
+    private String cvMatchManualPrompt = "";
     private String cvGenerateReviewerPrompt = "";
     private String cvGenerateClarificationPrompt = "";
     private String kbDialoguePrompt = "";
+    private String kbQuizPrompt = "";
 
     public DefaultValuesConfig(@Value("classpath:default-values.yml") Resource resource) {
         try {
@@ -51,9 +55,11 @@ public class DefaultValuesConfig {
                 cvGeneratePrompt = String.valueOf(data.getOrDefault("cv_generate_prompt", ""));
                 coverLetterGeneratePrompt = String.valueOf(data.getOrDefault("cover_letter_generate_prompt", ""));
                 cvMatchPrompt = String.valueOf(data.getOrDefault("cv_match_prompt", ""));
+                cvMatchManualPrompt = String.valueOf(data.getOrDefault("cv_match_manual_prompt", ""));
                 cvGenerateReviewerPrompt = String.valueOf(data.getOrDefault("cv_generate_reviewer_prompt", ""));
                 cvGenerateClarificationPrompt = String.valueOf(data.getOrDefault("cv_generate_clarification_prompt", ""));
                 kbDialoguePrompt = String.valueOf(data.getOrDefault("kb_dialogue_prompt", ""));
+                kbQuizPrompt = String.valueOf(data.getOrDefault("kb_quiz_prompt", ""));
             }
         } catch (Exception e) {
             log.error("Error loading default-values.yml", e);
@@ -76,6 +82,10 @@ public class DefaultValuesConfig {
         return cvMatchPrompt;
     }
 
+    public String getCvMatchManualPrompt() {
+        return cvMatchManualPrompt;
+    }
+
     public String getCvGenerateReviewerPrompt() {
         return cvGenerateReviewerPrompt;
     }
@@ -86,5 +96,9 @@ public class DefaultValuesConfig {
 
     public String getKbDialoguePrompt() {
         return kbDialoguePrompt;
+    }
+
+    public String getKbQuizPrompt() {
+        return kbQuizPrompt;
     }
 }

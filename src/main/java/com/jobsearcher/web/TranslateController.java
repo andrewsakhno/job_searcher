@@ -1,8 +1,7 @@
 package com.jobsearcher.web;
 
 import com.jobsearcher.config.JobSearcherProperties;
-import com.jobsearcher.manager.JsPropertyManager;
-import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.service.RateLimiterService;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LlmProvider;
@@ -27,13 +26,13 @@ public class TranslateController {
 
     private final JobSearcherProperties props;
     private final RateLimiterService rateLimiterService;
-    private final JsPropertyManager jsPropertyManager;
+    private final ModelOverrideManager modelOverrideManager;
 
     public TranslateController(JobSearcherProperties props, RateLimiterService rateLimiterService,
-                               JsPropertyManager jsPropertyManager) {
+                               ModelOverrideManager modelOverrideManager) {
         this.props = props;
         this.rateLimiterService = rateLimiterService;
-        this.jsPropertyManager = jsPropertyManager;
+        this.modelOverrideManager = modelOverrideManager;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.TRANSLATE, this::runTranslate);
     }
 
@@ -60,7 +59,7 @@ public class TranslateController {
 
         log.info("Translate: promptKey={}, textLength={}", promptKey, text.length());
         String[] override = RateLimiterService.splitModelOverride(
-                jsPropertyManager.findById(MODEL_OVERRIDE_KEY).map(JsProperty::getValue).orElse(""));
+                modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
         Map<String, String> payload = new HashMap<>();
         payload.put("text", text);
         payload.put("promptKey", promptKey);

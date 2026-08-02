@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.KnowledgeBankManager;
+import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
@@ -62,6 +63,17 @@ public class KnowledgeBankDialogueService {
      */
     public static final String PROMPT_KEY = "kb_dialogue_prompt";
 
+    /**
+     * `js_properties` key for the post-training reinforcement-quiz prompt — user-editable on
+     * {@code /cv} alongside {@link #PROMPT_KEY}, falling back to {@code default-values.yml}'s
+     * {@code kb_quiz_prompt} ({@link DefaultValuesConfig#getKbQuizPrompt()}). Unlike {@link #PROMPT_KEY},
+     * this text is never consumed by this service directly — the quiz itself only ever runs on-device
+     * (Android's {@code GeminiDialogueEngine}, against the {@code LEARNT} queue); the backend's only
+     * role is storing the admin-edited text and mirroring it down on sync (see
+     * {@code SyncService#currentKbQuizPrompt}).
+     */
+    public static final String QUIZ_PROMPT_KEY = "kb_quiz_prompt";
+
     /** Per-request-type model override for KB dialogue turns — {@code "PROVIDER|MODEL"} composite (see {@link RateLimiterService#splitModelOverride}), resolved and fixed into the queue payload at enqueue time. */
     public static final String MODEL_OVERRIDE_KEY = "kb_dialogue_model_override";
 
@@ -70,16 +82,19 @@ public class KnowledgeBankDialogueService {
     private final RateLimiterService rateLimiterService;
     private final KnowledgeBankManager knowledgeBankManager;
     private final JsPropertyManager jsPropertyManager;
+    private final ModelOverrideManager modelOverrideManager;
     private final DefaultValuesConfig defaultValuesConfig;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public KnowledgeBankDialogueService(RateLimiterService rateLimiterService,
                                         KnowledgeBankManager knowledgeBankManager,
                                         JsPropertyManager jsPropertyManager,
+                                        ModelOverrideManager modelOverrideManager,
                                         DefaultValuesConfig defaultValuesConfig) {
         this.rateLimiterService = rateLimiterService;
         this.knowledgeBankManager = knowledgeBankManager;
         this.jsPropertyManager = jsPropertyManager;
+        this.modelOverrideManager = modelOverrideManager;
         this.defaultValuesConfig = defaultValuesConfig;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.KB_DIALOGUE, this::runTurn);
     }
@@ -107,7 +122,7 @@ public class KnowledgeBankDialogueService {
         if (answer != null) payload.put("answer", answer);
         payload.put("skipped", String.valueOf(skipped));
         String[] override = RateLimiterService.splitModelOverride(
-                jsPropertyManager.findById(MODEL_OVERRIDE_KEY).map(JsProperty::getValue).orElse(""));
+                modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
         if (!override[0].isEmpty()) {
             payload.put("llmProvider", override[0]);
             payload.put("llmModel", override[1]);
@@ -150,11 +165,29 @@ public class KnowledgeBankDialogueService {
             log.warn("KB dialogue: unparseable reply for entry {}, finalizing from transcript instead", entryId);
             return Map.of("entryId", entryId, "summary", fallbackSummary(entry));
         }
+        if ("question".equals(turn.stage)) {
+            java.util.List<String> priorQuestions = priorBotQuestions(entry.getDialogueTranscript());
+            if (isDuplicateQuestion(turn.text, priorQuestions)) {
+                log.warn("KB dialogue: LLM repeated a prior question verbatim for entry {}, retrying once with an explicit correction", entryId);
+                String retryPrompt = prompt + "\n\nYour previous reply repeated a question you already asked verbatim: \"" + turn.text
+                        + "\". That is not allowed — pick a different, unexplored angle (with its own example hint), or respond with the \"sufficient\" shape if no more angles remain.";
+                String retryResponse = engine.submitFrom(retryPrompt, preferredModel);
+                Turn retryTurn = parseTurn(stripCodeFence(retryResponse));
+                boolean stillStuck = retryTurn == null
+                        || ("question".equals(retryTurn.stage) && isDuplicateQuestion(retryTurn.text, priorQuestions));
+                if (stillStuck) {
+                    log.warn("KB dialogue: retry still repeated/unparseable for entry {}, finalizing deterministically instead of resurfacing the same question", entryId);
+                    return Map.of("entryId", entryId, "summary", fallbackSummary(entry));
+                }
+                turn = retryTurn;
+            }
+        }
         if ("sufficient".equals(turn.stage)) {
             knowledgeBankManager.appendTranscriptTurn(entryId, "bot", turn.text, false);
             return Map.of("entryId", entryId, "summary", turn.text);
         }
         knowledgeBankManager.appendTranscriptTurn(entryId, "bot", turn.text, false);
+        knowledgeBankManager.markInProgress(entryId);
         Map<String, Object> result = new HashMap<>();
         result.put("entryId", entryId);
         result.put("question", turn.text);
@@ -172,7 +205,10 @@ public class KnowledgeBankDialogueService {
                 + "\nSKILL: " + nullSafe(entry.getSkill())
                 + "\nCANDIDATE'S ORIGINAL NOTE: " + nullSafe(entry.getDescription())
                 + "\n\nVACANCY:\n" + PromptSafety.wrapUntrusted(entry.getVacancyText())
-                + "\n\nCONVERSATION SO FAR:\n" + flattenTranscript(entry.getDialogueTranscript());
+                + (turnNumber > 0
+                        ? "\n\nYou are continuing a conversation with this candidate that may have been resumed after a break — here is where you left off. Do not repeat a question you already asked; pick up from the last angle you were exploring or move to a new one.\n"
+                        : "\n\n")
+                + "CONVERSATION SO FAR:\n" + flattenTranscript(entry.getDialogueTranscript());
     }
 
     private String flattenTranscript(String json) {
@@ -189,6 +225,37 @@ public class KnowledgeBankDialogueService {
         } catch (Exception e) {
             return "(none yet)";
         }
+    }
+
+    /** All prior bot question texts, in order — used by {@link #isDuplicateQuestion} to catch an LLM repeating itself verbatim. */
+    private java.util.List<String> priorBotQuestions(String json) {
+        java.util.List<String> questions = new java.util.ArrayList<>();
+        if (json == null || json.isBlank()) return questions;
+        try {
+            JsonNode arr = objectMapper.readTree(json);
+            if (!arr.isArray()) return questions;
+            for (JsonNode n : arr) {
+                if ("bot".equals(n.path("role").asText())) {
+                    questions.add(n.path("text").asText(""));
+                }
+            }
+        } catch (Exception ignored) {
+            // Empty list — treated as "no prior questions", the safe default.
+        }
+        return questions;
+    }
+
+    /** Case/whitespace-insensitive equality against any prior bot question — good enough to catch the verbatim-repeat failure mode this guards against. */
+    private boolean isDuplicateQuestion(String question, java.util.List<String> priorQuestions) {
+        String normalized = normalize(question);
+        for (String prior : priorQuestions) {
+            if (normalized.equals(normalize(prior))) return true;
+        }
+        return false;
+    }
+
+    private String normalize(String s) {
+        return s == null ? "" : s.trim().toLowerCase().replaceAll("\\s+", " ");
     }
 
     private int countBotTurns(String json) {

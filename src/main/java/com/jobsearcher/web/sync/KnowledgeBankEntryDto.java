@@ -1,6 +1,6 @@
 package com.jobsearcher.web.sync;
 
-/** One {@code DRAFT} knowledge-bank row for Android's AI Assistant tab — same fields the dialogue engine needs to build its prompt (see {@code KnowledgeBankDialogueService#buildPrompt}), so the phone can run the dialogue entirely offline against Gemini once synced. */
+/** One knowledge-bank row (DRAFT/IN_PROGRESS/GAP/LEARNT queue) for Android's AI Assistant tab — same fields the dialogue engine needs to build its prompt (see {@code KnowledgeBankDialogueService#buildPrompt}), so the phone can run the dialogue entirely offline against Gemini once synced. */
 public class KnowledgeBankEntryDto {
     private Long id;
     private String project;
@@ -9,6 +9,8 @@ public class KnowledgeBankEntryDto {
     private String jobId;
     private String vacancyText;
     private String dialogueTranscript;
+    /** {@code DRAFT}/{@code IN_PROGRESS}/{@code GAP}/{@code LEARNT} — lets Android tell a not-yet-started skill gap (GAP, offers a training hand-off) apart from one ready for the reinforcement quiz (LEARNT), instead of coalescing everything to DRAFT. */
+    private String status;
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
@@ -24,4 +26,6 @@ public class KnowledgeBankEntryDto {
     public void setVacancyText(String vacancyText) { this.vacancyText = vacancyText; }
     public String getDialogueTranscript() { return dialogueTranscript; }
     public void setDialogueTranscript(String dialogueTranscript) { this.dialogueTranscript = dialogueTranscript; }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
 }

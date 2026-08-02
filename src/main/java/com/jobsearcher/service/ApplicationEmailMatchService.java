@@ -3,12 +3,11 @@ package com.jobsearcher.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.manager.JobApplicationEmailMatchManager;
-import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.KnowledgeBankManager;
+import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.JobApplicationEmailMatch;
 import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.model.JobPosting;
-import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LlmProvider;
 import com.jobsearcher.service.mail.AbstractMailFetcher;
@@ -92,17 +91,17 @@ public class ApplicationEmailMatchService {
     private final RateLimiterService rateLimiterService;
     private final JobApplicationEmailMatchManager matchManager;
     private final KnowledgeBankManager knowledgeBankManager;
-    private final JsPropertyManager jsPropertyManager;
+    private final ModelOverrideManager modelOverrideManager;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public ApplicationEmailMatchService(RateLimiterService rateLimiterService,
                                         JobApplicationEmailMatchManager matchManager,
                                         KnowledgeBankManager knowledgeBankManager,
-                                        JsPropertyManager jsPropertyManager) {
+                                        ModelOverrideManager modelOverrideManager) {
         this.rateLimiterService = rateLimiterService;
         this.matchManager = matchManager;
         this.knowledgeBankManager = knowledgeBankManager;
-        this.jsPropertyManager = jsPropertyManager;
+        this.modelOverrideManager = modelOverrideManager;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.EMAIL_CLASSIFY, this::runClassify);
     }
 
@@ -158,7 +157,7 @@ public class ApplicationEmailMatchService {
                     msg.subject(), msg.snippet(), msg.bodyText(), msg.receivedAt()));
             matchedCount++;
             String[] override = RateLimiterService.splitModelOverride(
-                    jsPropertyManager.findById(MODEL_OVERRIDE_KEY).map(JsProperty::getValue).orElse(""));
+                    modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
             Map<String, String> payload = new HashMap<>();
             payload.put("matchId", String.valueOf(row.getId()));
             if (!override[0].isEmpty()) {

@@ -507,22 +507,24 @@ export async function submitKnowledgeBankInterview(jobId, skill, project, projec
 }
 
 // MANUAL-source knowledge-bank capture (source=MANUAL, no jobId) — upserts by (project, skill).
-// Used by /profile's Knowledge Bank form and by the unmatched-skill pills on the manual
-// CV-generate modal (cv-generate-manual.js), where there is no jobId to key an `interview` row by.
-// Same DRAFT -> AI-assistant-dialogue lifecycle as the interview widget.
-export async function upsertKnowledgeBankEntry(project, skill, description) {
+// Used by profile.js's Skill Gap tab "Add skill" button and by the unmatched-skill pills on the
+// manual CV-generate modal (cv-generate-manual.js), where there is no jobId to key an `interview`
+// row by. Same DRAFT -> AI-assistant-dialogue lifecycle as the interview widget, except fromGap:true
+// (Skill Gap tab only) stores the row as GAP instead of DRAFT.
+export async function upsertKnowledgeBankEntry(project, skill, description, fromGap = false) {
     return apiFetch('/api/knowledge-bank', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({project, skill, description})
+        body: JSON.stringify({project, skill, description, fromGap})
     });
 }
 
-// Enqueues the "Combine" bulk action for 2+ entries, merged under `skill` (returns {id} to poll, or
-// {error} on a validation 400 — e.g. a skill name containing spaces). Poll the returned id with
-// pollGeminiRequest(`/api/knowledge-bank/combine/poll/${id}`).
-export async function combineKnowledgeBankEntries(ids, skill) {
-    const resp = await apiFetch('/api/knowledge-bank/combine', {
+// Step 1 of the "Combine" bulk action: enqueues an LLM merge preview for 2+ entries under `skill`
+// (returns {id} to poll, or {error} on a validation 400 — e.g. a skill name containing spaces). Nothing
+// is written yet. Poll the returned id with pollGeminiRequest(`/api/knowledge-bank/combine/poll/${id}`)
+// — the DONE result carries {mergedText}. Pass that (as-is or edited) to confirmCombineKnowledgeBankEntries.
+export async function previewCombineKnowledgeBankEntries(ids, skill) {
+    const resp = await apiFetch('/api/knowledge-bank/combine/preview', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ids, skill})
@@ -530,9 +532,31 @@ export async function combineKnowledgeBankEntries(ids, skill) {
     return await resp.json();
 }
 
+// Step 2 of the "Combine" bulk action: synchronous, no LLM call — files `text` (the merge preview,
+// possibly edited by the candidate) under `skill` for the same `ids`. Returns the new combined entry's
+// {id, project, skill, description}, or {error} on a validation 400.
+export async function confirmCombineKnowledgeBankEntries(ids, skill, text) {
+    const resp = await apiFetch('/api/knowledge-bank/combine/confirm', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ids, skill, text})
+    });
+    return await resp.json();
+}
+
 // Flips one DEPRECATED (combined-away) row back to CONFIRMED.
 export async function revertKnowledgeBankEntry(id) {
     return apiFetch(`/api/knowledge-bank/${encodeURIComponent(id)}/revert`, {method: 'POST'});
+}
+
+// Renames one entry's skill (backs the Knowledge Bank table's clickable skill pill). The server also
+// sweeps the Master CV text for leftover mentions of the old name, same as "Combine" already does.
+export async function renameKnowledgeBankSkill(id, skill) {
+    return apiFetch(`/api/knowledge-bank/${encodeURIComponent(id)}/skill`, {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({skill})
+    });
 }
 
 // The candidate's parsed-from-master-CV project catalog ({id, label} pairs), backing the "Project"

@@ -11,6 +11,7 @@ import com.jobsearcher.manager.NoteManager;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.model.KnowledgeBankEntry;
+import com.jobsearcher.model.KnowledgeBankSource;
 import com.jobsearcher.model.Note;
 import com.jobsearcher.service.llm.LLMGeminiEngine;
 import com.jobsearcher.web.sync.*;
@@ -83,6 +84,7 @@ public class SyncService {
         applyNoteChanges(request.getNoteUpserts(), request.getNoteDeletes());
         applyMarkedChanges(request.getMarkedUpdates());
         applyKnowledgeBankResolutions(request.getKnowledgeBankResolutions());
+        applyKnowledgeBankInterviews(request.getKnowledgeBankInterviews());
 
         LocalDateTime syncedAt = LocalDateTime.now().minusSeconds(SYNC_CURSOR_SAFETY_BUFFER_SECONDS);
         CvMatchService.Thresholds thresholds = cvMatchService.getThresholds();
@@ -99,8 +101,11 @@ public class SyncService {
             jobPostingManager.findAllJobIds(),
             buildEmailMatches(),
             geminiEngine.currentApiKey(),
-            geminiEngine.publicConfiguredModels(),
+            geminiEngine.configuredPaidModels(),
+            geminiEngine.currentFreeApiKey(),
+            geminiEngine.configuredFreeModels(),
             currentKbDialoguePrompt(),
+            currentKbQuizPrompt(),
             buildKnowledgeBankDrafts()
         );
     }
@@ -113,6 +118,30 @@ public class SyncService {
         }
     }
 
+    /**
+     * Applies "skill gap" captures queued offline from the Android CV-match Differences pills —
+     * same {@code createDraft} write as the webapp's {@code KnowledgeBankController#interview}, just
+     * batched. An incomplete entry (missing field) is silently dropped rather than failing the whole
+     * sync, since the webapp-side validation that would normally reject it already happened once on
+     * the phone when the candidate saved the form.
+     */
+    private void applyKnowledgeBankInterviews(List<KnowledgeBankInterviewDto> interviews) {
+        if (interviews == null || interviews.isEmpty()) return;
+        for (KnowledgeBankInterviewDto dto : interviews) {
+            if (isBlank(dto.getJobId()) || isBlank(dto.getSkill()) || isBlank(dto.getProject()) || isBlank(dto.getDescription())) {
+                continue;
+            }
+            String question = String.format(KnowledgeBankManager.INTERVIEW_QUESTION_TEMPLATE, dto.getSkill());
+            String vacancyText = jobPostingManager.findByJobId(dto.getJobId()).map(JobPosting::getDescription).orElse(null);
+            knowledgeBankManager.createDraft(dto.getProject(), dto.getProjectId(), dto.getSkill(), dto.getDescription(),
+                    question, KnowledgeBankSource.DIALOGUE, dto.getJobId(), vacancyText);
+        }
+    }
+
+    private boolean isBlank(String s) {
+        return s == null || s.isBlank();
+    }
+
     /** Same fallback {@code KnowledgeBankDialogueController#getDialogueSettings} uses — the saved override or {@code default-values.yml}'s text. */
     private String currentKbDialoguePrompt() {
         String defaultPrompt = defaultValuesConfig.getKbDialoguePrompt();
@@ -122,9 +151,27 @@ public class SyncService {
                 .orElse(defaultPrompt);
     }
 
-    /** Full current DRAFT queue — mirrors {@link KnowledgeBankManager#findDraftQueue()}, wire-shaped for Android. */
+    /** Same fallback {@code KnowledgeBankDialogueController#getQuizSettings} uses — the saved override or {@code default-values.yml}'s text. */
+    private String currentKbQuizPrompt() {
+        String defaultPrompt = defaultValuesConfig.getKbQuizPrompt();
+        return jsPropertyManager.findById(KnowledgeBankDialogueService.QUIZ_PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+    }
+
+    /**
+     * Full current DRAFT/IN_PROGRESS/GAP queue plus the LEARNT quiz queue — mirrors
+     * {@link KnowledgeBankManager#findDraftQueue()} + {@link KnowledgeBankManager#findLearntQueue()},
+     * wire-shaped for Android. Kept as one combined list (Android tells them apart via
+     * {@link KnowledgeBankEntryDto#getStatus()}) since both feed the same local mirror/queue widget.
+     */
     private List<KnowledgeBankEntryDto> buildKnowledgeBankDrafts() {
-        return knowledgeBankManager.findDraftQueue().stream().map(this::toKnowledgeBankEntryDto).collect(Collectors.toList());
+        return java.util.stream.Stream.concat(
+                        knowledgeBankManager.findDraftQueue().stream(),
+                        knowledgeBankManager.findLearntQueue().stream())
+                .map(this::toKnowledgeBankEntryDto)
+                .collect(Collectors.toList());
     }
 
     private KnowledgeBankEntryDto toKnowledgeBankEntryDto(KnowledgeBankEntry e) {
@@ -136,6 +183,7 @@ public class SyncService {
         dto.setJobId(e.getJobId());
         dto.setVacancyText(e.getVacancyText());
         dto.setDialogueTranscript(e.getDialogueTranscript());
+        dto.setStatus(e.getStatus());
         return dto;
     }
 

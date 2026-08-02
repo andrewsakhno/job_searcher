@@ -18,6 +18,7 @@
     <string name="nav_applications">Отклики</string>
     <string name="nav_ai_assistant">AI-ассистент</string>
     <string name="nav_settings">Настройки</string>
+    <string name="nav_menu_desc">Меню</string>
 
     <string name="kb_queue_empty">Пока нет черновиков для опроса.</string>
     <string name="kb_queue_pick_skill">С какого скилла начнём?</string>
@@ -32,6 +33,21 @@
     <string name="kb_turn_skipped">пропущено</string>
     <string name="kb_save">Использовать</string>
     <string name="kb_continue_hint">Уточнить ещё что-то…</string>
+    <string name="kb_in_progress_hint">Диалог не завершён — продолжить</string>
+    <string name="kb_gap_hint">Пробел в навыках — нажмите, чтобы начать обучение</string>
+    <string name="kb_learnt_hint">Обучение пройдено — нажмите для закрепляющего теста</string>
+    <string name="kb_gap_dialog_message">У вас пока нет практического опыта с %1$s. Начните обучающую лекцию на 30-60 минут по этой теме или отметьте навык как уже изученный, чтобы сразу перейти к закрепляющему тесту.</string>
+    <string name="kb_start_training">Начать обучение</string>
+    <string name="kb_mark_learnt">Отметить как изученное</string>
+    <string name="kb_mark_learnt_confirm">Отметить %1$s как изученное? Навык перейдёт в очередь закрепляющих тестов.</string>
+    <string name="kb_no_training_app">Не найдено приложение для обучения — установите Gemini или другого AI-ассистента</string>
+    <string name="kb_training_prompt_template">Проведи для меня подробную обучающую лекцию продолжительностью 30-60 минут по теме: %1$s. Раскрой ключевые концепции, приведи практические примеры использования, сравни с альтернативами и расскажи о лучших практиках. Я готовлюсь к собеседованиям, где требуется этот навык.</string>
+    <string name="ai_assistant_bubble_action">Свернуть в кружок</string>
+    <string name="ai_assistant_bubble_label">AI-ассистент</string>
+    <string name="ai_assistant_bubble_message">Нажмите, чтобы продолжить интервью</string>
+    <string name="ai_assistant_bubble_channel_name">Кружок AI-ассистента</string>
+    <string name="ai_assistant_bubble_channel_description">Позволяет AI-ассистенту всплывать кружком поверх других приложений</string>
+    <string name="ai_assistant_bubble_unsupported">Для кружков нужен Android 11+ и разрешение на уведомления</string>
 
     <string name="app_status_interview">Интервью</string>
     <string name="app_status_rejection">Отказ</string>
@@ -83,6 +99,9 @@
     <string name="cv_match_matches_label">Совпадения</string>
     <string name="cv_match_differences_label">Различия</string>
     <string name="cv_match_dialog_title">Соответствие резюме: %1$d%%</string>
+    <string name="kb_interview_question">Расскажите о своём опыте с %1$s.</string>
+    <string name="kb_interview_project_hint">Проект…</string>
+    <string name="kb_interview_description_hint">Как вы это применяли…</string>
     <string name="filter_dialog_message">Фильтр: %1$s</string>
     <string name="action_exclude">Исключить</string>
     <string name="action_include">Включить</string>

@@ -14,16 +14,20 @@ import java.util.Set;
 @Service
 public class SkillGapService {
 
-    public record SkillCount(String skill, long count) {}
+    /** One skill token demanded by one posting — {@code jobTitle}/{@code jobDescription} are null for a synthetic/manual token source with no backing posting. */
+    public record SkillOccurrence(String skill, String jobTitle, String jobDescription) {}
+
+    /** {@code jobTitle}/{@code jobDescription} come from whichever posting demanding this skill sorts first in the input passed to {@link #frequency} — callers order newest-first so this lands on the most recently discovered posting. Null if no occurrence carried them. */
+    public record SkillCount(String skill, long count, String jobTitle, String jobDescription) {}
 
     public record GapResult(List<SkillCount> missing, List<SkillCount> covered) {}
 
-    public GapResult compute(List<String> skillTokens, String candidateSkillsCsv) {
+    public GapResult compute(List<SkillOccurrence> occurrences, String candidateSkillsCsv) {
         Set<String> candidateSkills = parseCsv(candidateSkillsCsv);
 
         List<SkillCount> missing = new ArrayList<>();
         List<SkillCount> covered = new ArrayList<>();
-        for (SkillCount skillCount : frequency(skillTokens)) {
+        for (SkillCount skillCount : frequency(occurrences)) {
             if (candidateSkills.contains(skillCount.skill())) {
                 covered.add(skillCount);
             } else {
@@ -35,17 +39,24 @@ public class SkillGapService {
     }
 
     // Normalizes and counts occurrences of each skill token, sorted by count desc.
-    public List<SkillCount> frequency(List<String> skillTokens) {
+    public List<SkillCount> frequency(List<SkillOccurrence> occurrences) {
         Map<String, Long> frequency = new LinkedHashMap<>();
-        for (String token : skillTokens) {
-            String normalized = normalize(token);
+        Map<String, String> titleBySkill = new LinkedHashMap<>();
+        Map<String, String> descriptionBySkill = new LinkedHashMap<>();
+        for (SkillOccurrence occurrence : occurrences) {
+            String normalized = normalize(occurrence.skill());
             if (normalized.isEmpty()) continue;
             frequency.merge(normalized, 1L, Long::sum);
+            if (!titleBySkill.containsKey(normalized)) {
+                titleBySkill.put(normalized, occurrence.jobTitle());
+                descriptionBySkill.put(normalized, occurrence.jobDescription());
+            }
         }
 
         List<SkillCount> result = new ArrayList<>();
         for (Map.Entry<String, Long> entry : frequency.entrySet()) {
-            result.add(new SkillCount(entry.getKey(), entry.getValue()));
+            String skill = entry.getKey();
+            result.add(new SkillCount(skill, entry.getValue(), titleBySkill.get(skill), descriptionBySkill.get(skill)));
         }
         result.sort(Comparator.comparingLong(SkillCount::count).reversed());
         return result;

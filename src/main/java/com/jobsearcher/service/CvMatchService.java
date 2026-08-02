@@ -48,6 +48,9 @@ public class CvMatchService {
     public static final String THRESHOLD_YELLOW_LOW_KEY = "cv_match_threshold_yellow_low";
     public static final String THRESHOLD_YELLOW_HIGH_KEY = "cv_match_threshold_yellow_high";
     public static final String VACANCY_SCORE_MODEL_KEY = "vacancy_score_model";
+    /** Prompt + model-override keys for the manual "Check skills" flow ({@code cv-generate-manual.js}) — kept independent of {@link #PROMPT_KEY}/{@link #VACANCY_SCORE_MODEL_KEY} so tuning the per-vacancy score prompt/model can't silently change the pasted-text flow, and vice versa. */
+    public static final String MANUAL_PROMPT_KEY = "cv_match_manual_prompt";
+    public static final String MANUAL_MODEL_KEY = "cv_match_manual_model";
 
     public static final int DEFAULT_THRESHOLD_GREEN = 80;
     public static final int DEFAULT_THRESHOLD_YELLOW_LOW = 40;
@@ -85,6 +88,7 @@ public class CvMatchService {
         this.defaultValuesConfig = defaultValuesConfig;
         this.scrapers = scrapers;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_MATCH, this::runMatchHandler);
+        rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_MATCH_MANUAL, this::computeManual);
     }
 
     public record Thresholds(int green, int yellowLow, int yellowHigh) {}
@@ -142,24 +146,28 @@ public class CvMatchService {
     /**
      * Manual analogue of {@link #enqueue(String)} — scores a pasted vacancy description instead of
      * a stored {@link JobPosting}, for the "Check skills" button on the manual CV-generate modal
-     * (`/vacancies`, "Generate CV from pasted vacancy text"). Not tied to any jobId or dedup: the
-     * poll result carries {@code score}/{@code matches}/{@code differences}/{@code requiredSkills}
-     * directly (see {@link #computeManual}) rather than being looked up afterward, since nothing is
-     * persisted. Skips the {@link RateLimiterService#isQuotaExhausted()} no-op guard {@link #enqueue}
-     * has — the caller (button click) already checks {@code isConfigured()} before calling this, and
-     * a manual one-off request need not respect the same "leave already-queued rows alone" dedup
-     * concern that guard exists for.
+     * (`/vacancies`, "Generate CV from pasted vacancy text"). Rides its own
+     * {@link RateLimiterService.RequestType#CV_MATCH_MANUAL} lane with its own prompt/model-override
+     * keys ({@link #MANUAL_PROMPT_KEY}/{@link #MANUAL_MODEL_KEY}) — deliberately independent of
+     * {@link #PROMPT_KEY}/{@link #VACANCY_SCORE_MODEL_KEY} so tuning one flow can't silently change
+     * the other. Not tied to any jobId or dedup: the poll result carries
+     * {@code score}/{@code matches}/{@code differences}/{@code requiredSkills} directly (see
+     * {@link #computeManual}) rather than being looked up afterward, since nothing is persisted.
+     * Skips the {@link RateLimiterService#isQuotaExhausted()} no-op guard {@link #enqueue} has — the
+     * caller (button click) already checks {@code isConfigured()} before calling this, and a manual
+     * one-off request need not respect the same "leave already-queued rows alone" dedup concern that
+     * guard exists for.
      */
     public String enqueueManual(String description) {
         String[] override = RateLimiterService.splitModelOverride(
-                jsPropertyManager.findById(VACANCY_SCORE_MODEL_KEY).map(JsProperty::getValue).orElse(""));
+                jsPropertyManager.findById(MANUAL_MODEL_KEY).map(JsProperty::getValue).orElse(""));
         Map<String, String> payload = new HashMap<>();
         payload.put("description", description);
         if (!override[0].isEmpty()) {
             payload.put("llmProvider", override[0]);
             payload.put("llmModel", override[1]);
         }
-        return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_MATCH, payload);
+        return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_MATCH_MANUAL, payload);
     }
 
     /**
@@ -216,9 +224,6 @@ public class CvMatchService {
 
     private Map<String, Object> runMatchHandler(Map<String, String> payload) throws Exception {
         String jobId = payload.get("jobId");
-        if (jobId == null) {
-            return computeManual(payload);
-        }
         try {
             if (computeAndSave(payload)) {
                 lastErrors.remove(jobId);
@@ -246,8 +251,9 @@ public class CvMatchService {
         }
 
         String cvKeyPoints = jsPropertyManager.findById(CV_KEY_POINTS_KEY).map(JsProperty::getValue).orElse("");
-        String promptTemplate = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
-                .orElse(defaultValuesConfig.getCvMatchPrompt());
+        String promptTemplate = jsPropertyManager.findById(MANUAL_PROMPT_KEY).map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultValuesConfig.getCvMatchManualPrompt());
         LLMAbstractEngine engine = payload.containsKey("llmProvider")
                 ? rateLimiterService.getEngine(LlmProvider.valueOf(payload.get("llmProvider")))
                 : rateLimiterService.getEngine();

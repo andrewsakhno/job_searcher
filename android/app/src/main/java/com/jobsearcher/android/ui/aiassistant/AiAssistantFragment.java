@@ -1,6 +1,10 @@
 package com.jobsearcher.android.ui.aiassistant;
 
 import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -8,14 +12,19 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.widget.TooltipCompat;
 import androidx.fragment.app.Fragment;
 
 import com.google.android.material.chip.Chip;
@@ -24,6 +33,7 @@ import com.jobsearcher.android.R;
 import com.jobsearcher.android.ai.GeminiDialogueEngine;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
+import com.jobsearcher.android.notifications.AiAssistantBubbleHelper;
 import com.jobsearcher.android.prefs.SyncPreferences;
 
 import org.json.JSONArray;
@@ -44,6 +54,18 @@ import java.util.concurrent.Executors;
  */
 public class AiAssistantFragment extends Fragment {
 
+    /** Set when this instance is hosted by {@link AiAssistantBubbleActivity} — hides the redundant "minimize to bubble" action. */
+    private static final String ARG_BUBBLE_HOST = "bubble_host";
+
+    /** Instance to run inside {@link AiAssistantBubbleActivity}'s floating bubble window. */
+    public static AiAssistantFragment newBubbleInstance() {
+        AiAssistantFragment fragment = new AiAssistantFragment();
+        Bundle args = new Bundle();
+        args.putBoolean(ARG_BUBBLE_HOST, true);
+        fragment.setArguments(args);
+        return fragment;
+    }
+
     private AppDatabase db;
     private SyncPreferences prefs;
     private GeminiDialogueEngine engine;
@@ -51,6 +73,7 @@ public class AiAssistantFragment extends Fragment {
     private View llQueue, llDialogue;
     private TextView tvEmpty, tvQueuePrompt, tvDialogueTitle;
     private ChipGroup cgQueue;
+    private ScrollView svThread;
     private LinearLayout llThread;
     private ViewGroup flFooter;
 
@@ -79,12 +102,21 @@ public class AiAssistantFragment extends Fragment {
         tvQueuePrompt = view.findViewById(R.id.tv_kb_queue_prompt);
         cgQueue = view.findViewById(R.id.cg_kb_queue);
         tvDialogueTitle = view.findViewById(R.id.tv_kb_dialogue_title);
+        svThread = view.findViewById(R.id.sv_kb_thread);
         llThread = view.findViewById(R.id.ll_kb_thread);
         flFooter = view.findViewById(R.id.fl_kb_footer);
 
         db.knowledgeBankEntryDao().draftQueueLive().observe(getViewLifecycleOwner(), drafts -> renderQueue(drafts));
 
         view.findViewById(R.id.btn_kb_back).setOnClickListener(v -> closeDialogue());
+
+        ImageButton btnBubble = view.findViewById(R.id.btn_kb_bubble);
+        boolean isBubbleHost = getArguments() != null && getArguments().getBoolean(ARG_BUBBLE_HOST, false);
+        if (isBubbleHost) {
+            btnBubble.setVisibility(View.GONE);
+        } else {
+            btnBubble.setOnClickListener(v -> AiAssistantBubbleHelper.showBubble(requireContext()));
+        }
     }
 
     /** Pending drafts as pills — one per skill — so the candidate picks which to interview about next. */
@@ -99,9 +131,82 @@ public class AiAssistantFragment extends Fragment {
         for (KnowledgeBankEntryEntity entry : drafts) {
             Chip chip = new Chip(requireContext());
             chip.setText((entry.project != null ? entry.project : "") + " · " + (entry.skill != null ? entry.skill : ""));
-            chip.setOnClickListener(v -> openDialogue(entry));
+            // Real status, mirrored verbatim from the server (SyncManager#applyKnowledgeBankDrafts) —
+            // distinguishes an unfinished interview from an untrained skill gap (GAP, offers a training
+            // hand-off instead) and one ready for its post-training quiz (LEARNT).
+            if ("GAP".equals(entry.status)) {
+                chip.setChipBackgroundColor(ColorStateList.valueOf(Color.parseColor("#6F42C1")));
+                chip.setTextColor(Color.WHITE);
+                TooltipCompat.setTooltipText(chip, getString(R.string.kb_gap_hint));
+            } else if ("LEARNT".equals(entry.status)) {
+                chip.setChipBackgroundColor(ColorStateList.valueOf(Color.parseColor("#198754")));
+                chip.setTextColor(Color.WHITE);
+                TooltipCompat.setTooltipText(chip, getString(R.string.kb_learnt_hint));
+            } else if ("IN_PROGRESS".equals(entry.status) || readTranscript(entry.dialogueTranscript).length() > 0) {
+                chip.setChipBackgroundColor(ColorStateList.valueOf(Color.parseColor("#FD7E14")));
+                chip.setTextColor(Color.WHITE);
+                TooltipCompat.setTooltipText(chip, getString(R.string.kb_in_progress_hint));
+            }
+            chip.setOnClickListener(v -> {
+                if ("GAP".equals(entry.status)) {
+                    showTrainingDialog(entry);
+                } else {
+                    openDialogue(entry);
+                }
+            });
             cgQueue.addView(chip);
         }
+    }
+
+    // ---- GAP → training hand-off → LEARNT ----
+
+    /** Android package of the Gemini app — targeted directly so the lecture prompt opens straight in a chat, falling back to a chooser if it's not installed. */
+    private static final String GEMINI_PACKAGE = "com.google.android.apps.bard";
+
+    /** Tapping a GAP chip offers the training hand-off instead of the usual interview dialogue — the skill has no fact to interview about yet, just a gap to learn. */
+    private void showTrainingDialog(KnowledgeBankEntryEntity entry) {
+        new AlertDialog.Builder(requireContext())
+            .setTitle(entry.skill)
+            .setMessage(getString(R.string.kb_gap_dialog_message, entry.skill))
+            .setPositiveButton(R.string.kb_start_training, (dialog, which) -> launchTraining(entry))
+            .setNeutralButton(R.string.kb_mark_learnt, (dialog, which) -> confirmMarkLearnt(entry))
+            .setNegativeButton(R.string.action_cancel, null)
+            .show();
+    }
+
+    /** Shares a lecture-request prompt to the Gemini app (explicit package, so it opens straight into a new chat) — falls back to a chooser if Gemini isn't installed. */
+    private void launchTraining(KnowledgeBankEntryEntity entry) {
+        String prompt = getString(R.string.kb_training_prompt_template, entry.skill);
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_TEXT, prompt);
+
+        Intent targeted = new Intent(send).setPackage(GEMINI_PACKAGE);
+        PackageManager pm = requireContext().getPackageManager();
+        try {
+            if (targeted.resolveActivity(pm) != null) {
+                startActivity(targeted);
+            } else {
+                startActivity(Intent.createChooser(send, getString(R.string.kb_start_training)));
+            }
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(requireContext(), R.string.kb_no_training_app, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void confirmMarkLearnt(KnowledgeBankEntryEntity entry) {
+        new AlertDialog.Builder(requireContext())
+            .setMessage(getString(R.string.kb_mark_learnt_confirm, entry.skill))
+            .setPositiveButton(R.string.kb_mark_learnt, (dialog, which) -> markLearnt(entry))
+            .setNegativeButton(R.string.action_cancel, null)
+            .show();
+    }
+
+    /** Flips a GAP entry to LEARNT once the candidate confirms they finished the training lecture — queues it for sync exactly like {@link #confirmEntry}/{@link #confirmSkipEntry}, and the broadened {@code draftQueueLive} query picks it straight back up as a quiz-ready chip. */
+    private void markLearnt(KnowledgeBankEntryEntity entry) {
+        entry.status = "LEARNT";
+        entry.pendingResolution = true;
+        bgExecutor.execute(() -> db.knowledgeBankEntryDao().update(entry));
     }
 
     private void openDialogue(KnowledgeBankEntryEntity entry) {
@@ -111,7 +216,7 @@ public class AiAssistantFragment extends Fragment {
         tvDialogueTitle.setText((entry.project != null ? entry.project : "") + " · " + (entry.skill != null ? entry.skill : ""));
         llThread.removeAllViews();
 
-        if (!hasGeminiConfig()) {
+        if (!hasGeminiConfig(entry)) {
             renderMessage(getString(R.string.kb_not_synced));
             return;
         }
@@ -142,10 +247,15 @@ public class AiAssistantFragment extends Fragment {
         llQueue.setVisibility(View.VISIBLE);
     }
 
-    private boolean hasGeminiConfig() {
-        return !prefs.getGeminiApiKey().isEmpty()
-            && !prefs.getGeminiModels().isEmpty()
-            && !prefs.getKbDialoguePrompt().isEmpty();
+    private boolean hasGeminiConfig(KnowledgeBankEntryEntity entry) {
+        boolean hasPaid = !prefs.getGeminiApiKey().isEmpty() && !prefs.getGeminiModels().isEmpty();
+        boolean hasFree = !prefs.getGeminiFreeApiKey().isEmpty() && !prefs.getGeminiFreeModels().isEmpty();
+        return (hasPaid || hasFree) && !promptFor(entry).isEmpty();
+    }
+
+    /** The interview prompt for every status except LEARNT, which instead runs the post-training reinforcement quiz. */
+    private String promptFor(KnowledgeBankEntryEntity entry) {
+        return "LEARNT".equals(entry.status) ? prefs.getKbQuizPrompt() : prefs.getKbDialoguePrompt();
     }
 
     // ---- Dialogue turns ----
@@ -158,7 +268,8 @@ public class AiAssistantFragment extends Fragment {
         bgExecutor.execute(() -> {
             try {
                 GeminiDialogueEngine.TurnResult result = engine.runTurn(
-                    entry, answer, skipped, prefs.getGeminiApiKey(), prefs.getGeminiModels(), prefs.getKbDialoguePrompt());
+                    entry, answer, skipped, prefs.getGeminiApiKey(), prefs.getGeminiModels(),
+                    prefs.getGeminiFreeApiKey(), prefs.getGeminiFreeModels(), promptFor(entry));
                 entry.dialogueTranscript = result.updatedTranscript;
                 db.knowledgeBankEntryDao().update(entry);
                 postUi(() -> {
@@ -249,6 +360,7 @@ public class AiAssistantFragment extends Fragment {
         root.addView(skipEntry);
 
         flFooter.addView(root);
+        focusAndShowKeyboard(answer);
     }
 
     private void renderSummary(String summary) {
@@ -357,6 +469,7 @@ public class AiAssistantFragment extends Fragment {
         row.addView(bubble);
 
         llThread.addView(row);
+        svThread.post(() -> svThread.fullScroll(View.FOCUS_DOWN));
     }
 
     // ---- Helpers ----
@@ -376,6 +489,12 @@ public class AiAssistantFragment extends Fragment {
         JSONObject last = transcript.optJSONObject(transcript.length() - 1);
         if (last == null || !"bot".equals(last.optString("role"))) return null;
         return last.optString("text", "");
+    }
+
+    private void focusAndShowKeyboard(EditText et) {
+        et.requestFocus();
+        InputMethodManager imm = (InputMethodManager) requireContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
     }
 
     private void postUi(Runnable r) {

@@ -20,12 +20,18 @@ public class SyncResponse {
     /** Full current state (not a delta) of every Gmail-reply match for applied vacancies,
      *  from the webapp's job_application_email_matches table. */
     @SerializedName("emailMatches") public List<EmailMatchDto> emailMatches;
-    /** Current Gemini API key from {@code /llm-config} — lets the AI Assistant tab call Gemini directly, without the webapp being reachable. */
+    /** Current Gemini paid-tier API key from {@code /llm-config} — lets the AI Assistant tab call Gemini directly, without the webapp being reachable. */
     @SerializedName("geminiApiKey") public String geminiApiKey;
-    /** Configured Gemini model cascade (stripped {@code models/} prefix, heaviest first). */
+    /** Configured paid-tier Gemini model cascade (stripped {@code models/} prefix, heaviest first). */
     @SerializedName("geminiModels") public List<String> geminiModels;
+    /** Current Gemini free-tier API key (own key, separate from {@link #geminiApiKey}) — see the webapp's {@code LLMGeminiEngine} free/paid tier design. */
+    @SerializedName("geminiFreeApiKey") public String geminiFreeApiKey;
+    /** Configured free-tier Gemini model cascade — tried first, falling through to {@link #geminiModels}/{@link #geminiApiKey} once exhausted. */
+    @SerializedName("geminiFreeModels") public List<String> geminiFreeModels;
     /** Current effective Knowledge Bank dialogue prompt. */
     @SerializedName("kbDialoguePrompt") public String kbDialoguePrompt;
-    /** Full current DRAFT queue (not a delta) for the AI Assistant tab. */
+    /** Current effective Knowledge Bank reinforcement-quiz prompt — used only for LEARNT entries. */
+    @SerializedName("kbQuizPrompt") public String kbQuizPrompt;
+    /** Full current DRAFT/IN_PROGRESS/GAP/LEARNT queue (not a delta) for the AI Assistant tab. */
     @SerializedName("knowledgeBankDrafts") public List<KnowledgeBankEntryDto> knowledgeBankDrafts;
 }

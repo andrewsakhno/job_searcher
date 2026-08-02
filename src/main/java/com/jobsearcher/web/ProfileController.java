@@ -3,6 +3,7 @@ package com.jobsearcher.web;
 import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.KnowledgeBankManager;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.SkillGapService;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -18,7 +19,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.util.List;
 import java.util.Map;
 
 @Controller
@@ -31,15 +31,18 @@ public class ProfileController {
 
     private final JsPropertyManager jsPropertyManager;
     private final JobPostingManager jobPostingManager;
+    private final KnowledgeBankManager knowledgeBankManager;
     private final SkillGapService skillGapService;
     private final DefaultValuesConfig defaultValuesConfig;
 
     public ProfileController(JsPropertyManager jsPropertyManager,
                               JobPostingManager jobPostingManager,
+                              KnowledgeBankManager knowledgeBankManager,
                               SkillGapService skillGapService,
                               DefaultValuesConfig defaultValuesConfig) {
         this.jsPropertyManager = jsPropertyManager;
         this.jobPostingManager = jobPostingManager;
+        this.knowledgeBankManager = knowledgeBankManager;
         this.skillGapService = skillGapService;
         this.defaultValuesConfig = defaultValuesConfig;
     }
@@ -94,15 +97,13 @@ public class ProfileController {
     /** Full known-skills list — fetched once by the Master CV textarea to power its '&'-triggered autocomplete. */
     @GetMapping("/api/skills/all")
     public ResponseEntity<?> getAllSkills() {
-        List<String> skills = jobPostingManager.findDistinctSkills("").stream()
-                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
-        return ResponseEntity.ok(Map.of("skills", skills));
+        return ResponseEntity.ok(Map.of("skills", knowledgeBankManager.findDistinctSkillNames()));
     }
 
     @GetMapping("/api/skills/gap")
     public ResponseEntity<?> getSkillGap() {
         String skills = jsPropertyManager.findById(SKILLS_KEY).map(JsProperty::getValue).orElse("");
-        SkillGapService.GapResult result = skillGapService.compute(jobPostingManager.findActiveSkillTokens(), skills);
+        SkillGapService.GapResult result = skillGapService.compute(jobPostingManager.findActiveSkillOccurrences(), skills);
         return ResponseEntity.ok(Map.of("missing", result.missing(), "covered", result.covered()));
     }
 }

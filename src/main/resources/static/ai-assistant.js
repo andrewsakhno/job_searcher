@@ -50,6 +50,8 @@ function injectStyles() {
             user-select: none;
         }
         .kb-picker-pill:hover { background: #0b5ed7; }
+        .kb-picker-pill.kb-picker-pill-in-progress { background: #fd7e14; }
+        .kb-picker-pill.kb-picker-pill-in-progress:hover { background: #dc6803; }
     `;
     document.head.appendChild(style);
 }
@@ -159,7 +161,12 @@ function renderPicker() {
     const picker = footer().querySelector('#aiAssistantPicker');
     picker.innerHTML = queue.map((entry, i) => {
         const label = [entry.project, entry.skill].filter(Boolean).join(' · ') || `Вопрос ${i + 1}`;
-        return `<span class="kb-picker-pill" data-idx="${i}">${escapeHtml(label)}</span>`;
+        // IN_PROGRESS = an unfinished chat (at least one question already asked) — highlighted so it's
+        // obviously distinct from a not-yet-started DRAFT in the picker.
+        const inProgress = entry.status === 'IN_PROGRESS';
+        const cls = 'kb-picker-pill' + (inProgress ? ' kb-picker-pill-in-progress' : '');
+        const title = inProgress ? ' title="Диалог не завершён — продолжить"' : '';
+        return `<span class="${cls}" data-idx="${i}"${title}>${escapeHtml(label)}</span>`;
     }).join('');
     picker.addEventListener('click', (e) => {
         const pill = e.target.closest('.kb-picker-pill');
@@ -168,11 +175,38 @@ function renderPicker() {
     });
 }
 
+function parseTranscript(json) {
+    if (!json) return [];
+    try {
+        const arr = JSON.parse(json);
+        return Array.isArray(arr) ? arr : [];
+    } catch (e) {
+        return [];
+    }
+}
+
 async function openEntry(entry) {
     currentEntry = entry;
     thread().innerHTML = '';
     appendBubble('me', `${escapeHtml(entry.project)} · ${escapeHtml(entry.skill)}`, escapeHtml(entry.description));
-    await sendTurn(null, false);
+    const transcript = parseTranscript(entry.dialogueTranscript);
+    if (transcript.length === 0) {
+        await sendTurn(null, false);
+        return;
+    }
+    // Resuming an IN_PROGRESS chat: replay what was already said instead of asking the model for a
+    // fresh question against the same context — which used to just re-roll a (possibly duplicate)
+    // question every time the panel was reopened mid-dialogue.
+    for (const turn of transcript) {
+        appendBubble(turn.role === 'bot' ? 'bot' : 'me', '', turn.skipped ? '<em>пропущено</em>' : escapeHtml(turn.text || ''));
+    }
+    if (transcript[transcript.length - 1].role === 'bot') {
+        renderAnswerForm();
+    } else {
+        // Rare: the hard turn cap was hit right after the candidate's last answer, before a bot reply
+        // was persisted — nudge the dialogue forward the same way a fresh draft starts.
+        await sendTurn(null, false);
+    }
 }
 
 async function sendTurn(answer, skipped) {
@@ -181,11 +215,20 @@ async function sendTurn(answer, skipped) {
     renderThinking();
     try {
         const resp = await enqueueKbDialogueTurn(currentEntry.id, answer, skipped);
-        if (!resp.ok) {
+        let id;
+        if (resp.status === 409) {
+            // A turn for this entry is already in flight server-side — most likely this panel's
+            // in-memory state (currentEntry/busy) was reset by a page navigation while the previous
+            // turn's LLM call was still running (this widget re-inits fresh on every page, see the
+            // module docblock). The queue id is deterministic (KnowledgeBankDialogueService.queueId),
+            // so resume polling the existing turn instead of surfacing a raw conflict error.
+            id = `kb-dialogue-${currentEntry.id}`;
+        } else if (!resp.ok) {
             const body = await resp.json().catch(() => ({}));
             throw new Error(body.error || 'Status ' + resp.status);
+        } else {
+            ({ id } = await resp.json());
         }
-        const { id } = await resp.json();
         const result = await pollGeminiRequest(`/api/knowledge-bank/dialogue/poll/${encodeURIComponent(id)}`, POLL_TURN_OPTS);
         if (result.status === 'NEEDS_INPUT') {
             appendBubble('bot', '', escapeHtml(result.question || ''));

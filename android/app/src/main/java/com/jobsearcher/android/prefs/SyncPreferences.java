@@ -26,7 +26,10 @@ public class SyncPreferences {
     private static final String KEY_PENDING_ACK_JOB_IDS = "pending_ack_job_ids";
     private static final String KEY_GEMINI_API_KEY = "gemini_api_key";
     private static final String KEY_GEMINI_MODELS = "gemini_models";
+    private static final String KEY_GEMINI_FREE_API_KEY = "gemini_free_api_key";
+    private static final String KEY_GEMINI_FREE_MODELS = "gemini_free_models";
     private static final String KEY_KB_DIALOGUE_PROMPT = "kb_dialogue_prompt";
+    private static final String KEY_KB_QUIZ_PROMPT = "kb_quiz_prompt";
     private static final int DEFAULT_THRESHOLD_GREEN = 80;
     private static final int DEFAULT_THRESHOLD_YELLOW_LOW = 40;
     private static final int DEFAULT_THRESHOLD_YELLOW_HIGH = 60;
@@ -151,9 +154,23 @@ public class SyncPreferences {
         return prefs.getString(KEY_GEMINI_API_KEY, "");
     }
 
-    /** The Gemini model cascade (heaviest first, stripped {@code models/} prefix) mirrored alongside the key. */
+    /** The paid-tier Gemini model cascade (heaviest first, stripped {@code models/} prefix) mirrored alongside {@link #getGeminiApiKey()}. */
     public List<String> getGeminiModels() {
-        String csv = prefs.getString(KEY_GEMINI_MODELS, "");
+        return csvToList(KEY_GEMINI_MODELS);
+    }
+
+    /** Free-tier Gemini API key (own key, separate from {@link #getGeminiApiKey()}) — mirrors the webapp's free/paid tier design; tried first by {@code GeminiDialogueEngine}. */
+    public String getGeminiFreeApiKey() {
+        return prefs.getString(KEY_GEMINI_FREE_API_KEY, "");
+    }
+
+    /** The free-tier Gemini model cascade (heaviest first, stripped {@code models/} prefix) mirrored alongside {@link #getGeminiFreeApiKey()}. */
+    public List<String> getGeminiFreeModels() {
+        return csvToList(KEY_GEMINI_FREE_MODELS);
+    }
+
+    private List<String> csvToList(String key) {
+        String csv = prefs.getString(key, "");
         if (csv.isEmpty()) return Collections.emptyList();
         return Arrays.asList(csv.split(","));
     }
@@ -163,11 +180,20 @@ public class SyncPreferences {
         return prefs.getString(KEY_KB_DIALOGUE_PROMPT, "");
     }
 
-    public void setGeminiConfig(String apiKey, List<String> models, String kbDialoguePrompt) {
+    /** Current effective Knowledge Bank reinforcement-quiz prompt — used instead of {@link #getKbDialoguePrompt()} when running a turn against a {@code LEARNT} entry. */
+    public String getKbQuizPrompt() {
+        return prefs.getString(KEY_KB_QUIZ_PROMPT, "");
+    }
+
+    public void setGeminiConfig(String apiKey, List<String> models, String freeApiKey, List<String> freeModels,
+                                 String kbDialoguePrompt, String kbQuizPrompt) {
         prefs.edit()
             .putString(KEY_GEMINI_API_KEY, apiKey != null ? apiKey : "")
             .putString(KEY_GEMINI_MODELS, models != null ? String.join(",", models) : "")
+            .putString(KEY_GEMINI_FREE_API_KEY, freeApiKey != null ? freeApiKey : "")
+            .putString(KEY_GEMINI_FREE_MODELS, freeModels != null ? String.join(",", freeModels) : "")
             .putString(KEY_KB_DIALOGUE_PROMPT, kbDialoguePrompt != null ? kbDialoguePrompt : "")
+            .putString(KEY_KB_QUIZ_PROMPT, kbQuizPrompt != null ? kbQuizPrompt : "")
             .apply();
     }
 

@@ -21,6 +21,7 @@
     <string name="nav_applications">Applications</string>
     <string name="nav_ai_assistant">AI Assistant</string>
     <string name="nav_settings">Settings</string>
+    <string name="nav_menu_desc">Menu</string>
 
     <string name="kb_queue_empty">No drafts to interview right now.</string>
     <string name="kb_queue_pick_skill">Which skill should we start with?</string>
@@ -35,6 +36,21 @@
     <string name="kb_turn_skipped">skipped</string>
     <string name="kb_save">Use</string>
     <string name="kb_continue_hint">Clarify something else…</string>
+    <string name="kb_in_progress_hint">Dialogue not finished — continue</string>
+    <string name="kb_gap_hint">Skill gap — tap to start training</string>
+    <string name="kb_learnt_hint">Training done — tap for a reinforcement quiz</string>
+    <string name="kb_gap_dialog_message">You don\'t have hands-on experience with %1$s yet. Start a 30-60 minute training lecture on it, or mark it as already learnt to go straight to a reinforcement quiz.</string>
+    <string name="kb_start_training">Start training</string>
+    <string name="kb_mark_learnt">Mark as learnt</string>
+    <string name="kb_mark_learnt_confirm">Mark %1$s as learnt? It will move to the reinforcement quiz queue.</string>
+    <string name="kb_no_training_app">No app found to open the training in — install Gemini or another AI assistant app</string>
+    <string name="kb_training_prompt_template">Give me an in-depth training lecture, 30 to 60 minutes long, on: %1$s. Cover the key concepts, practical usage examples, how it compares to alternatives, and best practices. I\'m preparing for job interviews that require this skill.</string>
+    <string name="ai_assistant_bubble_action">Minimize to bubble</string>
+    <string name="ai_assistant_bubble_label">AI Assistant</string>
+    <string name="ai_assistant_bubble_message">Tap to continue the interview</string>
+    <string name="ai_assistant_bubble_channel_name">AI Assistant bubble</string>
+    <string name="ai_assistant_bubble_channel_description">Lets the AI Assistant float as a bubble over other apps</string>
+    <string name="ai_assistant_bubble_unsupported">Bubbles need Android 11 or newer and notification permission</string>
 
     <string name="app_status_interview">Interview</string>
     <string name="app_status_rejection">Rejection</string>
@@ -86,6 +102,9 @@
     <string name="cv_match_matches_label">Matches</string>
     <string name="cv_match_differences_label">Differences</string>
     <string name="cv_match_dialog_title">CV match: %1$d%%</string>
+    <string name="kb_interview_question">Describe your experience with %1$s.</string>
+    <string name="kb_interview_project_hint">Project…</string>
+    <string name="kb_interview_description_hint">How you actually used it there…</string>
     <string name="filter_dialog_message">%1$s filter</string>
     <string name="action_exclude">Exclude</string>
     <string name="action_include">Include</string>

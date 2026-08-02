@@ -1,12 +1,15 @@
 package com.jobsearcher.web;
 
 import com.jobsearcher.manager.JobPostingManager;
+import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.KnowledgeBankManager;
 import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.model.KnowledgeBankSource;
 import com.jobsearcher.model.KnowledgeBankStatus;
 import com.jobsearcher.service.KnowledgeBankCombineService;
+import com.jobsearcher.service.MasterCvSkillMentions;
 import com.jobsearcher.service.RateLimiterService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -15,6 +18,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
@@ -38,17 +42,23 @@ import java.util.Map;
 @Controller
 public class KnowledgeBankController {
 
+    /** {@code js_properties} key for the Master CV text — duplicated from {@code ProfileController}, same convention as {@code KnowledgeBankCombineService}. */
+    private static final String PROFILE_TEXT_KEY = "candidate_profile_text";
+
     private final KnowledgeBankManager knowledgeBankManager;
     private final JobPostingManager jobPostingManager;
     private final KnowledgeBankCombineService combineService;
     private final RateLimiterService rateLimiterService;
+    private final JsPropertyManager jsPropertyManager;
 
     public KnowledgeBankController(KnowledgeBankManager knowledgeBankManager, JobPostingManager jobPostingManager,
-                                    KnowledgeBankCombineService combineService, RateLimiterService rateLimiterService) {
+                                    KnowledgeBankCombineService combineService, RateLimiterService rateLimiterService,
+                                    JsPropertyManager jsPropertyManager) {
         this.knowledgeBankManager = knowledgeBankManager;
         this.jobPostingManager = jobPostingManager;
         this.combineService = combineService;
         this.rateLimiterService = rateLimiterService;
+        this.jsPropertyManager = jsPropertyManager;
     }
 
     @GetMapping("/api/knowledge-bank")
@@ -79,19 +89,25 @@ public class KnowledgeBankController {
      *
      * <p>Unlike {@link #interview}, this is an upsert by (project, skill): the {@code /profile} form
      * relies on re-saving the same pair overwriting in place instead of creating a duplicate.
+     *
+     * <p>{@code fromGap: true} (sent only by the {@code /profile} "Skill Gap" tab's "Add skill"
+     * button, not this endpoint's other callers) stores the row as {@code GAP} instead of {@code DRAFT}
+     * — same queue/lifecycle, just flags that this fact originated from a detected skill gap rather
+     * than a manually-typed note.
      */
     @PostMapping("/api/knowledge-bank")
     @ResponseBody
-    public ResponseEntity<Map<String, Object>> upsert(@RequestBody Map<String, String> body) {
-        String project = body.get("project");
-        String skill = body.get("skill");
-        String description = body.get("description");
+    public ResponseEntity<Map<String, Object>> upsert(@RequestBody Map<String, Object> body) {
+        String project = asString(body.get("project"));
+        String skill = asString(body.get("skill"));
+        String description = asString(body.get("description"));
+        boolean fromGap = Boolean.TRUE.equals(body.get("fromGap"));
         if (isBlank(project) || isBlank(skill) || isBlank(description)) {
             return ResponseEntity.badRequest().body(Map.of("error", "project, skill and description are all required"));
         }
         String question = String.format(KnowledgeBankManager.INTERVIEW_QUESTION_TEMPLATE, skill);
         KnowledgeBankEntry saved = knowledgeBankManager.upsertDraft(
-                project, skill, description, question, KnowledgeBankSource.MANUAL);
+                project, skill, description, question, KnowledgeBankSource.MANUAL, fromGap);
         return ResponseEntity.ok(meta(saved));
     }
 
@@ -163,15 +179,17 @@ public class KnowledgeBankController {
     private static final java.util.regex.Pattern SKILL_TOKEN = java.util.regex.Pattern.compile("\\S+");
 
     /**
-     * The "Combine" bulk action on {@code /profile}: body {@code {ids: [...], skill: "..."}} — 2+ ids
-     * of entries to merge (no longer required to share one skill) plus the resulting skill name the
-     * candidate typed in the combine dialog, validated here before enqueueing so a bad selection fails
-     * fast with a 400 instead of burning an LLM call. Follows the same enqueue/poll idiom as every other
-     * LLM call in the app: 202 + id, poll via {@link #pollCombine}.
+     * Step 1 of the "Combine" bulk action on {@code /profile}: body {@code {ids: [...], skill: "..."}}
+     * — 2+ ids of entries to merge (no longer required to share one skill) plus the resulting skill name
+     * the candidate typed in the combine dialog, validated here before enqueueing so a bad selection
+     * fails fast with a 400 instead of burning an LLM call. Only asks the LLM to synthesize the merged
+     * text and returns it for review — nothing is written yet, see {@link #confirmCombine} for that.
+     * Follows the same enqueue/poll idiom as every other LLM call in the app: 202 + id, poll via
+     * {@link #pollCombine}.
      */
-    @PostMapping("/api/knowledge-bank/combine")
+    @PostMapping("/api/knowledge-bank/combine/preview")
     @ResponseBody
-    public ResponseEntity<Map<String, Object>> combine(@RequestBody Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> previewCombine(@RequestBody Map<String, Object> body) {
         Object rawIds = body.get("ids");
         if (!(rawIds instanceof List<?> idList) || idList.size() < 2) {
             return ResponseEntity.badRequest().body(Map.of("error", "Select at least 2 entries to combine"));
@@ -194,7 +212,7 @@ public class KnowledgeBankController {
         if (entries.size() != ids.size()) {
             return ResponseEntity.badRequest().body(Map.of("error", "One or more selected entries no longer exist"));
         }
-        String id = combineService.enqueueCombine(ids, skill);
+        String id = combineService.enqueuePreview(ids, skill);
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
     }
 
@@ -216,7 +234,45 @@ public class KnowledgeBankController {
     }
 
     /**
-     * Undoes one row of a mistaken {@link #combine}: flips a single {@code DEPRECATED} row (the
+     * Step 2 of the "Combine" bulk action: body {@code {ids: [...], skill: "...", text: "..."}} — the
+     * same ids/skill from step 1 plus the merged text the candidate reviewed (and may have edited) from
+     * {@link #previewCombine}'s poll result. Synchronous, no LLM call: files the row and sweeps the
+     * Master CV text right away.
+     */
+    @PostMapping("/api/knowledge-bank/combine/confirm")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> confirmCombine(@RequestBody Map<String, Object> body) {
+        Object rawIds = body.get("ids");
+        if (!(rawIds instanceof List<?> idList) || idList.size() < 2) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Select at least 2 entries to combine"));
+        }
+        String skill = asString(body.get("skill"));
+        if (isBlank(skill)) {
+            return ResponseEntity.badRequest().body(Map.of("error", "The resulting skill name is required"));
+        }
+        skill = skill.trim();
+        if (!SKILL_TOKEN.matcher(skill).matches()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "The resulting skill name must not contain spaces"));
+        }
+        String text = asString(body.get("text"));
+        if (isBlank(text)) {
+            return ResponseEntity.badRequest().body(Map.of("error", "The merged text is required"));
+        }
+        List<Long> ids;
+        try {
+            ids = idList.stream().map(o -> Long.valueOf(o.toString())).toList();
+        } catch (NumberFormatException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", "ids must all be numeric"));
+        }
+        List<KnowledgeBankEntry> entries = knowledgeBankManager.findByIds(ids);
+        if (entries.size() != ids.size()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "One or more selected entries no longer exist"));
+        }
+        return ResponseEntity.ok(combineService.confirmCombine(ids, skill, text.trim()));
+    }
+
+    /**
+     * Undoes one row of a mistaken {@link #confirmCombine}: flips a single {@code DEPRECATED} row (the
      * "revert" icon next to it in the table) back to {@code CONFIRMED} — synchronous, no LLM call, same
      * as the dialogue widget's confirm/skip writes.
      */
@@ -231,6 +287,45 @@ public class KnowledgeBankController {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Entry " + id + " is not deprecated"));
         }
         return ResponseEntity.ok(meta(knowledgeBankManager.revert(id)));
+    }
+
+    /**
+     * Renames one entry's skill — backs the {@code /profile} Knowledge Bank table's clickable skill
+     * pill. Body: {@code {skill}}. If the name actually changed, also sweeps the Master CV text for
+     * leftover {@code &oldSkill} mentions / {@code **oldSkill**} bold and rewrites them to the new
+     * name (see {@link MasterCvSkillMentions}), same as the "Combine" bulk action already does for its
+     * merged-away skills — otherwise those mentions would silently dangle.
+     */
+    @PutMapping("/api/knowledge-bank/{id}/skill")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> renameSkill(@PathVariable Long id, @RequestBody Map<String, String> body) {
+        String newSkill = asString(body.get("skill"));
+        if (isBlank(newSkill)) {
+            return ResponseEntity.badRequest().body(Map.of("error", "skill is required"));
+        }
+        newSkill = newSkill.trim();
+        if (!SKILL_TOKEN.matcher(newSkill).matches()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Skill name must not contain spaces"));
+        }
+        KnowledgeBankEntry entry = knowledgeBankManager.findById(id).orElse(null);
+        if (entry == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "No knowledge bank entry " + id));
+        }
+        String oldSkill = entry.getSkill();
+        KnowledgeBankEntry updated = knowledgeBankManager.renameSkill(id, newSkill);
+        if (oldSkill != null && !oldSkill.isBlank() && !oldSkill.equalsIgnoreCase(newSkill)) {
+            renameSkillInMasterCv(oldSkill, newSkill);
+        }
+        return ResponseEntity.ok(meta(updated));
+    }
+
+    private void renameSkillInMasterCv(String oldSkill, String newSkill) {
+        String profileText = jsPropertyManager.findById(PROFILE_TEXT_KEY).map(JsProperty::getValue).orElse("");
+        if (profileText.isBlank()) return;
+        String updated = MasterCvSkillMentions.replace(profileText, oldSkill, newSkill);
+        if (!updated.equals(profileText)) {
+            jsPropertyManager.save(new JsProperty(PROFILE_TEXT_KEY, updated));
+        }
     }
 
     private boolean isBlank(String s) {
