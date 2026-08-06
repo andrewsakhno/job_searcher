@@ -16,8 +16,6 @@ import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
-import jakarta.persistence.PrimaryKeyJoinColumn;
-import jakarta.persistence.SecondaryTable;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import org.hibernate.annotations.BatchSize;
@@ -35,8 +33,6 @@ import java.util.List;
     @Index(name = "idx_jp_company", columnList = "company"),
     @Index(name = "idx_jp_source", columnList = "source")
 })
-@SecondaryTable(name = "job_posting_applied",
-    pkJoinColumns = @PrimaryKeyJoinColumn(name = "job_posting_id"))
 public class JobPosting {
 
     @Id
@@ -82,7 +78,11 @@ public class JobPosting {
     @JsonIgnore
     private String description;
 
-    @Column(name = "applied_at", table = "job_posting_applied")
+    /**
+     * Plain column on {@code job_postings}, not a {@code @SecondaryTable} — see {@link
+     * AppliedVacancy} for why the applied-history snapshot lives in an independent table instead.
+     */
+    @Column(name = "applied_at")
     private LocalDateTime appliedAt;
 
     @Column(columnDefinition = "boolean")
@@ -150,6 +150,14 @@ public class JobPosting {
 
     @Column(name = "marked_at")
     private LocalDateTime markedAt;
+
+    /** Set once, the moment the "Flow" auto-apply button is clicked — persists even if the extension never finishes. */
+    @Column(name = "flow_started_at")
+    private LocalDateTime flowStartedAt;
+
+    /** {@code null} | {@code "IN_PROGRESS"} | {@code "NEEDS_INPUT"} | {@code "DONE"} — driven entirely by the Chrome extension's flow orchestration in {@code background.js}. */
+    @Column(name = "flow_status")
+    private String flowStatus;
 
     /**
      * Null means "not yet sent to the Android app in a sync response"; set to the send time once
@@ -272,6 +280,13 @@ public class JobPosting {
 
     public LocalDateTime getMarkedAt() { return markedAt; }
     public void setMarkedAt(LocalDateTime markedAt) { this.markedAt = markedAt; }
+
+    public boolean isFlowStarted() { return flowStartedAt != null; }
+    public LocalDateTime getFlowStartedAt() { return flowStartedAt; }
+    public void setFlowStartedAt(LocalDateTime flowStartedAt) { this.flowStartedAt = flowStartedAt; }
+
+    public String getFlowStatus() { return flowStatus; }
+    public void setFlowStatus(String flowStatus) { this.flowStatus = flowStatus; }
 
     public LocalDateTime getAndroidSyncedAt() { return androidSyncedAt; }
     public void setAndroidSyncedAt(LocalDateTime androidSyncedAt) { this.androidSyncedAt = androidSyncedAt; }

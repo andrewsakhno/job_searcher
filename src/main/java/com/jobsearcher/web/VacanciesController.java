@@ -1,6 +1,7 @@
 package com.jobsearcher.web;
 
 import com.jobsearcher.config.VacanciesColumnsConfig;
+import com.jobsearcher.manager.AppliedVacancyManager;
 import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.manager.GeneratedCoverLetterManager;
 import com.jobsearcher.manager.GeneratedCvManager;
@@ -45,6 +46,7 @@ public class VacanciesController {
     private static final String PROP_HIDE_APPLIED_DELETED = "hide_applied_deleted";
 
     private final JobPostingManager jobPostingManager;
+    private final AppliedVacancyManager appliedVacancyManager;
     private final JsPropertyManager jsPropertyManager;
     private final VacancySpecService specService;
     private final FilterStateManager filterStateManager;
@@ -57,6 +59,7 @@ public class VacanciesController {
     private final Set<String> allScraperNames;
 
     public VacanciesController(JobPostingManager jobPostingManager,
+                               AppliedVacancyManager appliedVacancyManager,
                                JsPropertyManager jsPropertyManager,
                                VacancySpecService specService,
                                FilterStateManager filterStateManager,
@@ -67,6 +70,7 @@ public class VacanciesController {
                                GeneratedCoverLetterManager generatedCoverLetterManager,
                                List<JobScraper> scrapers) {
         this.jobPostingManager = jobPostingManager;
+        this.appliedVacancyManager = appliedVacancyManager;
         this.jsPropertyManager = jsPropertyManager;
         this.specService = specService;
         this.filterStateManager = filterStateManager;
@@ -307,6 +311,7 @@ public class VacanciesController {
             rs.preferredTitleNames(), rs.preferredSkillNames()));
         model.addAttribute("preferredTitleMatchJobIds", computePreferredTitleMatchJobIds(
             jobPage.getContent(), rs.preferredTitleNames()));
+        model.addAttribute("appliedCompanies", appliedVacancyManager.findAppliedCompaniesLower());
 
         Map<String, Boolean> columnVisibility = new java.util.HashMap<>();
         for (var col : columnsConfig.getColumns()) {
@@ -409,6 +414,7 @@ public class VacanciesController {
             new FacetOptions(List.of(), List.of(), List.of(), List.of()),
             preferredHighlightJobIds,
             preferredTitleJobIds,
+            appliedVacancyManager.findAppliedCompaniesLower(),
             rs != null ? rs.preferredCompanyNames()   : List.of(),
             rs != null ? rs.preferredLocationNames()  : List.of(),
             rs != null ? rs.preferredSkillNames()     : List.of(),
@@ -441,6 +447,7 @@ public class VacanciesController {
         FacetOptions facets,
         Set<String> preferredHighlightJobIds,
         Set<String> preferredTitleJobIds,
+        Set<String> appliedCompanies,
         List<String> preferredCompanyNames,
         List<String> preferredLocationNames,
         List<String> preferredSkillNames,

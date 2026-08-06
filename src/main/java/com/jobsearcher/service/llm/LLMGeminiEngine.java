@@ -30,7 +30,11 @@ import java.util.Map;
  * this call, all within the base class's existing heavy&rarr;light&rarr;final-probe algorithm with
  * no extra persisted state. Which key/interval/max-attempts apply is resolved per-model via
  * {@link #isFreeModel(String)} — a model belongs to whichever of {@link #FREE_MODELS_KEY}/
- * {@link #MODELS_KEY} it was selected into on `/llm-config`, never both. {@link #onAllModelsExhausted}
+ * {@link #MODELS_KEY} it was selected into on `/llm-config`, never both. When the same model name is
+ * configured in both tiers, {@link #configuredModels()} tags the paid occurrence with
+ * {@link #PAID_DUPLICATE_SUFFIX} so the two cascade slots get distinct {@link LLMAbstractEngine} lanes
+ * and never conflate one tier's key/backoff/attempt state with the other's; see
+ * {@link #paidCascadeModels()}/{@link #stripTierSuffix(String)}. {@link #onAllModelsExhausted}
  * (the hours-long block-everything cooldown) therefore now only fires once BOTH tiers, combined,
  * have failed the full cascade plus final probe — i.e. the existing persisted wait state effectively
  * represents "even the paid key is exhausted", not just "free is exhausted".
@@ -59,6 +63,16 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
     public static final long FREE_DEFAULT_INTERVAL_SECS = 60L;
     public static final String FREE_QUOTA_MAX_ATTEMPTS_KEY = "gemini_free_quota_max_attempts";
     public static final long FREE_DEFAULT_QUOTA_MAX_ATTEMPTS = 10L;
+
+    /**
+     * Appended to a paid-tier cascade entry when the same model name is also configured in the free
+     * tier — without this, {@link LLMAbstractEngine}'s name-keyed lanes and this class's name-based
+     * {@link #isFreeModel(String)} cannot tell the two cascade slots apart, so a "jump to paid" on
+     * free-quota exhaustion silently lands back on the free lane (same key, same 10-attempt/free-backoff
+     * policy) instead of the paid one. Stripped back off in {@link #callModel} and before touching the
+     * persisted unavailable-models lists — Google's API never sees it.
+     */
+    private static final String PAID_DUPLICATE_SUFFIX = "#paid";
 
     private final RestTemplate restTemplate;
 
@@ -120,13 +134,33 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
     @Override
     protected List<String> configuredModels() {
         List<String> combined = new ArrayList<>(configuredFreeModels());
-        combined.addAll(configuredPaidModels());
+        combined.addAll(paidCascadeModels());
         return combined;
     }
 
-    /** {@code true} if {@code model} (already stripped, as {@link #configuredModels()} returns it) was selected into the free-tier cascade rather than the paid one. */
+    /**
+     * The paid segment of {@link #configuredModels()} — {@link #configuredPaidModels()} with
+     * {@link #PAID_DUPLICATE_SUFFIX} applied to any entry that collides with a free-tier model name.
+     * Exposed (not just inlined into {@link #configuredModels()}) so `/llm-config` can look up the
+     * paid tier's own lanes by the same disambiguated names the cascade actually used.
+     */
+    public List<String> paidCascadeModels() {
+        List<String> free = configuredFreeModels();
+        return configuredPaidModels().stream()
+                .map(model -> free.contains(model) ? model + PAID_DUPLICATE_SUFFIX : model)
+                .toList();
+    }
+
+    /** {@code true} if {@code model} (as {@link #configuredModels()} returns it, i.e. possibly {@link #PAID_DUPLICATE_SUFFIX}-tagged) was selected into the free-tier cascade rather than the paid one. */
     private boolean isFreeModel(String model) {
         return configuredFreeModels().contains(model);
+    }
+
+    /** Strips {@link #PAID_DUPLICATE_SUFFIX} (a no-op if absent) — the real model name Google's API expects. */
+    private String stripTierSuffix(String model) {
+        return model.endsWith(PAID_DUPLICATE_SUFFIX)
+                ? model.substring(0, model.length() - PAID_DUPLICATE_SUFFIX.length())
+                : model;
     }
 
     /** Public mirror of {@link #configuredModels()} — the Android sync endpoint needs the same stripped cascade to call Gemini's {@code generateContent} directly from the phone. */
@@ -134,15 +168,24 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
         return configuredModels();
     }
 
+    /**
+     * Maps each {@link ConversationTurn} directly onto Gemini's native {@code contents[].role} —
+     * {@code "model"} for a turn the model itself produced earlier in the conversation, {@code "user"}
+     * for everything else — instead of flattening the conversation into one text blob. A single-turn
+     * list (every one-shot caller) produces exactly the same request shape as before.
+     */
     @SuppressWarnings("unchecked")
     @Override
-    protected Map<String, Object> callModel(String model, String prompt) throws Exception {
+    protected Map<String, Object> callModel(String model, List<ConversationTurn> turns) throws Exception {
         String apiKey = isFreeModel(model) ? currentFreeApiKey() : currentApiKey();
         String url = "https://generativelanguage.googleapis.com/v1beta/models/"
-                + model + ":generateContent?key=" + apiKey;
-        Map<String, Object> requestBody = Map.of(
-                "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt))))
-        );
+                + stripTierSuffix(model) + ":generateContent?key=" + apiKey;
+        List<Map<String, Object>> contents = turns.stream()
+                .map(t -> Map.<String, Object>of(
+                        "role", t.role() == ConversationTurn.Role.MODEL ? "model" : "user",
+                        "parts", List.of(Map.of("text", t.text()))))
+                .toList();
+        Map<String, Object> requestBody = Map.of("contents", contents);
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         return restTemplate.postForObject(url, new HttpEntity<>(requestBody, headers), Map.class);
@@ -222,7 +265,7 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
     /** {@code model} arrives stripped (see {@link #configuredModels()}) — re-add the {@code models/} prefix so this matches the exact strings {@link #MODELS_KEY}/{@link #VERIFIED_MODELS_KEY} (or their free-tier counterparts) use, which is what the `/llm-config` picker compares against. */
     private void markModelUnavailable(String model) {
         String key = isFreeModel(model) ? FREE_UNAVAILABLE_MODELS_KEY : UNAVAILABLE_MODELS_KEY;
-        String prefixed = "models/" + model;
+        String prefixed = "models/" + stripTierSuffix(model);
         List<String> current = unavailableModelsFromCsv(key);
         if (!current.contains(prefixed)) {
             List<String> updated = new ArrayList<>(current);
@@ -233,7 +276,7 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
 
     private void unmarkModelUnavailable(String model) {
         String key = isFreeModel(model) ? FREE_UNAVAILABLE_MODELS_KEY : UNAVAILABLE_MODELS_KEY;
-        String prefixed = "models/" + model;
+        String prefixed = "models/" + stripTierSuffix(model);
         List<String> current = unavailableModelsFromCsv(key);
         if (current.contains(prefixed)) {
             List<String> updated = current.stream().filter(m -> !m.equals(prefixed)).toList();
@@ -259,21 +302,39 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
     }
 
     /**
-     * A genuine 429 from a free-tier model means that free key's quota is exhausted for real (unlike
-     * a 503/timeout, which are transient) — so instead of retrying the same free model or stepping
-     * down through the remaining free models, jump straight to the first configured paid model on the
-     * very next attempt. Paid-tier 429s (and any 429 once no paid model is configured) fall through to
-     * the normal per-model retry/step-down/final-probe handling, same as before.
+     * A genuine 429 from a free-tier model means that free key's quota is exhausted for real — no
+     * point retrying the same free model or stepping down through the remaining free models, so jump
+     * straight to the first configured paid model on the very next attempt. Extended the same way for
+     * two other signs the free endpoint isn't going to answer any time soon: a 503 ("high demand, try
+     * again later") on the very first attempt, since Google reports that when it's genuinely
+     * overloaded rather than as a rare blip, and a connect/read timeout that repeats twice in a row
+     * ({@code consecutiveSameReasonFailures >= 2}) — a single timeout can be an ordinary network
+     * hiccup, but two straight means the free endpoint itself is unreachable. Paid-tier failures (and
+     * any free-tier failure once no paid model is configured) fall through to the normal per-model
+     * retry/step-down/final-probe handling, same as before.
+     *
+     * <p>The jump target is the first index of the paid segment ({@code models} is always the free
+     * segment followed by the paid one, see {@link #configuredModels()}) rather than
+     * {@code models.indexOf(...)} on a raw paid model name: when a model name is configured in both
+     * tiers, {@code indexOf} would find the earlier free-tier occurrence instead of the intended paid
+     * one, silently routing the "jump to paid" retry back through the free key/lane/backoff it was
+     * meant to escape.
      */
     @Override
-    protected int forceLevelOnFailure(String model, Throwable e, List<String> models, int currentLevel) {
-        if (isFreeModel(model) && isQuotaExceeded(e)) {
-            List<String> paidModels = configuredPaidModels();
-            if (!paidModels.isEmpty()) {
-                return models.indexOf(paidModels.get(0));
+    protected int forceLevelOnFailure(String model, Throwable e, List<String> models, int currentLevel,
+                                       int consecutiveSameReasonFailures) {
+        if (isFreeModel(model)) {
+            boolean freeEndpointLooksDown = isQuotaExceeded(e)
+                    || isServiceUnavailable(e)
+                    || (isTimeout(e) && consecutiveSameReasonFailures >= 2);
+            if (freeEndpointLooksDown) {
+                int firstPaidIndex = configuredFreeModels().size();
+                if (firstPaidIndex < models.size()) {
+                    return firstPaidIndex;
+                }
             }
         }
-        return super.forceLevelOnFailure(model, e, models, currentLevel);
+        return super.forceLevelOnFailure(model, e, models, currentLevel, consecutiveSameReasonFailures);
     }
 
     /** Paid-tier base interval — shares it with {@link RateLimiterService}'s translate/verify-key lane, same as before the free tier existed. */

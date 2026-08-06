@@ -1,5 +1,6 @@
 package com.jobsearcher.service;
 
+import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.KnowledgeBankManager;
 import com.jobsearcher.manager.ModelOverrideManager;
@@ -44,13 +45,8 @@ public class KnowledgeBankCombineService {
     /** {@code js_properties} key for the Master CV text — duplicated from {@code ProfileController}, same convention as {@code CvGenerationService}/{@code CoverLetterGenerationService}. */
     public static final String PROFILE_TEXT_KEY = "candidate_profile_text";
 
-    private static final String PROMPT = "You are helping consolidate a candidate's knowledge bank of "
-            + "project/skill facts used to enrich vacancy-tailored CVs. Below are two or more separate "
-            + "notes describing the candidate's experience, each possibly from a different project and "
-            + "originally filed under a different (but related) skill name — the candidate has decided to "
-            + "merge them all under one resulting skill. Merge them into a single, coherent description "
-            + "that preserves every concrete fact from all of them, without repeating yourself. Reply with "
-            + "only the merged description text — no preamble, no markdown, no labels.";
+    /** `js_properties` key holding the KB-combine prompt text — user-editable on `/prompts`, falling back to {@code default-values.yml}'s {@code kb_combine_prompt} ({@link DefaultValuesConfig#getKbCombinePrompt()}) when unset/blank. */
+    public static final String PROMPT_KEY = "kb_combine_prompt";
 
     /** Per-request-type model override for KB combine — {@code "PROVIDER|MODEL"} composite (see {@link RateLimiterService#splitModelOverride}), resolved and fixed into the queue payload at enqueue time. */
     public static final String MODEL_OVERRIDE_KEY = "kb_combine_model_override";
@@ -59,13 +55,16 @@ public class KnowledgeBankCombineService {
     private final KnowledgeBankManager knowledgeBankManager;
     private final JsPropertyManager jsPropertyManager;
     private final ModelOverrideManager modelOverrideManager;
+    private final DefaultValuesConfig defaultValuesConfig;
 
     public KnowledgeBankCombineService(RateLimiterService rateLimiterService, KnowledgeBankManager knowledgeBankManager,
-                                        JsPropertyManager jsPropertyManager, ModelOverrideManager modelOverrideManager) {
+                                        JsPropertyManager jsPropertyManager, ModelOverrideManager modelOverrideManager,
+                                        DefaultValuesConfig defaultValuesConfig) {
         this.rateLimiterService = rateLimiterService;
         this.knowledgeBankManager = knowledgeBankManager;
         this.jsPropertyManager = jsPropertyManager;
         this.modelOverrideManager = modelOverrideManager;
+        this.defaultValuesConfig = defaultValuesConfig;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.KB_COMBINE, this::runPreview);
     }
 
@@ -160,7 +159,9 @@ public class KnowledgeBankCombineService {
     }
 
     private String buildPrompt(List<KnowledgeBankEntry> entries, String resultSkill) {
-        StringBuilder sb = new StringBuilder(PROMPT);
+        String basePrompt = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
+                .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getKbCombinePrompt());
+        StringBuilder sb = new StringBuilder(basePrompt);
         sb.append("\n\nRESULTING SKILL: ").append(nullSafe(resultSkill));
         for (int i = 0; i < entries.size(); i++) {
             KnowledgeBankEntry e = entries.get(i);
@@ -169,6 +170,9 @@ public class KnowledgeBankCombineService {
             sb.append("\n\nNOTE ").append(i + 1).append(" (project: ").append(nullSafe(e.getProject()))
                     .append(", original skill: ").append(nullSafe(e.getSkill())).append("):\n")
                     .append(PromptSafety.wrapUntrusted(text));
+            if (e.getVacancyText() != null && !e.getVacancyText().isBlank()) {
+                sb.append("\nVACANCY for this note:\n").append(PromptSafety.wrapUntrusted(e.getVacancyText()));
+            }
         }
         return sb.toString();
     }

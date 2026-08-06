@@ -9,8 +9,10 @@ import com.jobsearcher.manager.GeneratedCvManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.KnowledgeBankManager;
+import com.jobsearcher.manager.ManualCvGenerationManager;
 import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.GeneratedCv;
+import com.jobsearcher.model.ManualCvGeneration;
 import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.model.KnowledgeBankSource;
 import com.jobsearcher.model.JobPosting;
@@ -25,6 +27,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -109,6 +112,7 @@ public class CvGenerationService {
     private final JsPropertyManager jsPropertyManager;
     private final ModelOverrideManager modelOverrideManager;
     private final GeneratedCvManager generatedCvManager;
+    private final ManualCvGenerationManager manualCvGenerationManager;
     private final KnowledgeBankManager knowledgeBankManager;
     private final CvRenderService renderService;
     private final DefaultValuesConfig defaultValuesConfig;
@@ -125,6 +129,7 @@ public class CvGenerationService {
                                JsPropertyManager jsPropertyManager,
                                ModelOverrideManager modelOverrideManager,
                                GeneratedCvManager generatedCvManager,
+                               ManualCvGenerationManager manualCvGenerationManager,
                                KnowledgeBankManager knowledgeBankManager,
                                CvRenderService renderService,
                                DefaultValuesConfig defaultValuesConfig) {
@@ -133,6 +138,7 @@ public class CvGenerationService {
         this.jsPropertyManager = jsPropertyManager;
         this.modelOverrideManager = modelOverrideManager;
         this.generatedCvManager = generatedCvManager;
+        this.manualCvGenerationManager = manualCvGenerationManager;
         this.knowledgeBankManager = knowledgeBankManager;
         this.renderService = renderService;
         this.defaultValuesConfig = defaultValuesConfig;
@@ -180,7 +186,8 @@ public class CvGenerationService {
      * scraped (or whose description is missing). Not tied to any jobId: the poll result carries
      * the generated {@code contentJson}/{@code html} directly (see {@link #doGenerateManual})
      * rather than being looked up afterward via {@link GeneratedCvManager}, and nothing is
-     * persisted to the {@code generated_cvs} table.
+     * persisted to the {@code generated_cvs} table — {@link #doGenerateManual} caches the result
+     * in {@code manual_cv_generations} instead (see {@link #findCachedManual}).
      */
     public String enqueueManual(String description, String language) {
         log.info("CV generate (manual) queued: language={}, descriptionLength={}",
@@ -190,6 +197,20 @@ public class CvGenerationService {
         payload.put("language", language);
         putOverride(payload);
         return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_GENERATE, payload);
+    }
+
+    /**
+     * A previously generated result for this exact (description, language) pair, if any — lets the
+     * "Generate CV from pasted vacancy text" modal skip the LLM call entirely on re-open when the
+     * pasted text hasn't changed. See {@link ManualCvGenerationManager}.
+     */
+    public Optional<ManualCvGeneration> findCachedManual(String description, String language) {
+        return manualCvGenerationManager.findCached(description, language);
+    }
+
+    /** Deletes the cached result for this (description, language) pair — the pasted-text "Clear" button's DB counterpart. */
+    public void clearCachedManual(String description, String language) {
+        manualCvGenerationManager.clear(description, language);
     }
 
     /**
@@ -516,7 +537,10 @@ public class CvGenerationService {
      * Manual analogue of {@link #doGenerate}: builds the same prompt from a pasted description
      * instead of a stored {@link JobPosting}, and returns the generated JSON + rendered HTML
      * straight in the result map (no {@code generated_cvs} row, no jobId — the caller has nothing
-     * else to key one by). PDF is rendered separately, on demand, from the returned JSON.
+     * else to key one by). PDF is rendered separately, on demand, from the returned JSON. The result
+     * is also cached via {@link #manualCvGenerationManager} keyed by (description, language), so a
+     * later call with the exact same pair can be served from {@link #findCachedManual} instead of
+     * hitting the LLM again — the caller (see {@code CvGenerateController}) checks that cache first.
      */
     private Map<String, Object> doGenerateManual(String description, String language, LLMAbstractEngine engine, String model) throws Exception {
         if (description == null || description.isBlank()) {
@@ -563,6 +587,7 @@ public class CvGenerationService {
         String normalized = objectMapper.writeValueAsString(doc);
         String html = renderService.renderHtml(doc);
         log.info("CV generated (manual): {} chars JSON, provider={}", normalized.length(), engine.getProviderId());
+        manualCvGenerationManager.save(description, language, normalized, html);
         return Map.of("contentJson", normalized, "html", html);
     }
 

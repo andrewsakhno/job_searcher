@@ -147,6 +147,23 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
     @Query("UPDATE JobPosting j SET j.userId = :userId WHERE j.userId IS NULL")
     int backfillMissingUserId(@Param("userId") String userId);
 
+    /**
+     * One-time backfill for {@code applied_at}, moved from the (former) {@code job_posting_applied}
+     * secondary table into a plain column on {@code job_postings} — see {@code JobPosting} class doc
+     * and {@code AppliedVacancyBackfillRunner}. Idempotent: only fills rows still NULL.
+     */
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE job_postings jp
+            SET applied_at = legacy.applied_at
+            FROM job_posting_applied legacy
+            WHERE legacy.job_posting_id = jp.id
+              AND jp.applied_at IS NULL
+              AND legacy.applied_at IS NOT NULL
+            """, nativeQuery = true)
+    int backfillAppliedAtFromLegacyApplied();
+
     @Modifying
     @Transactional
     @Query(value = """

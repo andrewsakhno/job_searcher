@@ -1,6 +1,7 @@
 package com.jobsearcher.service;
 
 import com.jobsearcher.config.DefaultValuesConfig;
+import com.jobsearcher.manager.AppliedVacancyManager;
 import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.manager.GeneratedCvManager;
 import com.jobsearcher.manager.JobApplicationEmailMatchManager;
@@ -43,6 +44,7 @@ public class SyncService {
     private static final long SYNC_CURSOR_SAFETY_BUFFER_SECONDS = 60;
 
     private final JobPostingManager jobPostingManager;
+    private final AppliedVacancyManager appliedVacancyManager;
     private final NoteManager noteManager;
     private final FilterStateManager filterStateManager;
     private final CvMatchService cvMatchService;
@@ -54,6 +56,7 @@ public class SyncService {
     private final DefaultValuesConfig defaultValuesConfig;
 
     public SyncService(JobPostingManager jobPostingManager,
+                       AppliedVacancyManager appliedVacancyManager,
                        NoteManager noteManager,
                        FilterStateManager filterStateManager,
                        CvMatchService cvMatchService,
@@ -64,6 +67,7 @@ public class SyncService {
                        JsPropertyManager jsPropertyManager,
                        DefaultValuesConfig defaultValuesConfig) {
         this.jobPostingManager = jobPostingManager;
+        this.appliedVacancyManager = appliedVacancyManager;
         this.noteManager = noteManager;
         this.filterStateManager = filterStateManager;
         this.cvMatchService = cvMatchService;
@@ -203,9 +207,11 @@ public class SyncService {
             jobPostingManager.findByJobId(u.getJobId()).ifPresent(job -> {
                 boolean changed = false;
 
+                boolean justApplied = false;
                 if (u.getAppliedAt() != null && job.getAppliedAt() == null) {
                     job.setAppliedAt(parseDateTime(u.getAppliedAt()));
                     changed = true;
+                    justApplied = true;
                 }
                 if (Boolean.TRUE.equals(u.getDismissed()) && !job.isDismissed()) {
                     job.setDismissed(true);
@@ -223,6 +229,7 @@ public class SyncService {
                 if (changed) {
                     job.setLastModifiedAt(LocalDateTime.now());
                     jobPostingManager.save(job);
+                    if (justApplied) appliedVacancyManager.recordApplication(job);
                 }
             });
         }

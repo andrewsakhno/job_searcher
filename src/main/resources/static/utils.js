@@ -101,7 +101,7 @@ function renderCoverLetterButton(job, coverLetterJobIds, errorCoverLetterJobIds,
         + ` data-generated="${generated}" data-error="${errored}" data-ats-warning="${atsWarn}" title="${title}"><i class="bi ${icon}"></i></button>`;
 }
 
-export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null, cvMatchQueuedJobIds = null, cvMatchQueueTooltips = null, generatedCvJobIds = null, errorCvJobIds = null, atsWarningCvJobIds = null, needsInputCvJobIds = null, coverLetterJobIds = null, errorCoverLetterJobIds = null, atsWarningCoverLetterJobIds = null) {
+export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null, cvMatchQueuedJobIds = null, cvMatchQueueTooltips = null, generatedCvJobIds = null, errorCvJobIds = null, atsWarningCvJobIds = null, needsInputCvJobIds = null, coverLetterJobIds = null, errorCoverLetterJobIds = null, atsWarningCoverLetterJobIds = null, appliedCompanies = null) {
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
@@ -117,6 +117,8 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
     const excLocations  = preferredNames?.excludedLocations ?? new Set();
     const prefSkills    = preferredNames?.skills         ?? new Set();
     const excSkills     = preferredNames?.excludedSkills ?? new Set();
+    const alreadyAppliedCompany = !job.appliedAt && job.company
+        && (appliedCompanies?.has(job.company.toLowerCase()) ?? false);
     const skillsHtml = job.skills
         ? job.skills.split(',').map(s => s.trim()).filter(Boolean).map(s => {
             const sl = s.toLowerCase();
@@ -163,7 +165,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
             ${job.appliedAtLabel ? `<div class="text-muted small mt-1">${escapeHtml(job.appliedAtLabel)}</div>` : ''}
         </td>
         <td class="clickable-company" data-company="${escapeAttr(job.company || '')}">
-            <span class="company-badge${prefCompanies.has(job.company || '') ? ' preferred-badge' : ''}">${escapeHtml(job.company || '')}</span>
+            <span class="company-badge${prefCompanies.has(job.company || '') ? ' preferred-badge' : ''}${alreadyAppliedCompany ? ' applied-company-badge' : ''}"${alreadyAppliedCompany ? ' title="Вы уже откликались на вакансию этой компании"' : ''}>${escapeHtml(job.company || '')}</span>
         </td>
         <td>${(job.locations || []).map(token => {
             const cls = prefLocations.has(token) ? ' preferred-badge'

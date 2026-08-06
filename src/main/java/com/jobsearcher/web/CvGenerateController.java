@@ -119,6 +119,38 @@ public class CvGenerateController {
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
     }
 
+    /**
+     * Looks up a cached result for this exact (description, language) pair (see
+     * {@link CvGenerationService#findCachedManual}) — the modal calls this before enqueueing so
+     * re-opening it with unchanged pasted text returns the previously generated CV instantly instead
+     * of waiting on the LLM rate-limit queue again. 404 means no cached result; generate normally.
+     */
+    @PostMapping("/api/cv-generate/manual/cached")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> cachedManual(@RequestBody Map<String, String> body) {
+        String description = body.get("description");
+        String language = body.getOrDefault("language", "English");
+        if (description == null || description.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "description is required"));
+        }
+        return generationService.findCachedManual(description, language)
+                .map(cached -> ResponseEntity.ok(Map.<String, Object>of(
+                        "contentJson", cached.getContentJson(), "html", cached.getHtmlText())))
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /** Deletes the cached result for this (description, language) pair — the pasted-text "Clear" button's DB counterpart. */
+    @DeleteMapping("/api/cv-generate/manual/cached")
+    @ResponseBody
+    public ResponseEntity<Void> clearCachedManual(@RequestBody Map<String, String> body) {
+        String description = body.get("description");
+        String language = body.getOrDefault("language", "English");
+        if (description != null && !description.isBlank()) {
+            generationService.clearCachedManual(description, language);
+        }
+        return ResponseEntity.noContent().build();
+    }
+
     /** Stateless PDF render for a manually-generated CV — takes the JSON straight from the poll result, nothing stored server-side. */
     @PostMapping("/api/cv-generate/manual/pdf")
     public ResponseEntity<byte[]> downloadManualPdf(@RequestBody Map<String, String> body) {

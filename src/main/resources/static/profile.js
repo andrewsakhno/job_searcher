@@ -1,6 +1,8 @@
 // Profile page functionality
 
-import { apiFetch, upsertKnowledgeBankEntry, previewCombineKnowledgeBankEntries, confirmCombineKnowledgeBankEntries, revertKnowledgeBankEntry, renameKnowledgeBankSkill, pollGeminiRequest } from './api.js';
+import { apiFetch, upsertKnowledgeBankEntry, previewCombineKnowledgeBankEntries, confirmCombineKnowledgeBankEntries, revertKnowledgeBankEntry, renameKnowledgeBankSkill, pollGeminiRequest,
+    getExtensionSites, getExtensionSelectors, renameExtensionSelector, deleteExtensionSelector,
+    getMarkups, updateMarkup, deleteMarkup, getMarkupMacros } from './api.js';
 import { escapeAttr } from './utils.js';
 import { openKnowledgeBankInterviewDialog } from './knowledge-bank-dialog.js';
 
@@ -498,6 +500,8 @@ async function loadKnowledgeBank() {
         const resp = await apiFetch('/api/knowledge-bank');
         if (!resp.ok) throw new Error('Status ' + resp.status);
         const entries = await resp.json();
+        // Stable sort: deprecated rows sink to the bottom, everything else keeps its original order.
+        entries.sort((a, b) => (a.status === 'DEPRECATED' ? 1 : 0) - (b.status === 'DEPRECATED' ? 1 : 0));
         lastKbEntries = entries;
         kbSelectedIds.clear();
         if (entries.length === 0) {
@@ -633,108 +637,90 @@ function openRenameSkillDialog(currentSkill) {
     });
 }
 
-// Prompts for the resulting skill name before combining — prefilled with the skill of whichever row
-// was checked first (kbSelectedIds is a Set, which preserves insertion/click order). Resolves with the
-// trimmed skill string on "Подтвердить", or null on "Отмена"/dismiss (caller does nothing in that case).
-function openCombineSkillDialog(defaultSkill) {
+// Single-window Combine dialog: the candidate types the resulting skill name and, on "Подтвердить",
+// the same window switches to showing a spinner over the (disabled) text area while `generate(skill)`
+// runs — then fills the text area with the result for review/editing. A second "Подтвердить" saves.
+// Resolves with {skill, mergedText} on final confirm, or null on "Отмена"/dismiss at any point.
+function openCombineDialog(defaultSkill, generate) {
     return new Promise(resolve => {
-        document.getElementById('kbCombineSkillModal')?.remove();
+        document.getElementById('kbCombineModal')?.remove();
         const el = document.createElement('div');
         el.className = 'modal fade';
-        el.id = 'kbCombineSkillModal';
-        el.setAttribute('tabindex', '-1');
-        el.innerHTML = `
-            <div class="modal-dialog">
-                <div class="modal-content">
-                    <div class="modal-header">
-                        <h5 class="modal-title">Результирующий скилл</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                    </div>
-                    <div class="modal-body">
-                        <label class="form-label small" for="kbCombineSkillInput">Название скилла (без пробелов)</label>
-                        <input type="text" class="form-control form-control-sm" id="kbCombineSkillInput">
-                        <div id="kbCombineSkillError"></div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Отмена</button>
-                        <button type="button" class="btn btn-primary" id="kbCombineSkillConfirmBtn">Подтвердить</button>
-                    </div>
-                </div>
-            </div>`;
-        document.body.appendChild(el);
-
-        const modal = new bootstrap.Modal(el);
-        const input = el.querySelector('#kbCombineSkillInput');
-        const errBox = el.querySelector('#kbCombineSkillError');
-        input.value = defaultSkill || '';
-
-        let resolved = false;
-        el.querySelector('#kbCombineSkillConfirmBtn').addEventListener('click', () => {
-            const value = input.value.trim();
-            if (!value || /\s/.test(value)) {
-                errBox.innerHTML = '<div class="alert alert-danger py-2 small mb-0 mt-2">Название скилла обязательно и не должно содержать пробелов.</div>';
-                return;
-            }
-            resolved = true;
-            modal.hide();
-            resolve(value);
-        });
-        el.addEventListener('shown.bs.modal', () => { input.focus(); input.select(); });
-        el.addEventListener('hidden.bs.modal', () => {
-            el.remove();
-            if (!resolved) resolve(null);
-        });
-        modal.show();
-    });
-}
-
-// Shows the LLM-merged text (from the preview poll) for review before it's actually saved — prefilled
-// into an editable textarea so the candidate can tweak the wording. Resolves with the (possibly edited,
-// trimmed) text on "Подтвердить", or null on "Отмена"/dismiss.
-function openCombinePreviewDialog(mergedText) {
-    return new Promise(resolve => {
-        document.getElementById('kbCombinePreviewModal')?.remove();
-        const el = document.createElement('div');
-        el.className = 'modal fade';
-        el.id = 'kbCombinePreviewModal';
+        el.id = 'kbCombineModal';
         el.setAttribute('tabindex', '-1');
         el.innerHTML = `
             <div class="modal-dialog modal-lg">
                 <div class="modal-content">
                     <div class="modal-header">
-                        <h5 class="modal-title">Объединённый текст</h5>
+                        <h5 class="modal-title">Объединение скиллов</h5>
                         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                     </div>
                     <div class="modal-body">
-                        <label class="form-label small" for="kbCombinePreviewInput">Проверьте и при необходимости отредактируйте перед сохранением</label>
-                        <textarea class="form-control form-control-sm" id="kbCombinePreviewInput" rows="10"></textarea>
-                        <div id="kbCombinePreviewError"></div>
+                        <label class="form-label small" for="kbCombineSkillInput">Название скилла (без пробелов)</label>
+                        <input type="text" class="form-control form-control-sm mb-3" id="kbCombineSkillInput">
+                        <label class="form-label small" for="kbCombineTextInput">Результирующий текст</label>
+                        <div class="position-relative">
+                            <textarea class="form-control form-control-sm" id="kbCombineTextInput" rows="10" disabled></textarea>
+                            <div id="kbCombineTextSpinner" class="position-absolute top-50 start-50 translate-middle d-none">
+                                <span class="spinner-border spinner-border-sm"></span>
+                            </div>
+                        </div>
+                        <div id="kbCombineError"></div>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Отмена</button>
-                        <button type="button" class="btn btn-primary" id="kbCombinePreviewConfirmBtn">Подтвердить</button>
+                        <button type="button" class="btn btn-primary" id="kbCombineConfirmBtn">Подтвердить</button>
                     </div>
                 </div>
             </div>`;
         document.body.appendChild(el);
 
         const modal = new bootstrap.Modal(el);
-        const input = el.querySelector('#kbCombinePreviewInput');
-        const errBox = el.querySelector('#kbCombinePreviewError');
-        input.value = mergedText || '';
+        const skillInput = el.querySelector('#kbCombineSkillInput');
+        const textInput = el.querySelector('#kbCombineTextInput');
+        const textSpinner = el.querySelector('#kbCombineTextSpinner');
+        const errBox = el.querySelector('#kbCombineError');
+        const confirmBtn = el.querySelector('#kbCombineConfirmBtn');
+        skillInput.value = defaultSkill || '';
 
         let resolved = false;
-        el.querySelector('#kbCombinePreviewConfirmBtn').addEventListener('click', () => {
-            const value = input.value.trim();
-            if (!value) {
+        let generated = false;
+
+        confirmBtn.addEventListener('click', async () => {
+            if (!generated) {
+                const skill = skillInput.value.trim();
+                if (!skill || /\s/.test(skill)) {
+                    errBox.innerHTML = '<div class="alert alert-danger py-2 small mb-0 mt-2">Название скилла обязательно и не должно содержать пробелов.</div>';
+                    return;
+                }
+                errBox.innerHTML = '';
+                skillInput.disabled = true;
+                confirmBtn.disabled = true;
+                textSpinner.classList.remove('d-none');
+                try {
+                    const mergedText = await generate(skill);
+                    textInput.value = mergedText || '';
+                    textInput.disabled = false;
+                    generated = true;
+                } catch (err) {
+                    errBox.innerHTML = `<div class="alert alert-danger py-2 small mb-0 mt-2">${err.message}</div>`;
+                    skillInput.disabled = false;
+                } finally {
+                    textSpinner.classList.add('d-none');
+                    confirmBtn.disabled = false;
+                }
+                return;
+            }
+            const text = textInput.value.trim();
+            if (!text) {
                 errBox.innerHTML = '<div class="alert alert-danger py-2 small mb-0 mt-2">Текст не может быть пустым.</div>';
                 return;
             }
             resolved = true;
             modal.hide();
-            resolve(value);
+            resolve({skill: skillInput.value.trim(), mergedText: text});
         });
-        el.addEventListener('shown.bs.modal', () => { input.focus(); });
+        el.addEventListener('shown.bs.modal', () => { skillInput.focus(); skillInput.select(); });
         el.addEventListener('hidden.bs.modal', () => {
             el.remove();
             if (!resolved) resolve(null);
@@ -747,27 +733,25 @@ document.getElementById('kbCombineBtn').addEventListener('click', async () => {
     const ids = Array.from(kbSelectedIds);
     if (ids.length < 2) return;
     const firstEntry = lastKbEntries.find(e => String(e.id) === ids[0]);
-    const newSkill = await openCombineSkillDialog(firstEntry ? firstEntry.skill : '');
-    if (newSkill === null) return;
-    const btn = document.getElementById('kbCombineBtn');
-    const spinner = document.getElementById('kbCombineSpinner');
     const status = document.getElementById('kbCombineStatus');
-    btn.disabled = true;
-    spinner.classList.remove('d-none');
     status.classList.add('d-none');
-    try {
-        const enqueued = await previewCombineKnowledgeBankEntries(ids, newSkill);
+
+    const result = await openCombineDialog(firstEntry ? firstEntry.skill : '', async (skill) => {
+        const enqueued = await previewCombineKnowledgeBankEntries(ids, skill);
         if (enqueued.error || !enqueued.id) throw new Error(enqueued.error || 'Failed to start combine');
         const preview = await pollGeminiRequest(`/api/knowledge-bank/combine/poll/${encodeURIComponent(enqueued.id)}`,
             {intervalMs: 2000, timeoutMs: 5 * 60 * 1000});
         if (preview.status !== 'DONE') throw new Error(preview.error || 'Combine failed');
+        return preview.mergedText;
+    });
+    if (result === null) return;
 
-        spinner.classList.add('d-none');
-        const mergedText = await openCombinePreviewDialog(preview.mergedText);
-        if (mergedText === null) return;
-        spinner.classList.remove('d-none');
-
-        const confirmed = await confirmCombineKnowledgeBankEntries(ids, newSkill, mergedText);
+    const btn = document.getElementById('kbCombineBtn');
+    const spinner = document.getElementById('kbCombineSpinner');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    try {
+        const confirmed = await confirmCombineKnowledgeBankEntries(ids, result.skill, result.mergedText);
         if (confirmed.error) throw new Error(confirmed.error);
         status.className = 'small ms-2 text-success';
         status.textContent = 'Объединено';
@@ -785,3 +769,139 @@ document.getElementById('kbCombineBtn').addEventListener('click', async () => {
 });
 
 loadKnowledgeBank();
+
+// --- Fields mapping ---
+//
+// Two tables: sites the extension has learned mappings for (left), and that site's field
+// mappings (right) — field name is editable inline (saved on blur), xpath is read-only (it's an
+// identity, not a label), rows are only added via the extension's "Pick field on page". A mapping
+// whose dataKey is "markup.<id>" is backed by a candidate-authored Markup snippet (see
+// ExtensionDataService#addMarkupBlocks) — its Text and Macro cells are editable and edits save to
+// that Markup (Macro picks a markup-macros/*.groovy script — see MarkupMacroService — that
+// transforms Text on every resolve instead of returning it verbatim); deleting such a row deletes
+// the Markup too, since nothing else can reference it by dataKey.
+
+const MARKUP_DATA_KEY_PREFIX = 'markup.';
+
+let fmSelectedDomain = null;
+
+function markupIdForSelector(sel) {
+    if (!sel.dataKey || !sel.dataKey.startsWith(MARKUP_DATA_KEY_PREFIX)) return null;
+    return sel.dataKey.slice(MARKUP_DATA_KEY_PREFIX.length);
+}
+
+async function loadFmSites() {
+    const tbody = document.getElementById('fmSitesTableBody');
+    try {
+        const sites = await getExtensionSites();
+        if (sites.length === 0) {
+            tbody.innerHTML = '<tr><td class="text-muted small">No sites yet — use the Chrome extension to pick a field.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = sites.map(s =>
+            `<tr class="fm-site-row" role="button" data-domain="${escapeAttr(s.domain)}">
+                <td class="small${s.domain === fmSelectedDomain ? ' fw-bold' : ''}">${escapeHtml(s.domain)}</td>
+            </tr>`
+        ).join('');
+        tbody.querySelectorAll('.fm-site-row').forEach(row => row.addEventListener('click', () => {
+            fmSelectedDomain = row.dataset.domain;
+            document.getElementById('fmSelectedSite').textContent = fmSelectedDomain;
+            loadFmSites();
+            loadFmSelectors(fmSelectedDomain);
+        }));
+    } catch (err) {
+        tbody.innerHTML = '<tr><td class="text-danger small">Failed to load: ' + escapeHtml(err.message) + '</td></tr>';
+    }
+}
+
+async function loadFmSelectors(domain) {
+    const tbody = document.getElementById('fmSelectorsTableBody');
+    tbody.innerHTML = '<tr><td colspan="5" class="text-muted small">Loading...</td></tr>';
+    try {
+        const [selectors, markups, macroNames] = await Promise.all([getExtensionSelectors(domain), getMarkups(), getMarkupMacros()]);
+        if (selectors.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" class="text-muted small">No mappings for this site yet.</td></tr>';
+            return;
+        }
+        const markupById = new Map(markups.map(m => [String(m.id), m]));
+        const macroOptionsHtml = ['<option value="">—</option>']
+            .concat(macroNames.map(name => `<option value="${escapeAttr(name)}">${escapeHtml(name)}</option>`))
+            .join('');
+        tbody.innerHTML = selectors.map(sel => {
+            const markupId = markupIdForSelector(sel);
+            const markup = markupId !== null ? (markupById.get(markupId) || {}) : null;
+            const textCell = markup
+                ? `<input type="text" class="form-control form-control-sm fm-text-input" data-id="${escapeAttr(markupId)}" value="${escapeAttr(markup.text || '')}">`
+                : '<span class="text-muted small">—</span>';
+            const macroCell = markup
+                ? `<select class="form-select form-select-sm fm-macro-select" data-id="${escapeAttr(markupId)}">${macroOptionsHtml}</select>`
+                : '<span class="text-muted small">—</span>';
+            return `
+            <tr>
+                <td><input type="text" class="form-control form-control-sm fm-label-input" data-id="${sel.id}" value="${escapeAttr(sel.label || sel.dataKey || '')}"></td>
+                <td class="small text-truncate" style="max-width: 220px;" title="${escapeAttr(sel.xpath)}">${escapeHtml(sel.xpath)}</td>
+                <td>${textCell}</td>
+                <td>${macroCell}</td>
+                <td class="text-end"><button class="btn btn-sm btn-outline-danger fm-delete-btn" data-id="${sel.id}" data-markup-id="${markupId !== null ? escapeAttr(markupId) : ''}" title="Удалить"><i class="bi bi-trash"></i></button></td>
+            </tr>`;
+        }).join('');
+        tbody.querySelectorAll('.fm-macro-select').forEach(select => {
+            const markup = markupById.get(select.dataset.id) || {};
+            select.value = markup.macro || '';
+        });
+        tbody.querySelectorAll('.fm-label-input').forEach(input => {
+            const original = input.value;
+            input.addEventListener('blur', async () => {
+                if (input.value.trim() === original || !input.value.trim()) return;
+                try {
+                    const resp = await renameExtensionSelector(input.dataset.id, input.value.trim());
+                    if (!resp.ok) throw new Error('Status ' + resp.status);
+                } catch (err) {
+                    alert('Failed to rename mapping: ' + err.message);
+                }
+            });
+        });
+        const macroSelectFor = id => tbody.querySelector(`.fm-macro-select[data-id="${CSS.escape(id)}"]`);
+        const textInputFor = id => tbody.querySelector(`.fm-text-input[data-id="${CSS.escape(id)}"]`);
+        tbody.querySelectorAll('.fm-text-input').forEach(input => {
+            const original = input.value;
+            input.addEventListener('blur', async () => {
+                if (input.value.trim() === original || !input.value.trim()) return;
+                try {
+                    const macro = macroSelectFor(input.dataset.id)?.value || '';
+                    const resp = await updateMarkup(input.dataset.id, input.value.trim(), macro);
+                    if (!resp.ok) throw new Error('Status ' + resp.status);
+                } catch (err) {
+                    alert('Failed to save text: ' + err.message);
+                }
+            });
+        });
+        tbody.querySelectorAll('.fm-macro-select').forEach(select => {
+            select.addEventListener('change', async () => {
+                try {
+                    const text = textInputFor(select.dataset.id)?.value.trim() || '';
+                    if (!text) return;
+                    const resp = await updateMarkup(select.dataset.id, text, select.value);
+                    if (!resp.ok) throw new Error('Status ' + resp.status);
+                } catch (err) {
+                    alert('Failed to save macro: ' + err.message);
+                }
+            });
+        });
+        tbody.querySelectorAll('.fm-delete-btn').forEach(btn => btn.addEventListener('click', async () => {
+            if (!confirm('Удалить этот mapping?')) return;
+            try {
+                const resp = await deleteExtensionSelector(btn.dataset.id);
+                if (!resp.ok) throw new Error('Status ' + resp.status);
+                if (btn.dataset.markupId) await deleteMarkup(btn.dataset.markupId);
+                await loadFmSelectors(domain);
+            } catch (err) {
+                alert('Failed to delete mapping: ' + err.message);
+            }
+        }));
+    } catch (err) {
+        tbody.innerHTML = '<tr><td colspan="5" class="text-danger small">Failed to load: ' + escapeHtml(err.message) + '</td></tr>';
+    }
+}
+
+loadFmSites();

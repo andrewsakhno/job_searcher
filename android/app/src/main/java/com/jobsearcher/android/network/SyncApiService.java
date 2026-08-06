@@ -6,10 +6,13 @@ import com.jobsearcher.android.network.model.VacancyDto;
 
 import java.util.Map;
 
+import okhttp3.MultipartBody;
 import retrofit2.Call;
 import retrofit2.http.Body;
 import retrofit2.http.GET;
+import retrofit2.http.Multipart;
 import retrofit2.http.POST;
+import retrofit2.http.Part;
 import retrofit2.http.Path;
 import retrofit2.http.Query;
 
@@ -46,4 +49,9 @@ public interface SyncApiService {
      *  app's own Retrofit client so the app's cleartext-HTTP permission applies, then cached locally. */
     @GET("cv-generate/pdf")
     Call<okhttp3.ResponseBody> getGeneratedCvPdf(@Query("jobId") String jobId);
+
+    /** Settings' "Share log" action — uploads a captured logcat file for later browser download at {@code GET /device-log}. */
+    @Multipart
+    @POST("api/sync/log")
+    Call<Void> uploadLog(@Part MultipartBody.Part file);
 }

@@ -96,6 +96,7 @@
     <string name="toast_reload_failed">Не удалось обновить — попробуйте снова</string>
     <string name="status_applied">Откликнулись</string>
     <string name="status_dismissed">Удалено</string>
+    <string name="applied_company_tooltip">Вы уже откликались на вакансию этой компании</string>
     <string name="cv_match_matches_label">Совпадения</string>
     <string name="cv_match_differences_label">Различия</string>
     <string name="cv_match_dialog_title">Соответствие резюме: %1$d%%</string>
@@ -124,6 +125,8 @@
     <string name="delete_note_desc">Удалить заметку</string>
     <string name="fab_add_note_desc">Добавить заметку</string>
 
+    <string name="settings_share_log_button">Поделиться логом</string>
+    <string name="toast_log_shared">Лог загружен — скачайте его по ссылке «Device log» в веб-приложении</string>
     <string name="settings_language_label">Язык приложения</string>
     <string name="settings_swipe_label">Направление свайпа для удаления</string>
     <string name="settings_swipe_left">Свайп влево</string>

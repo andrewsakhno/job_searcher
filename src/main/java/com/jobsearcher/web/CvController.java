@@ -1,18 +1,24 @@
 package com.jobsearcher.web;
 
 import com.jobsearcher.config.DefaultValuesConfig;
+import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.service.ApplicationEmailMatchService;
 import com.jobsearcher.service.CoverLetterGenerationService;
 import com.jobsearcher.service.CvGenerationService;
 import com.jobsearcher.service.CvMatchService;
+import com.jobsearcher.service.KnowledgeBankCombineService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 @Controller
@@ -22,15 +28,18 @@ public class CvController {
 
     private final JsPropertyManager jsPropertyManager;
     private final DefaultValuesConfig defaultValuesConfig;
+    private final JobSearcherProperties props;
 
-    public CvController(JsPropertyManager jsPropertyManager, DefaultValuesConfig defaultValuesConfig) {
+    public CvController(JsPropertyManager jsPropertyManager, DefaultValuesConfig defaultValuesConfig,
+                         JobSearcherProperties props) {
         this.jsPropertyManager = jsPropertyManager;
         this.defaultValuesConfig = defaultValuesConfig;
+        this.props = props;
     }
 
-    @GetMapping("/cv")
-    public String cvPage() {
-        return "cv";
+    @GetMapping("/prompts")
+    public String promptsPage() {
+        return "prompts";
     }
 
     @GetMapping("/api/cv")
@@ -244,6 +253,113 @@ public class CvController {
     @ResponseBody
     public ResponseEntity<Map<String, String>> getCvGenerateClarificationSettingsDefault() {
         return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getCvGenerateClarificationPrompt()));
+    }
+
+    @GetMapping("/api/email-classify-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getEmailClassifySettings() {
+        // Mirrors ApplicationEmailMatchService's own fallback: a missing or blank saved value means the default is in effect.
+        String defaultPrompt = defaultValuesConfig.getEmailClassifyPrompt();
+        String prompt = jsPropertyManager.findById(ApplicationEmailMatchService.PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/email-classify-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveEmailClassifySettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(ApplicationEmailMatchService.PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the email-classification prompt — the `default-values.yml` text. */
+    @GetMapping("/api/email-classify-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getEmailClassifySettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getEmailClassifyPrompt()));
+    }
+
+    @GetMapping("/api/kb-combine-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getKbCombineSettings() {
+        // Mirrors KnowledgeBankCombineService's own fallback: a missing or blank saved value means the default is in effect.
+        String defaultPrompt = defaultValuesConfig.getKbCombinePrompt();
+        String prompt = jsPropertyManager.findById(KnowledgeBankCombineService.PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/kb-combine-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveKbCombineSettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(KnowledgeBankCombineService.PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the KB-combine prompt — the `default-values.yml` text. */
+    @GetMapping("/api/kb-combine-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getKbCombineSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getKbCombinePrompt()));
+    }
+
+    /**
+     * Translate has several named prompts (per language/style, {@code application.yml}'s
+     * {@code job-searcher.translate.prompts}) instead of one — returns all of them with their current
+     * (possibly overridden, see {@link com.jobsearcher.web.TranslateController#promptOverrideKey}) text,
+     * for the {@code /prompts} "Translate" tab to render one textarea+save per prompt.
+     */
+    @GetMapping("/api/translate-settings")
+    @ResponseBody
+    public ResponseEntity<List<Map<String, Object>>> getTranslateSettings() {
+        List<Map<String, Object>> result = new ArrayList<>();
+        props.getTranslate().getPrompts().forEach((key, cfg) -> {
+            String defaultText = cfg.getText();
+            String text = jsPropertyManager.findById(TranslateController.promptOverrideKey(key))
+                    .map(JsProperty::getValue)
+                    .filter(v -> !v.isBlank())
+                    .orElse(defaultText);
+            result.add(Map.of(
+                    "key", key,
+                    "label", cfg.getLabel(),
+                    "text", text,
+                    "isDefault", text.equals(defaultText)
+            ));
+        });
+        return ResponseEntity.ok(result);
+    }
+
+    @PutMapping("/api/translate-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveTranslateSettings(@RequestBody Map<String, String> body) {
+        String key = body.get("key");
+        if (key == null || props.getTranslate().getPrompts().get(key) == null) {
+            return ResponseEntity.badRequest().build();
+        }
+        jsPropertyManager.save(new JsProperty(TranslateController.promptOverrideKey(key),
+                body.getOrDefault("text", "")));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on one translate prompt — the `application.yml` text for that {@code key}. */
+    @GetMapping("/api/translate-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getTranslateSettingsDefault(@RequestParam String key) {
+        var cfg = props.getTranslate().getPrompts().get(key);
+        if (cfg == null) return ResponseEntity.badRequest().build();
+        return ResponseEntity.ok(Map.of("text", cfg.getText()));
     }
 
     private int intProperty(String key, int defaultValue) {

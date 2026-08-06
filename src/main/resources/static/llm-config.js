@@ -275,10 +275,13 @@ async function loadModelOverrideConfig(type) {
     const resp = await apiFetch(`/api/llm-config/model-override/${type}`);
     const data = await resp.json();
 
-    // models is the UNION of both providers' configured models, each tagged {provider, model}.
-    // Group by provider (preserving first-seen order) into <optgroup>s. Encode provider+model into the
-    // option value as `provider|model`; split on the FIRST '|' when reading back (Ollama names contain ':',
-    // and could contain '|'? — first-pipe split keeps the model intact regardless of what's after it).
+    // models is the UNION of both providers' configured models, each tagged {provider, model}. For GEMINI
+    // the server already dedupes free/paid down to one entry per model name (the override picks a MODEL,
+    // not a tier — see LlmConfigController#getModelOverride) and flags `mismatched` when a name is only
+    // configured in one of the two tiers. Group by provider (preserving first-seen order) into <optgroup>s.
+    // Encode provider+model into the option value as `provider|model`; split on the FIRST '|' when reading
+    // back (Ollama names contain ':', and could contain '|'? — first-pipe split keeps the model intact
+    // regardless of what's after it).
     const models = data.models || [];
     const groups = new Map();
     for (const m of models) {
@@ -289,9 +292,12 @@ async function loadModelOverrideConfig(type) {
     for (const [provider, entries] of groups) {
         const label = PROVIDER_OPTGROUP_LABELS[provider] || provider;
         html += `<optgroup label="${label}">`;
-        // `free` is display-only — the composite value stays "provider|model" either way, since which
-        // key a call actually uses is resolved at call time (LLMGeminiEngine#isFreeModel), not stored here.
-        html += entries.map(e => `<option value="${e.provider}|${e.model}">${e.model}${e.free === 'true' ? ' (free)' : ''}</option>`).join('');
+        html += entries.map(e => {
+            const mismatched = e.mismatched === 'true';
+            const style = mismatched ? ' style="color:red"' : '';
+            const suffix = mismatched ? ' ⚠ нет пары free/paid' : '';
+            return `<option value="${e.provider}|${e.model}"${style}>${e.model}${suffix}</option>`;
+        }).join('');
         html += '</optgroup>';
     }
     modelOverrideSelect.innerHTML = html;

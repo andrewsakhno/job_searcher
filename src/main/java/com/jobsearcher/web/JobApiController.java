@@ -1,5 +1,6 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.manager.AppliedVacancyManager;
 import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
@@ -35,6 +36,7 @@ public class JobApiController {
 
     private final JobSearchAgentService agentService;
     private final JobPostingManager jobPostingManager;
+    private final AppliedVacancyManager appliedVacancyManager;
     private final VacancySpecService specService;
     private final StagingJobManager stagingJobManager;
     private final SearchRunManager searchRunManager;
@@ -47,6 +49,7 @@ public class JobApiController {
 
     public JobApiController(JobSearchAgentService agentService,
                             JobPostingManager jobPostingManager,
+                            AppliedVacancyManager appliedVacancyManager,
                             VacancySpecService specService,
                             StagingJobManager stagingJobManager,
                             SearchRunManager searchRunManager,
@@ -57,6 +60,7 @@ public class JobApiController {
                             List<JobScraper> scrapers) {
         this.agentService = agentService;
         this.jobPostingManager = jobPostingManager;
+        this.appliedVacancyManager = appliedVacancyManager;
         this.specService = specService;
         this.stagingJobManager = stagingJobManager;
         this.searchRunManager = searchRunManager;
@@ -164,6 +168,7 @@ public class JobApiController {
         job.setAppliedAt(LocalDateTime.now());
         job.setLastModifiedAt(LocalDateTime.now());
         jobPostingManager.save(job);
+        appliedVacancyManager.recordApplication(job);
     }
 
     @PostMapping("/dismiss")
@@ -187,6 +192,29 @@ public class JobApiController {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         job.setMarked(marked);
         job.setMarkedAt(LocalDateTime.now());
+        job.setLastModifiedAt(LocalDateTime.now());
+        jobPostingManager.save(job);
+    }
+
+    /** Step 1 of the "Flow" auto-apply button: remember the vacancy is being applied to before the extension does anything. */
+    @PatchMapping("/flow/start")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void startFlow(@RequestParam String jobId) {
+        JobPosting job = jobPostingManager.findByJobId(jobId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        job.setFlowStartedAt(LocalDateTime.now());
+        job.setFlowStatus("IN_PROGRESS");
+        job.setLastModifiedAt(LocalDateTime.now());
+        jobPostingManager.save(job);
+    }
+
+    /** Progress updates from the extension's flow orchestration ({@code IN_PROGRESS}/{@code NEEDS_INPUT}/{@code DONE}). */
+    @PatchMapping("/flow/status")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void setFlowStatus(@RequestParam String jobId, @RequestParam String status) {
+        JobPosting job = jobPostingManager.findByJobId(jobId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        job.setFlowStatus(status);
         job.setLastModifiedAt(LocalDateTime.now());
         jobPostingManager.save(job);
     }

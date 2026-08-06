@@ -85,6 +85,7 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
     private static final int CV_GEN_BG       = Color.parseColor("#CFE2FF"); // generated — bootstrap primary-subtle
     private static final int CV_GEN_BORDER   = Color.parseColor("#9EC5FE");
     private static final int CV_GEN_TEXT     = Color.parseColor("#052C65");
+    private static final int APPLIED_COMPANY_BORDER = Color.parseColor("#FD7E14"); // mirrors .applied-company-badge
 
     private static final Pattern LANGUAGE_LEVEL = Pattern.compile(":([abc][12]|native)$", Pattern.CASE_INSENSITIVE);
 
@@ -137,6 +138,9 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
 
     private List<VacancyEntity> items = new ArrayList<>();
     private FilterContext filters = new FilterContext();
+    // Lowercased companies with at least one applied vacancy elsewhere in the list, set by
+    // VacanciesFragment; mirrors the webapp's appliedCompanies-driven dashed company pill.
+    private Set<String> appliedCompaniesLower = new HashSet<>();
     private ActionListener actionListener;
     // jobIds whose "%" pill was tapped and the POST /api/jobs/cv-match request succeeded — shown
     // with a yellow background until the score arrives with a later sync (cvMatchScore becomes
@@ -184,6 +188,12 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
      *  change and the pill-color refresh animate together in one pass. */
     public void setFilters(List<FilterEntryEntity> entries) {
         this.filters = FilterContext.from(entries);
+        filtersChangedSinceLastBind = true;
+    }
+
+    /** Sets the lowercased "already applied to this company" set; forces a rebind like setFilters(). */
+    public void setAppliedCompanies(Set<String> companiesLower) {
+        this.appliedCompaniesLower = companiesLower != null ? companiesLower : new HashSet<>();
         filtersChangedSinceLastBind = true;
     }
 
@@ -308,9 +318,17 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             flCompanySource.removeAllViews();
             if (v.company != null && !v.company.isEmpty()) {
                 boolean pref = f.prefCompanies.contains(v.company);
+                // "You already applied to this company" — same-company pending vacancy, not this one.
+                boolean alreadyAppliedCompany = v.appliedAt == null
+                        && appliedCompaniesLower.contains(v.company.toLowerCase());
                 TextView pill = makePill(ctx, v.company,
                         pref ? PREF_BG : NEUTRAL_BG, pref ? PREF_BORDER : BORDER_DEFAULT, 1,
                         pref ? PREF_TEXT : SKILL_TEXT, 12);
+                if (alreadyAppliedCompany) {
+                    GradientDrawable dashed = (GradientDrawable) pill.getBackground().mutate();
+                    dashed.setStroke(dp(ctx, 2), APPLIED_COMPANY_BORDER, dp(ctx, 4), dp(ctx, 3));
+                    pill.setTooltipText(ctx.getString(R.string.applied_company_tooltip));
+                }
                 pill.setMaxWidth(cardContentWidthPx(ctx));
                 pill.setSingleLine(false);
                 attachFilterLongPress(pill, "companies", v.company);

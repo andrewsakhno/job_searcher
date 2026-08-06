@@ -8,6 +8,8 @@ import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.model.KnowledgeBankStatus;
 import com.jobsearcher.service.KnowledgeBankDialogueService;
 import com.jobsearcher.service.RateLimiterService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
@@ -35,6 +37,8 @@ import java.util.Map;
  */
 @Controller
 public class KnowledgeBankDialogueController {
+
+    private static final Logger log = LoggerFactory.getLogger(KnowledgeBankDialogueController.class);
 
     private final KnowledgeBankManager knowledgeBankManager;
     private final KnowledgeBankDialogueService dialogueService;
@@ -153,15 +157,19 @@ public class KnowledgeBankDialogueController {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "No knowledge bank entry " + entryId));
         }
         if (!isResumable(entry)) {
+            log.warn("AI assistant: turn request for entry {} rejected — status {} is not resumable", entryId, entry.getStatus());
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Entry " + entryId + " is not a pending draft"));
         }
         if (dialogueService.isTurnQueued(entryId)) {
+            log.warn("AI assistant: turn request for entry {} rejected — a turn is already in flight", entryId);
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "A turn for this entry is already in progress"));
         }
         Object answerObj = body.get("answer");
         String answer = answerObj == null ? null : answerObj.toString();
         boolean skipped = Boolean.TRUE.equals(body.get("skipped"));
         String id = dialogueService.enqueueTurn(entryId, answer, skipped);
+        log.info("AI assistant: enqueued turn {} for entry {} (answer={}, skipped={})", id, entryId,
+                answer == null ? "<none>" : "\"" + answer + "\"", skipped);
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
     }
 
@@ -174,11 +182,14 @@ public class KnowledgeBankDialogueController {
                     body.put("status", r.status());
                     if ("DONE".equals(r.status())) {
                         body.putAll(r.result());
+                        log.info("AI assistant: poll {} -> DONE, result={}", id, r.result());
                     } else if ("NEEDS_INPUT".equals(r.status())) {
                         body.put("entryId", r.result().get("entryId"));
                         body.put("question", r.result().get("question"));
+                        log.info("AI assistant: poll {} -> NEEDS_INPUT, entryId={}, question=\"{}\"", id, r.result().get("entryId"), r.result().get("question"));
                     } else {
                         body.put("error", r.error());
+                        log.warn("AI assistant: poll {} -> {}, error={}", id, r.status(), r.error());
                     }
                     return ResponseEntity.ok(body);
                 })
@@ -201,6 +212,7 @@ public class KnowledgeBankDialogueController {
         if (knowledgeBankManager.findById(entryId).isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "No knowledge bank entry " + entryId));
         }
+        log.info("AI assistant: confirming entry {} with finalText=\"{}\"", entryId, finalText);
         KnowledgeBankEntry entry = knowledgeBankManager.finalizeDialogue(entryId, finalText);
         return ResponseEntity.ok(draftMeta(entry));
     }
@@ -225,6 +237,7 @@ public class KnowledgeBankDialogueController {
         if (!isResumable(entry)) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Entry " + entryId + " is not a pending draft"));
         }
+        log.info("AI assistant: candidate skipped entry {} (status was {})", entryId, entry.getStatus());
         KnowledgeBankEntry saved = knowledgeBankManager.skip(entryId);
         return ResponseEntity.ok(draftMeta(saved));
     }

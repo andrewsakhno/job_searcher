@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Job Searcher Helper</title>
+<link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <h1>Application data</h1>
+
+  <div id="pageMarkupsPanel" class="page-markups-panel" style="display:none">
+    <div class="group-title">Page markups</div>
+    <div id="pageMarkupsList"></div>
+    <button id="pageMarkupsApplyBtn" class="apply-btn">Apply</button>
+    <div id="pageMarkupsStatus" class="status"></div>
+  </div>
+
+  <div class="row">
+    <input id="jobId" type="text" placeholder="Vacancy jobId">
+    <button id="loadBtn">Load</button>
+  </div>
+  <div id="status" class="status"></div>
+
+  <div class="row cv-attachment-row">
+    <span id="cvStatus" class="status"></span>
+    <button id="cvActionBtn" class="cv-btn" style="display:none"></button>
+  </div>
+
+  <button id="pickBtn" class="pick-btn">Pick field on page</button>
+
+  <div id="pickPanel" class="pick-panel" style="display:none">
+    <div id="pickHint" class="pick-hint"></div>
+    <select id="pickSelect"></select>
+    <div class="row">
+      <button id="pickSave">Save mapping</button>
+      <button id="pickCancel">Cancel</button>
+    </div>
+
+    <div class="pick-markup-new">
+      <div class="pick-markup-divider">— or create a new Markup —</div>
+      <input id="pickMarkupName" type="text" placeholder="Markup name">
+      <textarea id="pickMarkupText" rows="3" placeholder="Text to fill this field with"></textarea>
+      <button id="pickMarkupSave">Create markup & map field</button>
+    </div>
+  </div>
+
+  <div id="blocks"></div>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

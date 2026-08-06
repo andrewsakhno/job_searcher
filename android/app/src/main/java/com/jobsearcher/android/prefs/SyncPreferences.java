@@ -30,6 +30,8 @@ public class SyncPreferences {
     private static final String KEY_GEMINI_FREE_MODELS = "gemini_free_models";
     private static final String KEY_KB_DIALOGUE_PROMPT = "kb_dialogue_prompt";
     private static final String KEY_KB_QUIZ_PROMPT = "kb_quiz_prompt";
+    private static final String KEY_OPEN_KB_ENTRY_ID = "open_kb_entry_id";
+    public static final long NO_OPEN_KB_ENTRY = -1L;
     private static final int DEFAULT_THRESHOLD_GREEN = 80;
     private static final int DEFAULT_THRESHOLD_YELLOW_LOW = 40;
     private static final int DEFAULT_THRESHOLD_YELLOW_HIGH = 60;
@@ -195,6 +197,20 @@ public class SyncPreferences {
             .putString(KEY_KB_DIALOGUE_PROMPT, kbDialoguePrompt != null ? kbDialoguePrompt : "")
             .putString(KEY_KB_QUIZ_PROMPT, kbQuizPrompt != null ? kbQuizPrompt : "")
             .apply();
+    }
+
+    /**
+     * The Knowledge Bank entry whose dialogue is currently on screen, if any — survives
+     * {@link com.jobsearcher.android.ui.aiassistant.AiAssistantFragment} being torn down and
+     * recreated when the user navigates to another tab/drawer page and back, so the dialogue
+     * reopens automatically instead of dropping back to the queue mid-conversation.
+     */
+    public long getOpenKbEntryId() {
+        return prefs.getLong(KEY_OPEN_KB_ENTRY_ID, NO_OPEN_KB_ENTRY);
+    }
+
+    public void setOpenKbEntryId(long entryId) {
+        prefs.edit().putLong(KEY_OPEN_KB_ENTRY_ID, entryId).apply();
     }
 
     public String buildBaseUrl(String host) {

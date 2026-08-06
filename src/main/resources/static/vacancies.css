@@ -264,6 +264,9 @@ th .col-filter-btn.active { color: #ffc107; }
     border-color: #a3cfbb !important;
     color: #0a3622 !important;
 }
+.applied-company-badge {
+    border: 2px dashed #fd7e14 !important;
+}
 .excluded-location-badge {
     background-color: rgba(220, 53, 69, 0.15) !important;
     border-color: rgba(220, 53, 69, 0.4) !important;

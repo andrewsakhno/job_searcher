@@ -44,6 +44,9 @@ public interface VacancyDao {
     @Query("SELECT * FROM vacancies WHERE applied_at IS NOT NULL ORDER BY applied_at DESC")
     LiveData<List<VacancyEntity>> findAppliedLive();
 
+    @Query("SELECT DISTINCT LOWER(company) FROM vacancies WHERE applied_at IS NOT NULL AND company IS NOT NULL AND company != ''")
+    List<String> findAppliedCompaniesLower();
+
     @Query("SELECT * FROM vacancies WHERE " +
            "pending_applied_at IS NOT NULL OR pending_dismiss = 1 OR pending_recruiter IS NOT NULL")
     List<VacancyEntity> findPendingStatusUpdates();

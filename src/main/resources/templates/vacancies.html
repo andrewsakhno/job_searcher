@@ -110,7 +110,8 @@
                     <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
                             data-filter="locations" data-popup="locationsFilterPopup">Locations: +0 | -0</button>
                     <a href="/applications" class="btn btn-sm btn-outline-secondary">Applications</a>
-                    <a href="/cv" class="btn btn-sm btn-outline-secondary">Key points from CV</a>
+                    <a href="/prompts" class="btn btn-sm btn-outline-secondary">Prompts &amp; CV</a>
+                    <a href="/device-log" class="btn btn-sm btn-outline-secondary">Device log</a>
                     <div class="position-relative d-inline-block">
                         <a href="/llm-config" class="btn btn-sm btn-outline-secondary">LLM config</a>
                         <span id="llmConfigWarningBadge" class="badge rounded-pill bg-danger text-white position-absolute top-0 start-100 translate-middle d-none"
@@ -269,8 +270,11 @@
                         th:attr="data-url=${job.url}">
                         <td class="text-muted small"
                             th:with="ageDays=${job.discoveredAt == null ? null : T(java.time.temporal.ChronoUnit).DAYS.between(job.discoveredAt.toLocalDate(), T(java.time.LocalDate).now())}"
-                            th:classappend="${ageDays == null ? '' : (ageDays &lt;= 0 ? ' age-today' : (ageDays == 1 ? ' age-1' : (ageDays == 2 ? ' age-2' : (ageDays == 3 ? ' age-3' : ' age-4plus'))))}"
-                            th:text="${job.id}"></td>
+                            th:classappend="${ageDays == null ? '' : (ageDays &lt;= 0 ? ' age-today' : (ageDays == 1 ? ' age-1' : (ageDays == 2 ? ' age-2' : (ageDays == 3 ? ' age-3' : ' age-4plus'))))}">
+                            <input type="checkbox" class="extension-select-checkbox me-1"
+                                   th:attr="data-job-id=${job.jobId}" title="Send to Job Searcher Helper extension">
+                            <span th:text="${job.id}"></span>
+                        </td>
                         <td>
                             <a th:href="${job.url}" th:text="${job.title}"
                                target="_blank" rel="noopener noreferrer"
@@ -306,6 +310,11 @@
                                 <button class="btn btn-sm btn-outline-warning mark-btn"
                                         th:attr="data-id=${job.jobId}"
                                         th:text="${job.marked} ? 'Unmark' : 'Mark'"></button>
+                                <button class="btn btn-sm btn-outline-primary flow-btn"
+                                        th:attr="data-id=${job.jobId}, data-url=${job.url}"
+                                        th:classappend="${job.flowStatus == 'NEEDS_INPUT'} ? ' btn-warning' : (${job.flowStatus == 'DONE'} ? ' btn-success' : '')"
+                                        th:text="${job.flowStatus == null} ? 'Flow' : job.flowStatus"
+                                        title="Auto-fill this vacancy's application form via the Job Searcher Helper extension"></button>
                             </div>
                             <div class="d-flex flex-wrap gap-1 mt-1">
                                 <button class="btn btn-sm cv-gen-btn"
@@ -333,7 +342,9 @@
                         </td>
                         <td class="clickable-company" th:attr="data-company=${job.company}">
                             <span class="company-badge"
-                                  th:classappend="${preferredCompanyNames.contains(job.company)} ? 'preferred-badge' : ''"
+                                  th:with="alreadyAppliedCompany=${!job.applied and job.company != null and appliedCompanies.contains(#strings.toLowerCase(job.company))}"
+                                  th:classappend="${(preferredCompanyNames.contains(job.company) ? ' preferred-badge' : '') + (alreadyAppliedCompany ? ' applied-company-badge' : '')}"
+                                  th:title="${alreadyAppliedCompany} ? 'Вы уже откликались на вакансию этой компании' : null"
                                   th:text="${job.company}"></span>
                         </td>
                         <td>
@@ -532,6 +543,7 @@
     window._preferredTitleNames    = /*[[${preferredTitleNames}]]*/ [];
     window._preferredHighlightJobIds  = /*[[${preferredHighlightJobIds}]]*/ [];
     window._preferredTitleMatchJobIds = /*[[${preferredTitleMatchJobIds}]]*/ [];
+    window._appliedCompanies          = /*[[${appliedCompanies}]]*/ [];
     window._refreshableSources     = /*[[${refreshableSources}]]*/ [];
     window._cvMatchQueuedJobIds    = /*[[${cvMatchQueuedJobIds}]]*/ [];
     window._cvMatchQueueTooltips   = /*[[${cvMatchQueueTooltips}]]*/ {};

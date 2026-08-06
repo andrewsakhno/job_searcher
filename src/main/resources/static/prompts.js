@@ -1,6 +1,7 @@
-// CV key points page functionality
+// Prompts page functionality (CV key points + every user-editable LLM prompt in the app)
 
 import { apiFetch } from './api.js';
+import { escapeHtml, escapeAttr } from './utils.js';
 
 async function loadCvText() {
     const resp = await apiFetch('/api/cv');
@@ -442,3 +443,175 @@ document.getElementById('resetKbQuizPromptBtn').addEventListener('click', async 
 });
 
 loadKbQuizSettings();
+
+async function loadEmailClassifySettings() {
+    const resp = await apiFetch('/api/email-classify-settings');
+    const data = await resp.json();
+    document.getElementById('emailClassifyPrompt').value = data.prompt || '';
+}
+
+async function saveEmailClassifyPrompt(prompt) {
+    const btn = document.getElementById('saveEmailClassifySettingsBtn');
+    const spinner = document.getElementById('saveEmailClassifySettingsSpinner');
+    const msg = document.getElementById('saveEmailClassifySettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/email-classify-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadEmailClassifySettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveEmailClassifySettingsBtn').addEventListener('click', () =>
+    saveEmailClassifyPrompt(document.getElementById('emailClassifyPrompt').value));
+
+document.getElementById('resetEmailClassifyPromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт классификации писем дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/email-classify-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveEmailClassifyPrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadEmailClassifySettings();
+
+async function loadKbCombineSettings() {
+    const resp = await apiFetch('/api/kb-combine-settings');
+    const data = await resp.json();
+    document.getElementById('kbCombinePrompt').value = data.prompt || '';
+}
+
+async function saveKbCombinePrompt(prompt) {
+    const btn = document.getElementById('saveKbCombineSettingsBtn');
+    const spinner = document.getElementById('saveKbCombineSettingsSpinner');
+    const msg = document.getElementById('saveKbCombineSettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/kb-combine-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadKbCombineSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveKbCombineSettingsBtn').addEventListener('click', () =>
+    saveKbCombinePrompt(document.getElementById('kbCombinePrompt').value));
+
+document.getElementById('resetKbCombinePromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт объединения Knowledge Bank дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/kb-combine-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveKbCombinePrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadKbCombineSettings();
+
+// Translate has several named prompts (per language/style) instead of one — render one
+// textarea+save+reset per prompt, keyed by its `key`.
+async function loadTranslateSettings() {
+    const resp = await apiFetch('/api/translate-settings');
+    const prompts = await resp.json();
+    const container = document.getElementById('translatePromptsList');
+    container.innerHTML = prompts.map(p => `
+        <div class="card shadow-sm mb-4" data-translate-key="${escapeAttr(p.key)}">
+            <div class="card-body">
+                <h5 class="card-title">Translate — ${escapeHtml(p.label)}</h5>
+                <div class="mb-3">
+                    <textarea class="form-control translate-prompt-text" rows="6">${escapeHtml(p.text)}</textarea>
+                </div>
+                <button class="btn btn-success save-translate-btn">
+                    <span class="spinner-border spinner-border-sm d-none me-1"></span>
+                    Сохранить
+                </button>
+                <button class="btn btn-outline-secondary ms-2 reset-translate-btn">Сбросить к дефолту</button>
+                <span class="small ms-2 save-translate-msg"></span>
+            </div>
+        </div>
+    `).join('');
+
+    container.querySelectorAll('[data-translate-key]').forEach(card => {
+        const key = card.dataset.translateKey;
+        const textarea = card.querySelector('.translate-prompt-text');
+        const btn = card.querySelector('.save-translate-btn');
+        const spinner = btn.querySelector('.spinner-border');
+        const msg = card.querySelector('.save-translate-msg');
+        const resetBtn = card.querySelector('.reset-translate-btn');
+
+        const save = async (text) => {
+            btn.disabled = true;
+            spinner.classList.remove('d-none');
+            msg.textContent = '';
+            try {
+                const resp = await apiFetch('/api/translate-settings', {
+                    method: 'PUT',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({key, text})
+                });
+                if (!resp.ok) throw new Error('Status ' + resp.status);
+                textarea.value = text;
+                msg.className = 'small ms-2 text-success';
+                msg.textContent = 'Saved';
+            } catch (err) {
+                msg.className = 'small ms-2 text-danger';
+                msg.textContent = 'Failed to save: ' + err.message;
+            } finally {
+                btn.disabled = false;
+                spinner.classList.add('d-none');
+            }
+        };
+
+        btn.addEventListener('click', () => save(textarea.value));
+
+        resetBtn.addEventListener('click', async () => {
+            if (!confirm(`Заменить промпт перевода "${key}" дефолтным?`)) return;
+            try {
+                const resp = await apiFetch(`/api/translate-settings/default?key=${encodeURIComponent(key)}`);
+                if (!resp.ok) throw new Error('Status ' + resp.status);
+                const data = await resp.json();
+                await save(data.text || '');
+            } catch (err) {
+                alert('Failed to load default prompt: ' + err.message);
+            }
+        });
+    });
+}
+
+loadTranslateSettings();

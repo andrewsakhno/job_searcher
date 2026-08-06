@@ -8,6 +8,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -53,6 +54,8 @@ import java.util.concurrent.Executors;
  * the webapp on the next successful sync.
  */
 public class AiAssistantFragment extends Fragment {
+
+    private static final String TAG = "AiAssistantFragment";
 
     /** Set when this instance is hosted by {@link AiAssistantBubbleActivity} — hides the redundant "minimize to bubble" action. */
     private static final String ARG_BUBBLE_HOST = "bubble_host";
@@ -117,6 +120,31 @@ public class AiAssistantFragment extends Fragment {
         } else {
             btnBubble.setOnClickListener(v -> AiAssistantBubbleHelper.showBubble(requireContext()));
         }
+
+        restoreOpenDialogueIfAny();
+    }
+
+    /**
+     * Re-opens whatever dialogue was on screen before this fragment got torn down — e.g. the user
+     * switched to another bottom-nav tab or drawer page and came back — instead of dropping them
+     * back to the queue mid-conversation. {@link #openDialogue} re-populates the thread from the
+     * persisted transcript, so this only needs to know which entry to fetch.
+     */
+    private void restoreOpenDialogueIfAny() {
+        long openId = prefs.getOpenKbEntryId();
+        if (openId == SyncPreferences.NO_OPEN_KB_ENTRY) return;
+        bgExecutor.execute(() -> {
+            KnowledgeBankEntryEntity entry = db.knowledgeBankEntryDao().findById(openId);
+            boolean stillDialoguable = entry != null
+                && ("DRAFT".equals(entry.status) || "IN_PROGRESS".equals(entry.status) || "LEARNT".equals(entry.status));
+            postUi(() -> {
+                if (stillDialoguable) {
+                    openDialogue(entry);
+                } else {
+                    prefs.setOpenKbEntryId(SyncPreferences.NO_OPEN_KB_ENTRY);
+                }
+            });
+        });
     }
 
     /** Pending drafts as pills — one per skill — so the candidate picks which to interview about next. */
@@ -211,6 +239,7 @@ public class AiAssistantFragment extends Fragment {
 
     private void openDialogue(KnowledgeBankEntryEntity entry) {
         current = entry;
+        prefs.setOpenKbEntryId(entry.id);
         llQueue.setVisibility(View.GONE);
         llDialogue.setVisibility(View.VISIBLE);
         tvDialogueTitle.setText((entry.project != null ? entry.project : "") + " · " + (entry.skill != null ? entry.skill : ""));
@@ -243,6 +272,7 @@ public class AiAssistantFragment extends Fragment {
 
     private void closeDialogue() {
         current = null;
+        prefs.setOpenKbEntryId(SyncPreferences.NO_OPEN_KB_ENTRY);
         llDialogue.setVisibility(View.GONE);
         llQueue.setVisibility(View.VISIBLE);
     }
@@ -283,6 +313,7 @@ public class AiAssistantFragment extends Fragment {
                     }
                 });
             } catch (IOException e) {
+                Log.e(TAG, "runTurnAsync: dialogue turn failed for entry " + entry.id, e);
                 postUi(() -> {
                     busy = false;
                     if (current == entry) renderMessage(getString(R.string.kb_error, e.getMessage()));

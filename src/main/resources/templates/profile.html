@@ -18,7 +18,14 @@
             word-wrap: break-word;
             pointer-events: none;
         }
-        #profileTextHighlight strong { font-weight: 700; }
+        /* Faux-bold via text-shadow instead of font-weight: a real bold glyph is wider than the
+           regular-weight text the textarea underneath renders, which drifts the caret out of sync
+           with the highlighted text as soon as a **skill** span is typed. text-shadow paints outside
+           the glyph's box without changing its advance width, so alignment holds. */
+        #profileTextHighlight strong {
+            font-weight: inherit;
+            text-shadow: 0.5px 0 0 currentColor, -0.5px 0 0 currentColor;
+        }
         #profileTextHighlight .master-cv-unknown-skill { color: #dc3545; }
         #profileText {
             position: relative;
@@ -56,6 +63,9 @@
         </li>
         <li class="nav-item">
             <button class="nav-link" id="tab-btn-skill-gap" data-tab="skill-gap">Skill Gap</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-fields-mapping" data-tab="fields-mapping">Fields mapping</button>
         </li>
     </ul>
 
@@ -167,6 +177,39 @@
                         <tr><td colspan="3" class="text-muted small">Loading...</td></tr>
                         </tbody>
                     </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="tab-pane d-none" id="tab-pane-fields-mapping">
+        <div class="row g-3">
+            <div class="col-md-4">
+                <div class="card shadow-sm mb-4">
+                    <div class="card-body">
+                        <h5 class="card-title">Sites</h5>
+                        <p class="text-muted small">Sites the Chrome extension has learned field mappings for.</p>
+                        <div class="fm-scroll-area" style="overflow-y: auto; max-height: 60vh;">
+                            <table class="table table-sm table-hover align-middle mb-0">
+                                <thead class="sticky-top bg-white"><tr><th>Site</th></tr></thead>
+                                <tbody id="fmSitesTableBody"><tr><td class="text-muted small">Loading...</td></tr></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-8">
+                <div class="card shadow-sm mb-4">
+                    <div class="card-body">
+                        <h5 class="card-title">Field mappings <span id="fmSelectedSite" class="text-muted small"></span></h5>
+                        <p class="text-muted small">Field name is editable here; new mappings are added via the Chrome extension's "Pick field on page". Text and Macro are only editable for Markup-backed fields (candidate-authored free text); Macro re-generates the text on each resolve (see <code>markup-macros/</code>).</p>
+                        <div class="fm-scroll-area" style="overflow-y: auto; max-height: 60vh;">
+                            <table class="table table-sm table-hover align-middle mb-0">
+                                <thead class="sticky-top bg-white"><tr><th>Field name</th><th>XPath</th><th>Text</th><th>Macro</th><th></th></tr></thead>
+                                <tbody id="fmSelectorsTableBody"><tr><td colspan="5" class="text-muted small">Select a site</td></tr></tbody>
+                            </table>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>

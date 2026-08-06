@@ -1,7 +1,9 @@
 package com.jobsearcher.web;
 
 import com.jobsearcher.config.JobSearcherProperties;
+import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.ModelOverrideManager;
+import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.RateLimiterService;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LlmProvider;
@@ -27,13 +29,20 @@ public class TranslateController {
     private final JobSearcherProperties props;
     private final RateLimiterService rateLimiterService;
     private final ModelOverrideManager modelOverrideManager;
+    private final JsPropertyManager jsPropertyManager;
 
     public TranslateController(JobSearcherProperties props, RateLimiterService rateLimiterService,
-                               ModelOverrideManager modelOverrideManager) {
+                               ModelOverrideManager modelOverrideManager, JsPropertyManager jsPropertyManager) {
         this.props = props;
         this.rateLimiterService = rateLimiterService;
         this.modelOverrideManager = modelOverrideManager;
+        this.jsPropertyManager = jsPropertyManager;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.TRANSLATE, this::runTranslate);
+    }
+
+    /** `js_properties` key holding the user-edited override for one named translate prompt ({@code application.yml}'s {@code job-searcher.translate.prompts.<promptKey>.text}) — unset/blank falls back to that yml text. Unlike every other prompt in the app, translate has several named prompts (per language/style) instead of one, so each gets its own override row rather than a single {@code PROMPT_KEY} constant. */
+    public static String promptOverrideKey(String promptKey) {
+        return "translate_prompt_override_" + promptKey;
     }
 
     @GetMapping("/prompts")
@@ -92,7 +101,9 @@ public class TranslateController {
         String promptKey = payload.get("promptKey");
 
         var promptConfig = props.getTranslate().getPrompts().get(promptKey);
-        String fullPrompt = promptConfig.getText() + "\n\n" + text;
+        String promptText = jsPropertyManager.findById(promptOverrideKey(promptKey)).map(JsProperty::getValue)
+                .filter(v -> !v.isBlank()).orElse(promptConfig.getText());
+        String fullPrompt = promptText + "\n\n" + text;
 
         // Provider+model override fixed into the payload at enqueue time; use it if present, else the
         // globally-active engine. Routes through the same LLMAbstractEngine cascade as every other

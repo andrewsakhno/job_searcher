@@ -65,7 +65,8 @@ let lastRowContext = typeof window._columnVisibility !== 'undefined'
         needsInputCvJobIds:  new Set(window._needsInputCvJobIds || []),
         coverLetterJobIds:            new Set(window._generatedCoverLetterJobIds || []),
         errorCoverLetterJobIds:       new Set(window._errorCoverLetterJobIds || []),
-        atsWarningCoverLetterJobIds:  new Set(window._atsWarningCoverLetterJobIds || [])
+        atsWarningCoverLetterJobIds:  new Set(window._atsWarningCoverLetterJobIds || []),
+        appliedCompanies:             new Set(window._appliedCompanies || [])
       }
     : null;
 export function getLastRowContext() { return lastRowContext; }
@@ -240,6 +241,16 @@ export async function dismissJob(jobId) {
 
 export async function setMarked(jobId, marked) {
     const resp = await apiFetch('/api/jobs/marked?jobId=' + encodeURIComponent(jobId) + '&marked=' + marked, {method: 'PATCH'});
+    return resp;
+}
+
+export async function startFlow(jobId) {
+    const resp = await apiFetch('/api/jobs/flow/start?jobId=' + encodeURIComponent(jobId), {method: 'PATCH'});
+    return resp;
+}
+
+export async function setFlowStatus(jobId, status) {
+    const resp = await apiFetch('/api/jobs/flow/status?jobId=' + encodeURIComponent(jobId) + '&status=' + encodeURIComponent(status), {method: 'PATCH'});
     return resp;
 }
 
@@ -424,6 +435,27 @@ export async function downloadManualCvPdf(contentJson) {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({contentJson})
+    });
+}
+
+// Looks up a previously generated result for this exact (description, language) pair — 200
+// {contentJson, html} if cached, 404 if not. Lets the manual-generate modal skip the LLM
+// rate-limit queue entirely when re-opened with unchanged pasted text.
+export async function getCachedManualCv(description, language) {
+    return apiFetch('/api/cv-generate/manual/cached', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({description, language})
+    });
+}
+
+// Deletes the cached result for this (description, language) pair — called alongside clearing the
+// pasted text so a stale cached CV doesn't outlive the text it was generated from.
+export async function clearCachedManualCv(description, language) {
+    return apiFetch('/api/cv-generate/manual/cached', {
+        method: 'DELETE',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({description, language})
     });
 }
 
@@ -732,6 +764,59 @@ export async function deleteNote(noteId) {
     return resp;
 }
 
+// Chrome extension field-mapping store (ExtensionApiController) — backs the Profile page's
+// "Fields mapping" tab. Rows are normally created by the extension's side panel; this tab is a
+// read/rename/delete view onto the same table.
+export async function getExtensionSites() {
+    const resp = await apiFetch('/api/extension/sites');
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
+export async function getExtensionSelectors(domain) {
+    const resp = await apiFetch('/api/extension/selectors?domain=' + encodeURIComponent(domain));
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
+export async function renameExtensionSelector(id, label) {
+    return apiFetch('/api/extension/selectors/' + encodeURIComponent(id), {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({label})
+    });
+}
+
+export async function deleteExtensionSelector(id) {
+    return apiFetch('/api/extension/selectors/' + encodeURIComponent(id), {method: 'DELETE'});
+}
+
+// Candidate-authored free-text snippets (MarkupApiController) — backs the Profile page's "Markup" tab.
+export async function getMarkups() {
+    const resp = await apiFetch('/api/markup');
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
+export async function updateMarkup(id, text, macro) {
+    return apiFetch('/api/markup/' + encodeURIComponent(id), {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({text, macro: macro || ''})
+    });
+}
+
+export async function deleteMarkup(id) {
+    return apiFetch('/api/markup/' + encodeURIComponent(id), {method: 'DELETE'});
+}
+
+/** Macro names available to assign to a Markup (MarkupMacroService, `markup-macros/*.groovy`). */
+export async function getMarkupMacros() {
+    const resp = await apiFetch('/api/markup/macros');
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
 export async function fetchVacanciesPage(pageNum) {
     const url = new URL('/api/vacancies/page', window.location.origin);
     url.searchParams.set('page', pageNum.toString());
@@ -872,15 +957,16 @@ export async function refreshVacanciesTable(page = 0) {
             const coverLetterJobIds = new Set(data.generatedCoverLetterJobIds || []);
             const errorCoverLetterJobIds = new Set(data.errorCoverLetterJobIds || []);
             const atsWarningCoverLetterJobIds = new Set(data.atsWarningCoverLetterJobIds || []);
+            const appliedCompanies = new Set(data.appliedCompanies || []);
             for (const job of data.jobs.content) {
                 try {
-                    tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds, null, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds, coverLetterJobIds, errorCoverLetterJobIds, atsWarningCoverLetterJobIds));
+                    tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds, null, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds, coverLetterJobIds, errorCoverLetterJobIds, atsWarningCoverLetterJobIds, appliedCompanies));
                 } catch (e) {
                     console.error('[vacancies] renderJobRow failed for job', job.jobId, e);
                     continue;
                 }
             }
-            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds, coverLetterJobIds, errorCoverLetterJobIds, atsWarningCoverLetterJobIds, preferredTitleNames: data.preferredTitleNames || [] };
+            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds, coverLetterJobIds, errorCoverLetterJobIds, atsWarningCoverLetterJobIds, appliedCompanies, preferredTitleNames: data.preferredTitleNames || [] };
         }
 
         const statsEl = document.getElementById('vacanciesStats');

@@ -13,6 +13,9 @@ import { escapeHtml } from './utils.js';
 
 const POLL_TURN_OPTS = { intervalMs: 3000, timeoutMs: 15 * 60 * 1000 };
 const BADGE_POLL_INTERVAL_MS = 25000;
+const PANEL_STATE_KEY = 'aiAssistantPanelState';
+const PANEL_MIN_WIDTH = 280;
+const PANEL_MIN_HEIGHT = 300;
 
 let panelEl = null;
 let toggleBtn = null;
@@ -52,8 +55,130 @@ function injectStyles() {
         .kb-picker-pill:hover { background: #0b5ed7; }
         .kb-picker-pill.kb-picker-pill-in-progress { background: #fd7e14; }
         .kb-picker-pill.kb-picker-pill-in-progress:hover { background: #dc6803; }
+        #aiAssistantPanel .card-header { cursor: move; touch-action: none; }
+        .ai-assistant-resize-handle {
+            position: absolute;
+            right: 0;
+            bottom: 0;
+            width: 16px;
+            height: 16px;
+            cursor: nwse-resize;
+            touch-action: none;
+            background: linear-gradient(135deg, transparent 50%, rgba(0,0,0,.25) 50%);
+        }
     `;
     document.head.appendChild(style);
+}
+
+function loadPanelState() {
+    try {
+        const raw = localStorage.getItem(PANEL_STATE_KEY);
+        return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+// Called while the panel is still visible (getBoundingClientRect is 0x0 once display:none applies).
+function savePanelState() {
+    if (!panelEl || panelEl.classList.contains('d-none')) return;
+    const rect = panelEl.getBoundingClientRect();
+    try {
+        localStorage.setItem(PANEL_STATE_KEY, JSON.stringify({
+            left: rect.left, top: rect.top, width: rect.width, height: rect.height
+        }));
+    } catch (e) {
+        // storage unavailable (private mode, quota) — position just won't persist
+    }
+}
+
+function applyPanelState(state) {
+    if (!state) return;
+    const width = Math.min(Math.max(state.width, PANEL_MIN_WIDTH), window.innerWidth - 8);
+    const height = Math.min(Math.max(state.height, PANEL_MIN_HEIGHT), window.innerHeight - 8);
+    const left = Math.min(Math.max(state.left, 0), window.innerWidth - width);
+    const top = Math.min(Math.max(state.top, 0), window.innerHeight - height);
+    panelEl.style.left = left + 'px';
+    panelEl.style.top = top + 'px';
+    panelEl.style.width = width + 'px';
+    panelEl.style.height = height + 'px';
+    panelEl.style.right = 'auto';
+    panelEl.style.bottom = 'auto';
+}
+
+// Pins the panel's current on-screen box as explicit left/top/width/height, replacing the
+// default bottom/right-anchored CSS — needed once so drag/resize deltas apply cleanly.
+function pinPanelBox() {
+    const rect = panelEl.getBoundingClientRect();
+    panelEl.style.left = rect.left + 'px';
+    panelEl.style.top = rect.top + 'px';
+    panelEl.style.width = rect.width + 'px';
+    panelEl.style.height = rect.height + 'px';
+    panelEl.style.right = 'auto';
+    panelEl.style.bottom = 'auto';
+    return rect;
+}
+
+function makeDraggable(handleEl) {
+    let dragging = false;
+    let startX, startY, startLeft, startTop;
+    handleEl.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('#aiAssistantClose')) return;
+        dragging = true;
+        const rect = pinPanelBox();
+        startX = e.clientX;
+        startY = e.clientY;
+        startLeft = rect.left;
+        startTop = rect.top;
+        handleEl.setPointerCapture(e.pointerId);
+        e.preventDefault();
+    });
+    handleEl.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const rect = panelEl.getBoundingClientRect();
+        const newLeft = Math.min(Math.max(startLeft + (e.clientX - startX), 0), window.innerWidth - rect.width);
+        const newTop = Math.min(Math.max(startTop + (e.clientY - startY), 0), window.innerHeight - rect.height);
+        panelEl.style.left = newLeft + 'px';
+        panelEl.style.top = newTop + 'px';
+    });
+    const stop = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        try { handleEl.releasePointerCapture(e.pointerId); } catch (err) { /* already released */ }
+    };
+    handleEl.addEventListener('pointerup', stop);
+    handleEl.addEventListener('pointercancel', stop);
+}
+
+function makeResizable(handleEl) {
+    let resizing = false;
+    let startX, startY, startWidth, startHeight;
+    handleEl.addEventListener('pointerdown', (e) => {
+        resizing = true;
+        const rect = pinPanelBox();
+        startX = e.clientX;
+        startY = e.clientY;
+        startWidth = rect.width;
+        startHeight = rect.height;
+        handleEl.setPointerCapture(e.pointerId);
+        e.preventDefault();
+        e.stopPropagation();
+    });
+    handleEl.addEventListener('pointermove', (e) => {
+        if (!resizing) return;
+        const rect = panelEl.getBoundingClientRect();
+        const newWidth = Math.min(Math.max(startWidth + (e.clientX - startX), PANEL_MIN_WIDTH), window.innerWidth - rect.left);
+        const newHeight = Math.min(Math.max(startHeight + (e.clientY - startY), PANEL_MIN_HEIGHT), window.innerHeight - rect.top);
+        panelEl.style.width = newWidth + 'px';
+        panelEl.style.height = newHeight + 'px';
+    });
+    const stop = (e) => {
+        if (!resizing) return;
+        resizing = false;
+        try { handleEl.releasePointerCapture(e.pointerId); } catch (err) { /* already released */ }
+    };
+    handleEl.addEventListener('pointerup', stop);
+    handleEl.addEventListener('pointercancel', stop);
 }
 
 function buildWidget() {
@@ -67,6 +192,7 @@ function buildWidget() {
     badgeEl = toggleBtn.querySelector('#aiAssistantBadge');
 
     panelEl = document.createElement('div');
+    panelEl.id = 'aiAssistantPanel';
     panelEl.className = 'card position-fixed d-none';
     panelEl.style.cssText = 'bottom:5rem;right:1rem;width:360px;max-width:92vw;height:480px;max-height:75vh;z-index:1050;box-shadow:0 4px 16px rgba(0,0,0,.35)';
     panelEl.innerHTML = `
@@ -77,8 +203,12 @@ function buildWidget() {
         <div class="card-body d-flex flex-column p-2" style="overflow:hidden">
             <div id="aiAssistantThread" class="flex-grow-1 overflow-auto mb-2 px-1"></div>
             <div id="aiAssistantFooter"></div>
-        </div>`;
+        </div>
+        <div class="ai-assistant-resize-handle" title="Изменить размер"></div>`;
     document.body.appendChild(panelEl);
+    applyPanelState(loadPanelState());
+    makeDraggable(panelEl.querySelector('.card-header'));
+    makeResizable(panelEl.querySelector('.ai-assistant-resize-handle'));
 
     toggleBtn.addEventListener('click', () => panelEl.classList.contains('d-none') ? openPanel() : closePanel());
     panelEl.querySelector('#aiAssistantClose').addEventListener('click', closePanel);
@@ -92,6 +222,7 @@ function openPanel() {
 function closePanel() {
     // Snooze semantics: closing mid-dialogue leaves the entry DRAFT server-side, picked up again
     // next time the panel opens — no explicit "pause" call needed.
+    savePanelState();
     panelEl.classList.add('d-none');
 }
 

@@ -34,22 +34,27 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Serializes every outgoing user-triggered LLM request — CV-match scoring, CV generation,
- * translate, and Gemini-key verification (see {@link RequestType}) — through a single FIFO
- * {@link Lane} ({@link #queueLane}), enforcing a minimum delay between consecutive calls so the
- * app never exceeds the active provider's rate limit regardless of how many requests arrive
- * concurrently. The delay is read fresh from `js_properties` before each wait, so a change saved
- * on `/llm-config` takes effect on the next queued call without a restart.
+ * translate, Gemini-key verification, and the KB-dialogue assistant (see {@link RequestType}) —
+ * through one of two FIFO {@link Lane}s ({@link #laneFor}): every batch/background type shares
+ * {@link #queueLane}, while {@link RequestType#KB_DIALOGUE} — a live back-and-forth with a
+ * candidate waiting on each reply — gets its own {@link #interactiveLane}, so it never queues
+ * behind a long batch backlog (e.g. scoring dozens of vacancies, each call taking a minute or
+ * more). Each lane enforces its own minimum delay between consecutive calls, read fresh from
+ * `js_properties` before each wait, so a change saved on `/llm-config` takes effect on the next
+ * queued call without a restart; the actual outbound call still ultimately serializes per-model
+ * on {@link LLMAbstractEngine}'s own lane, so having two request-side lanes here does not risk
+ * exceeding the provider's real rate limit.
  *
  * <p>Every request type goes through the <em>persisted</em> path ({@link #enqueuePersisted}):
  * each is durably recorded in the {@code llm_processing_queue} table so pending requests aren't
- * silently dropped by a restart, and re-hydrated into {@link #queueLane} on startup (see
+ * silently dropped by a restart, and re-hydrated into its lane on startup (see
  * {@link #rehydrateOnStartup}). A row is only removed once the request finally finishes —
  * success, a non-quota failure, or after quota-backoff retries have exhausted. The eventual
  * result/error is kept in a short-lived in-memory cache for the originating HTTP request to poll
  * (that cache does not need to survive a restart: a browser tab that was waiting on it is gone
  * too). {@link #isPaused()}/{@link #setPaused} and {@link #clearQueue()} act queue-wide, across
- * every request type — pausing (or clearing) processing for one kind of request necessarily
- * blocks the others too, since they share this one lane and one active engine.
+ * both lanes and every request type — pausing (or clearing) processing for one kind of request
+ * necessarily blocks the others too, since they share one active engine.
  *
  * <p><b>Retryable-failure backoff (persisted path):</b> every call made through
  * {@link #enqueuePersisted} is wrapped by {@link Lane#callWithQuotaBackoff}. On a retryable
@@ -143,8 +148,11 @@ public class RateLimiterService {
     private final Map<LlmProvider, LLMAbstractEngine> engines;
     private final AtomicBoolean paused = new AtomicBoolean(false);
 
-    /** Carries every persisted request type ({@link #enqueuePersisted}). */
+    /** Carries every persisted request type except {@link RequestType#KB_DIALOGUE} ({@link #laneFor}). */
     private final Lane queueLane = new Lane("llm-processing-queue-worker");
+
+    /** Carries {@link RequestType#KB_DIALOGUE} only — see {@link #laneFor}. */
+    private final Lane interactiveLane = new Lane("llm-processing-interactive-worker");
 
     public RateLimiterService(JsPropertyManager jsPropertyManager, LlmProcessingQueueManager queueManager,
                                List<LLMAbstractEngine> llmEngines) {
@@ -203,15 +211,37 @@ public class RateLimiterService {
      * Same as {@link #enqueuePersisted(RequestType, Map)} but with a caller-chosen id — used by
      * CV-match, which keys its queue entries by jobId so a job can only be queued once
      * ({@link #isJobQueued}) and its position/ETA can be looked up by jobId instead of a request id.
+     * Also used by {@code KnowledgeBankDialogueService}, which reuses the same id across every turn
+     * of one entry's dialogue — so any cached result still sitting under that id from the entry's
+     * previous, already-answered turn is evicted here, before the new turn is queued. Without this,
+     * {@link #pollResult} could hand back that stale result (e.g. a {@code NEEDS_INPUT} question the
+     * candidate already answered) to a poll issued while the new turn is still genuinely running,
+     * making the dialogue look like it repeated a question it hadn't actually re-asked.
      */
     public String enqueuePersisted(RequestType type, String id, Map<String, String> payload) {
+        resultCache.remove(id);
         try {
             queueManager.enqueue(id, type.name(), payload.get("jobId"), objectMapper.writeValueAsString(payload));
         } catch (Exception e) {
             throw new IllegalStateException("Failed to persist LLM processing queue entry", e);
         }
-        queueLane.add(() -> runPersisted(id, type, payload));
+        laneFor(type).add(() -> runPersisted(id, type, payload));
         return id;
+    }
+
+    /**
+     * {@link #queueLane} carries every background/batch request type (CV-match scoring, CV
+     * generation, translation, etc). {@link #interactiveLane} is a second, independent FIFO reserved
+     * for {@link RequestType#KB_DIALOGUE} — a live back-and-forth with a candidate waiting on each
+     * reply, which must not queue behind a long batch backlog (e.g. scoring dozens of vacancies, each
+     * call taking a minute or more) the way it did before this split existed. Both lanes ultimately
+     * call the same {@link LLMAbstractEngine}, which paces actual outbound calls per model on its own
+     * lane ({@code LLMAbstractEngine.Lane}) — so splitting the request-side FIFO here does not risk
+     * exceeding the provider's real rate limit, it only decides which requests wait on which other
+     * requests before reaching the engine.
+     */
+    private Lane laneFor(RequestType type) {
+        return type == RequestType.KB_DIALOGUE ? interactiveLane : queueLane;
     }
 
     /** {@code true} if a request of this type is already queued for this jobId (CV-match dedup — a job can only be queued once). */
@@ -235,7 +265,7 @@ public class RateLimiterService {
         RequestHandler handler = handlers.get(type);
         try {
             if (handler == null) throw new IllegalStateException("No handler registered for " + type);
-            Map<String, Object> result = queueLane.callWithQuotaBackoff(() -> handler.handle(payload));
+            Map<String, Object> result = laneFor(type).callWithQuotaBackoff(() -> handler.handle(payload));
             // A handler may return normally yet signal "needs human input" via the sentinel key —
             // a third terminal outcome recorded as NEEDS_INPUT instead of DONE (queue row still removed).
             PersistedResult persisted = Boolean.TRUE.equals(result.get(NEEDS_INPUT_SENTINEL_KEY))
@@ -324,7 +354,7 @@ public class RateLimiterService {
             try {
                 RequestType type = RequestType.valueOf(entry.getRequestType());
                 Map<String, String> payload = objectMapper.readValue(entry.getPayload(), new TypeReference<HashMap<String, String>>() {});
-                queueLane.add(() -> runPersisted(entry.getId(), type, payload));
+                laneFor(type).add(() -> runPersisted(entry.getId(), type, payload));
             } catch (Exception e) {
                 log.warn("Dropping unreadable llm_processing_queue row id={}: {}", entry.getId(), e.getMessage());
                 queueManager.remove(entry.getId());
@@ -332,23 +362,29 @@ public class RateLimiterService {
         }
     }
 
-    /** Number of LLM calls currently queued or in-flight on {@link #queueLane} (not yet completed). */
+    /** Number of LLM calls currently queued or in-flight, across both {@link #queueLane} and {@link #interactiveLane} (not yet completed). */
     public int getQueueSize() {
-        return queueLane.size();
+        return queueLane.size() + interactiveLane.size();
     }
 
     /**
      * Every currently-queued request across all types, oldest (next to run) first, each annotated
-     * with its position in the shared FIFO queue and an ETA (position times the lane's in-memory
-     * EMA of the actually observed per-request interval — see {@link Lane#getObservedAvgIntervalSecs}).
+     * with its position and an ETA (position times its lane's in-memory EMA of the actually observed
+     * per-request interval — see {@link Lane#getObservedAvgIntervalSecs}). Position/ETA are computed
+     * per lane ({@link #laneFor}), not across the whole {@code llm_processing_queue} table, since a
+     * {@link RequestType#KB_DIALOGUE} row ahead of a batch row in insertion order no longer blocks it.
      */
     public List<QueueItem> queueSnapshot() {
         List<LlmProcessingQueueEntry> ordered = queueManager.findAllOrdered();
-        long intervalSecs = queueLane.getObservedAvgIntervalSecs();
         List<QueueItem> result = new ArrayList<>();
-        for (int i = 0; i < ordered.size(); i++) {
-            LlmProcessingQueueEntry entry = ordered.get(i);
-            result.add(new QueueItem(entry.getId(), RequestType.valueOf(entry.getRequestType()), entry.getJobId(), i, i * intervalSecs));
+        int queuePos = 0;
+        int interactivePos = 0;
+        for (LlmProcessingQueueEntry entry : ordered) {
+            RequestType type = RequestType.valueOf(entry.getRequestType());
+            Lane lane = laneFor(type);
+            int position = lane == interactiveLane ? interactivePos++ : queuePos++;
+            long intervalSecs = lane.getObservedAvgIntervalSecs();
+            result.add(new QueueItem(entry.getId(), type, entry.getJobId(), position, position * intervalSecs));
         }
         return result;
     }
@@ -366,6 +402,7 @@ public class RateLimiterService {
     public void clearQueue() {
         queueManager.clear();
         queueLane.resetBackoff();
+        interactiveLane.resetBackoff();
     }
 
     /** Reads the configured inter-call delay in seconds from `js_properties`, defaulting to {@link #DEFAULT_INTERVAL_SECS}. */
@@ -423,6 +460,7 @@ public class RateLimiterService {
     @PreDestroy
     public void shutdown() {
         queueLane.shutdown();
+        interactiveLane.shutdown();
     }
 
     /**

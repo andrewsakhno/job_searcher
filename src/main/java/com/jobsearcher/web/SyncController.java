@@ -1,12 +1,15 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.manager.DeviceLogManager;
 import com.jobsearcher.service.SyncService;
 import com.jobsearcher.web.sync.SyncRequest;
 import com.jobsearcher.web.sync.SyncResponse;
 import com.jobsearcher.web.sync.VacancyDto;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.util.Map;
 
 @RestController
@@ -14,9 +17,11 @@ import java.util.Map;
 public class SyncController {
 
     private final SyncService syncService;
+    private final DeviceLogManager deviceLogManager;
 
-    public SyncController(SyncService syncService) {
+    public SyncController(SyncService syncService, DeviceLogManager deviceLogManager) {
         this.syncService = syncService;
+        this.deviceLogManager = deviceLogManager;
     }
 
     @GetMapping("/ping")
@@ -34,5 +39,12 @@ public class SyncController {
     public ResponseEntity<VacancyDto> getVacancy(@PathVariable String jobId) {
         VacancyDto dto = syncService.getVacancy(jobId);
         return dto != null ? ResponseEntity.ok(dto) : ResponseEntity.notFound().build();
+    }
+
+    /** Android's "Share log" settings action — stores the uploaded logcat capture for later download via {@code GET /device-log} in a browser. */
+    @PostMapping("/log")
+    public ResponseEntity<Void> uploadLog(@RequestParam("file") MultipartFile file) throws IOException {
+        deviceLogManager.saveLatest(file.getOriginalFilename(), file.getBytes());
+        return ResponseEntity.ok().build();
     }
 }

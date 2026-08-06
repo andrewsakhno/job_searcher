@@ -8,6 +8,7 @@ import com.jobsearcher.manager.KnowledgeBankManager;
 import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.model.KnowledgeBankEntry;
+import com.jobsearcher.service.llm.ConversationTurn;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LlmProvider;
 import org.slf4j.Logger;
@@ -26,12 +27,15 @@ import java.util.regex.Pattern;
  * into a grounded fact, one turn at a time. Grounded in the vacancy text when the draft has one
  * (MANUAL drafts have no {@code jobId} and so no {@link KnowledgeBankEntry#getVacancyText()}; the
  * prompt simply carries an empty vacancy block in that case).
- * This is the first genuine multi-turn conversation in the codebase: every
- * {@link LLMAbstractEngine} call is stateless per request (Ollama specifically hits
- * {@code /api/generate}, never {@code /api/chat}), so there is no session to append to — each turn
- * re-sends the full running transcript (persisted on {@link KnowledgeBankEntry#getDialogueTranscript()}
- * since {@link com.jobsearcher.service.RateLimiterService#enqueuePersisted} turns are separate,
- * asynchronously-polled round-trips) as part of one fresh prompt.
+ * This is the first genuine multi-turn conversation in the codebase: since
+ * {@link com.jobsearcher.service.RateLimiterService#enqueuePersisted} turns are separate,
+ * asynchronously-polled round-trips (no LLM-side session survives between them), each turn rebuilds
+ * the whole conversation from the persisted transcript ({@link KnowledgeBankEntry#getDialogueTranscript()})
+ * and replays it as {@link com.jobsearcher.service.llm.ConversationTurn}s (see {@link #buildTurns}) —
+ * a provider with a native multi-turn representation (Gemini) sees its own prior replies as genuine
+ * {@code model}-role turns; a provider without one (Ollama, which hits {@code /api/generate}, never
+ * {@code /api/chat}) flattens the same list into one prompt itself
+ * ({@link com.jobsearcher.service.llm.LLMAbstractEngine#flattenTurns}).
  *
  * <p>Deliberately a fixed, deterministic prompt-chain — not an open-ended agent: every turn's reply
  * is constrained to exactly one of two JSON shapes ({@link #parseTurn}), and {@link #MAX_TURNS} is a
@@ -137,6 +141,8 @@ public class KnowledgeBankDialogueService {
 
         boolean skipped = Boolean.parseBoolean(payload.getOrDefault("skipped", "false"));
         String answer = payload.get("answer");
+        log.info("KB dialogue: incoming turn for entry {} (answer={}, skipped={})", entryId,
+                answer == null ? "<none>" : "\"" + answer + "\"", skipped);
         // A reply turn carries an answer or a skip; the very first call (starting the dialogue) carries neither.
         if (answer != null || skipped) {
             String text = skipped ? "[SKIPPED — could not answer]" : answer;
@@ -144,19 +150,21 @@ public class KnowledgeBankDialogueService {
         }
 
         int questionsSoFar = countBotTurns(entry.getDialogueTranscript());
+        log.info("KB dialogue: entry {} transcript so far ({} bot question(s) asked):\n{}", entryId, questionsSoFar, entry.getDialogueTranscript());
         if (questionsSoFar >= MAX_TURNS) {
             String summary = fallbackSummary(entry);
-            log.info("KB dialogue: hard cap ({}) reached for entry {}, finalizing deterministically without a further LLM call", MAX_TURNS, entryId);
+            log.info("KB dialogue: hard cap ({}) reached for entry {}, finalizing deterministically without a further LLM call. Summary: \"{}\"", MAX_TURNS, entryId, summary);
             return Map.of("entryId", entryId, "summary", summary);
         }
 
-        String prompt = buildPrompt(entry, questionsSoFar);
+        java.util.List<ConversationTurn> turns = buildTurns(entry, questionsSoFar);
         LLMAbstractEngine engine = payload.containsKey("llmProvider")
                 ? rateLimiterService.getEngine(LlmProvider.valueOf(payload.get("llmProvider")))
                 : rateLimiterService.getEngine();
         String preferredModel = payload.getOrDefault("llmModel", "");
-        log.info("KB dialogue: LLM request for entry {} ({} chars)", entryId, prompt.length());
-        String response = engine.submitFrom(prompt, preferredModel);
+        log.info("KB dialogue: LLM request for entry {} ({} turns, provider={}, model={}):\n{}",
+                entryId, turns.size(), engine.getProviderId(), preferredModel.isEmpty() ? "<default>" : preferredModel, describeTurns(turns));
+        String response = engine.submitFrom(turns, preferredModel);
         log.info("KB dialogue: LLM response for entry {} ({} chars):\n{}", entryId, response.length(), response);
 
         Turn turn = parseTurn(stripCodeFence(response));
@@ -165,13 +173,20 @@ public class KnowledgeBankDialogueService {
             log.warn("KB dialogue: unparseable reply for entry {}, finalizing from transcript instead", entryId);
             return Map.of("entryId", entryId, "summary", fallbackSummary(entry));
         }
+        log.info("KB dialogue: parsed reply for entry {} -> stage={}, text=\"{}\"", entryId, turn.stage, turn.text);
         if ("question".equals(turn.stage)) {
             java.util.List<String> priorQuestions = priorBotQuestions(entry.getDialogueTranscript());
             if (isDuplicateQuestion(turn.text, priorQuestions)) {
-                log.warn("KB dialogue: LLM repeated a prior question verbatim for entry {}, retrying once with an explicit correction", entryId);
-                String retryPrompt = prompt + "\n\nYour previous reply repeated a question you already asked verbatim: \"" + turn.text
-                        + "\". That is not allowed — pick a different, unexplored angle (with its own example hint), or respond with the \"sufficient\" shape if no more angles remain.";
-                String retryResponse = engine.submitFrom(retryPrompt, preferredModel);
+                log.warn("KB dialogue: LLM repeated a prior question verbatim for entry {} (\"{}\"); prior questions were {}; retrying once with an explicit correction",
+                        entryId, turn.text, priorQuestions);
+                // Append the rejected reply as an actual model turn, then correct it as a real user
+                // turn — keeps the retry inside the same native conversation instead of a text patch.
+                java.util.List<ConversationTurn> retryTurns = new java.util.ArrayList<>(turns);
+                retryTurns.add(ConversationTurn.model(stripCodeFence(response)));
+                retryTurns.add(ConversationTurn.user("Your previous reply repeated a question you already asked verbatim: \"" + turn.text
+                        + "\". That is not allowed — pick a different, unexplored angle (with its own example hint), or respond with the \"sufficient\" shape if no more angles remain."));
+                String retryResponse = engine.submitFrom(retryTurns, preferredModel);
+                log.info("KB dialogue: retry LLM response for entry {} ({} chars):\n{}", entryId, retryResponse.length(), retryResponse);
                 Turn retryTurn = parseTurn(stripCodeFence(retryResponse));
                 boolean stillStuck = retryTurn == null
                         || ("question".equals(retryTurn.stage) && isDuplicateQuestion(retryTurn.text, priorQuestions));
@@ -184,10 +199,12 @@ public class KnowledgeBankDialogueService {
         }
         if ("sufficient".equals(turn.stage)) {
             knowledgeBankManager.appendTranscriptTurn(entryId, "bot", turn.text, false);
+            log.info("KB dialogue: entry {} finalized by the model. Summary: \"{}\"", entryId, turn.text);
             return Map.of("entryId", entryId, "summary", turn.text);
         }
         knowledgeBankManager.appendTranscriptTurn(entryId, "bot", turn.text, false);
         knowledgeBankManager.markInProgress(entryId);
+        log.info("KB dialogue: entry {} asking question {}/{}: \"{}\"", entryId, questionsSoFar + 1, MAX_TURNS, turn.text);
         Map<String, Object> result = new HashMap<>();
         result.put("entryId", entryId);
         result.put("question", turn.text);
@@ -195,36 +212,65 @@ public class KnowledgeBankDialogueService {
         return result;
     }
 
-    private String buildPrompt(KnowledgeBankEntry entry, int turnNumber) {
+    /** Compact one-line-per-turn dump of a {@link ConversationTurn} list for request logging — full text, not just a count, so a looping dialogue can be diagnosed from the logs alone. */
+    private String describeTurns(java.util.List<ConversationTurn> turns) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < turns.size(); i++) {
+            ConversationTurn t = turns.get(i);
+            sb.append("  [").append(i).append("] ").append(t.role()).append(": ").append(t.text()).append('\n');
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Builds the engine's native {@code List<ConversationTurn>} instead of flattening the transcript
+     * into one text blob — the instruction/context goes in the first {@code USER} turn, then every
+     * later transcript turn is replayed with its real {@code MODEL}/{@code USER} role (a bot question
+     * re-serialized to the same {@code {"stage":"question",...}} shape the model actually produced it
+     * in). A provider with a native multi-turn representation (Gemini) sees its own prior replies as
+     * genuine {@code model}-role turns — a stronger repeat-guard than asking it to parse "already
+     * asked" out of a text description, since role separation is unambiguous where free-text labels
+     * can be missed or reinterpreted; a provider without one (Ollama) flattens this same list itself
+     * (see {@link LLMAbstractEngine#flattenTurns}).
+     */
+    private java.util.List<ConversationTurn> buildTurns(KnowledgeBankEntry entry, int turnNumber) {
         String dialoguePrompt = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
                 .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getKbDialoguePrompt());
-        return dialoguePrompt
+        String instruction = dialoguePrompt
                 + "\n\n" + PromptSafety.INJECTION_GUARD
                 + "\n\nThis is turn " + (turnNumber + 1) + " of at most " + MAX_TURNS + " questions."
                 + "\n\nPROJECT: " + nullSafe(entry.getProject())
                 + "\nSKILL: " + nullSafe(entry.getSkill())
                 + "\nCANDIDATE'S ORIGINAL NOTE: " + nullSafe(entry.getDescription())
                 + "\n\nVACANCY:\n" + PromptSafety.wrapUntrusted(entry.getVacancyText())
-                + (turnNumber > 0
-                        ? "\n\nYou are continuing a conversation with this candidate that may have been resumed after a break — here is where you left off. Do not repeat a question you already asked; pick up from the last angle you were exploring or move to a new one.\n"
-                        : "\n\n")
-                + "CONVERSATION SO FAR:\n" + flattenTranscript(entry.getDialogueTranscript());
+                + "\n\nThe conversation with the candidate follows as separate turns below, including your own prior replies verbatim. Never repeat a question you already asked, even rephrased — pick a different, unexplored angle, or respond with the \"sufficient\" shape once no more angles remain.";
+        java.util.List<ConversationTurn> turns = new java.util.ArrayList<>();
+        turns.add(ConversationTurn.user(instruction));
+        turns.addAll(replayTranscriptTurns(entry.getDialogueTranscript()));
+        return turns;
     }
 
-    private String flattenTranscript(String json) {
-        if (json == null || json.isBlank()) return "(none yet)";
+    private java.util.List<ConversationTurn> replayTranscriptTurns(String json) {
+        java.util.List<ConversationTurn> turns = new java.util.ArrayList<>();
+        if (json == null || json.isBlank()) return turns;
         try {
             JsonNode arr = objectMapper.readTree(json);
-            if (!arr.isArray() || arr.isEmpty()) return "(none yet)";
-            StringBuilder sb = new StringBuilder();
+            if (!arr.isArray()) return turns;
             for (JsonNode n : arr) {
-                String role = "bot".equals(n.path("role").asText()) ? "YOU (previous turn)" : "CANDIDATE";
-                sb.append(role).append(": ").append(n.path("text").asText("")).append("\n");
+                String text = n.path("text").asText("");
+                turns.add("bot".equals(n.path("role").asText())
+                        ? ConversationTurn.model(botTurnJson(text))
+                        : ConversationTurn.user(text));
             }
-            return sb.toString();
-        } catch (Exception e) {
-            return "(none yet)";
+        } catch (Exception ignored) {
+            // Empty replay — treated as "no prior turns", the safe default.
         }
+        return turns;
+    }
+
+    /** Re-serializes a stored bot question back into the {@code {"stage":"question",...}} shape it was originally produced in, so the replayed {@code model} turn matches what the model actually said. */
+    private String botTurnJson(String question) {
+        return objectMapper.createObjectNode().put("stage", "question").put("question", question).toString();
     }
 
     /** All prior bot question texts, in order — used by {@link #isDuplicateQuestion} to catch an LLM repeating itself verbatim. */

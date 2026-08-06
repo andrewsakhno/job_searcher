@@ -5,8 +5,14 @@
 //
 // Not tied to any jobId — POST /api/cv-generate/manual enqueues the same way as the per-row flow,
 // but the DONE poll result carries {contentJson, html} directly (see
-// CvGenerationService.enqueueManual); nothing is stored server-side. "Download PDF" re-renders on
-// demand from that same contentJson via POST /api/cv-generate/manual/pdf.
+// CvGenerationService.enqueueManual). "Download PDF" re-renders on demand from that same
+// contentJson via POST /api/cv-generate/manual/pdf.
+//
+// Each generated result is cached server-side keyed by (description, language) — see
+// ManualCvGenerationManager — so re-opening this modal with the same unmodified pasted text (it
+// survives across modal closes via localStorage, see VACANCY_TEXT_STORAGE_KEY below) and pressing
+// Generate again returns the cached CV instantly instead of re-queuing an LLM call. The "Clear"
+// button wipes both the pasted text and its cached result.
 //
 // The preview modal also carries a second "Cover letter" tab: an on-demand cover letter for the
 // same pasted description, generated in the CV's already-selected language (no separate picker) via
@@ -15,6 +21,7 @@
 
 import {
     requestCvGenerateManual, pollCvGenerate, downloadManualCvPdf,
+    getCachedManualCv, clearCachedManualCv,
     requestCoverLetterManual, pollCoverLetter, downloadManualCoverLetterPdf,
     requestCvMatchManual, pollCvMatchManual, upsertKnowledgeBankEntry
 } from './api.js';
@@ -22,6 +29,10 @@ import { escapeHtml, escapeAttr } from './utils.js';
 import { openKnowledgeBankInterviewDialog } from './knowledge-bank-dialog.js';
 
 const LANGUAGES = ['English', 'Polish', 'Russian', 'Ukrainian'];
+
+// Persists the pasted vacancy text across accidental modal closes (backdrop click, Cancel, X) so
+// it isn't lost — cleared only by the explicit "Clear" button, not by closing the modal.
+const VACANCY_TEXT_STORAGE_KEY = 'cvGenManualVacancyText';
 
 function buildModal(id, contentHtml) {
     document.getElementById(id)?.remove();
@@ -53,6 +64,7 @@ function openInputModal() {
                         <button type="button" class="btn btn-outline-info btn-sm ms-auto" id="cvGenManualCheckSkillsBtn">
                             <i class="bi bi-clipboard-check"></i> Check skills
                         </button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="cvGenManualClearBtn">Очистить</button>
                     </div>
                     <div id="cvGenManualSkillsError" class="alert alert-danger py-2 mt-2 d-none"></div>
                     <div id="cvGenManualSkillsPending" class="small text-muted mt-2 d-none">
@@ -75,15 +87,31 @@ function openInputModal() {
                 </div>
             </div>
         </div>`);
+    const textarea = el.querySelector('#cvGenManualText');
+    textarea.value = localStorage.getItem(VACANCY_TEXT_STORAGE_KEY) || '';
+
     const modal = new bootstrap.Modal(el);
     el.querySelector('#cvGenManualStartBtn').addEventListener('click', () => startGeneration(el, modal));
     el.querySelector('#cvGenManualCheckSkillsBtn').addEventListener('click', () => checkSkills(el));
+    el.querySelector('#cvGenManualClearBtn').addEventListener('click', () => {
+        const previousText = textarea.value;
+        const language = el.querySelector('#cvGenManualLanguage').value;
+        textarea.value = '';
+        localStorage.removeItem(VACANCY_TEXT_STORAGE_KEY);
+        textarea.focus();
+        if (previousText.trim()) {
+            clearCachedManualCv(previousText.trim(), language).catch(() => {});
+        }
+    });
     el.querySelector('#cvGenManualSkillsPills').addEventListener('click', (e) => {
         const pill = e.target.closest('.unmatched-skill-pill');
         if (!pill) return;
         openProjectDialog(pill.dataset.skill);
     });
-    el.addEventListener('hidden.bs.modal', () => el.remove());
+    el.addEventListener('hidden.bs.modal', () => {
+        localStorage.setItem(VACANCY_TEXT_STORAGE_KEY, textarea.value);
+        el.remove();
+    });
     modal.show();
     return el;
 }
@@ -153,6 +181,14 @@ async function startGeneration(el, modal) {
     startBtn.disabled = true;
     el.querySelector('#cvGenManualPending').classList.remove('d-none');
     try {
+        // Unchanged pasted text + language previously generated? Skip the LLM queue entirely.
+        const cachedResp = await getCachedManualCv(description, language);
+        if (cachedResp.ok) {
+            const cached = await cachedResp.json();
+            modal.hide();
+            openPreviewModal(cached.contentJson, cached.html, description, language);
+            return;
+        }
         const resp = await requestCvGenerateManual(description, language);
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data.error || 'Status ' + resp.status);

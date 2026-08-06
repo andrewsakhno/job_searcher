@@ -1,8 +1,11 @@
 package com.jobsearcher.android.ai;
 
+import android.util.Log;
+
 import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -36,6 +39,8 @@ import okhttp3.Response;
  * per call is enough.
  */
 public final class GeminiDialogueEngine {
+
+    private static final String TAG = "GeminiDialogueEngine";
 
     /** Hard safety-net cap on follow-up questions per dialogue — mirrors {@code KnowledgeBankDialogueService.MAX_TURNS}. */
     static final int MAX_TURNS = 6;
@@ -100,6 +105,8 @@ public final class GeminiDialogueEngine {
     public TurnResult runTurn(KnowledgeBankEntryEntity entry, String answer, boolean skipped,
                                String apiKey, List<String> models, String freeApiKey, List<String> freeModels,
                                String dialoguePrompt) throws IOException {
+        Log.d(TAG, "runTurn: incoming turn for entry " + entry.id + " (answer="
+            + (answer == null ? "<none>" : "\"" + answer + "\"") + ", skipped=" + skipped + ")");
         String transcript = entry.dialogueTranscript;
         if (answer != null || skipped) {
             String text = skipped ? "[SKIPPED — could not answer]" : answer;
@@ -107,34 +114,110 @@ public final class GeminiDialogueEngine {
         }
 
         int questionsSoFar = countBotTurns(transcript);
+        Log.d(TAG, "runTurn: entry " + entry.id + " transcript so far (" + questionsSoFar + " bot question(s) asked): " + transcript);
         if (questionsSoFar >= MAX_TURNS) {
-            return new TurnResult(false, null, fallbackSummary(entry, transcript), transcript);
+            String summary = fallbackSummary(entry, transcript);
+            Log.d(TAG, "runTurn: hard cap (" + MAX_TURNS + ") reached for entry " + entry.id
+                + ", finalizing deterministically without a further LLM call. Summary: \"" + summary + "\"");
+            return new TurnResult(false, null, summary, transcript);
         }
 
-        String prompt = buildPrompt(entry, questionsSoFar, transcript, dialoguePrompt);
-        String response = callGemini(prompt, buildCascade(freeApiKey, freeModels, apiKey, models));
+        List<ModelKey> cascade = buildCascade(freeApiKey, freeModels, apiKey, models);
+        JSONArray contents = buildContents(entry, questionsSoFar, transcript, dialoguePrompt);
+        Log.d(TAG, "runTurn: LLM request for entry " + entry.id + " (" + contents.length() + " turns, " + cascade.size() + " model(s) in cascade): " + contents);
+        String response = callGemini(contents, cascade);
+        Log.d(TAG, "runTurn: LLM response for entry " + entry.id + " (" + response.length() + " chars): " + response);
 
         Turn turn = parseTurn(stripCodeFence(response));
         if (turn == null) {
-            return new TurnResult(false, null, fallbackSummary(entry, transcript), transcript);
+            String summary = fallbackSummary(entry, transcript);
+            Log.w(TAG, "runTurn: unparseable reply for entry " + entry.id + ", finalizing from transcript instead. Summary: \"" + summary + "\"");
+            return new TurnResult(false, null, summary, transcript);
+        }
+        Log.d(TAG, "runTurn: parsed reply for entry " + entry.id + " -> stage=" + turn.stage + ", text=\"" + turn.text + "\"");
+        if ("question".equals(turn.stage)) {
+            List<String> priorQuestions = priorBotQuestions(transcript);
+            if (isDuplicateQuestion(turn.text, priorQuestions)) {
+                Log.w(TAG, "runTurn: LLM repeated a prior question verbatim for entry " + entry.id + " (\"" + turn.text
+                    + "\"); prior questions were " + priorQuestions + "; retrying once with an explicit correction");
+                // Append the rejected reply as an actual model turn, then correct it as a real user turn —
+                // keeps the retry inside the same native conversation instead of a synthetic text patch.
+                JSONArray retryContents;
+                try {
+                    retryContents = new JSONArray(contents.toString());
+                    retryContents.put(turnObject("model", stripCodeFence(response)));
+                    retryContents.put(turnObject("user", "Your previous reply repeated a question you already asked verbatim: \"" + turn.text
+                        + "\". That is not allowed — pick a different, unexplored angle (with its own example hint), or respond with the \"sufficient\" shape if no more angles remain."));
+                } catch (JSONException e) {
+                    throw new IOException("Failed to build Gemini retry request contents", e);
+                }
+                String retryResponse = callGemini(retryContents, cascade);
+                Log.d(TAG, "runTurn: retry LLM response for entry " + entry.id + " (" + retryResponse.length() + " chars): " + retryResponse);
+                Turn retryTurn = parseTurn(stripCodeFence(retryResponse));
+                boolean stillStuck = retryTurn == null
+                    || ("question".equals(retryTurn.stage) && isDuplicateQuestion(retryTurn.text, priorQuestions));
+                if (stillStuck) {
+                    String summary = fallbackSummary(entry, transcript);
+                    Log.w(TAG, "runTurn: retry still repeated/unparseable for entry " + entry.id
+                        + ", finalizing deterministically instead of resurfacing the same question. Summary: \"" + summary + "\"");
+                    return new TurnResult(false, null, summary, transcript);
+                }
+                turn = retryTurn;
+            }
         }
         if ("sufficient".equals(turn.stage)) {
             transcript = appendTurn(transcript, "bot", turn.text, false);
+            Log.d(TAG, "runTurn: entry " + entry.id + " finalized by the model. Summary: \"" + turn.text + "\"");
             return new TurnResult(false, null, turn.text, transcript);
         }
         transcript = appendTurn(transcript, "bot", turn.text, false);
+        Log.d(TAG, "runTurn: entry " + entry.id + " asking question " + (questionsSoFar + 1) + "/" + MAX_TURNS + ": \"" + turn.text + "\"");
         return new TurnResult(true, turn.text, null, transcript);
     }
 
-    private String buildPrompt(KnowledgeBankEntryEntity entry, int turnNumber, String transcript, String dialoguePrompt) {
-        return dialoguePrompt
+    /**
+     * Builds Gemini's native {@code contents} turn array instead of flattening the transcript into one
+     * text blob — the instruction/context goes in the first {@code user} turn, then every later turn
+     * is replayed with its real {@code model}/{@code user} role (a bot question re-serialized to the
+     * same {@code {"stage":"question",...}} shape the model actually produced it in). Letting the model
+     * see its own prior replies as genuine {@code model}-role turns is a stronger repeat-guard than
+     * asking it to parse "already asked" out of a text description, since role separation is unambiguous
+     * where free-text labels can be missed or reinterpreted.
+     */
+    private JSONArray buildContents(KnowledgeBankEntryEntity entry, int turnNumber, String transcript, String dialoguePrompt) throws IOException {
+        String instruction = dialoguePrompt
             + "\n\n" + INJECTION_GUARD
             + "\n\nThis is turn " + (turnNumber + 1) + " of at most " + MAX_TURNS + " questions."
             + "\n\nPROJECT: " + nullSafe(entry.project)
             + "\nSKILL: " + nullSafe(entry.skill)
             + "\nCANDIDATE'S ORIGINAL NOTE: " + nullSafe(entry.description)
             + "\n\nVACANCY:\n" + wrapUntrusted(entry.vacancyText)
-            + "\n\nCONVERSATION SO FAR:\n" + flattenTranscript(transcript);
+            + "\n\nThe conversation with the candidate follows as separate turns below, including your own prior replies verbatim. Never repeat a question you already asked, even rephrased — pick a different, unexplored angle, or respond with the \"sufficient\" shape once no more angles remain.";
+        try {
+            JSONArray contents = new JSONArray();
+            contents.put(turnObject("user", instruction));
+            JSONArray transcriptArr = readTranscript(transcript);
+            for (int i = 0; i < transcriptArr.length(); i++) {
+                JSONObject n = transcriptArr.optJSONObject(i);
+                if (n == null) continue;
+                boolean isBot = "bot".equals(n.optString("role"));
+                String text = n.optString("text", "");
+                contents.put(turnObject(isBot ? "model" : "user", isBot ? botTurnJson(text) : text));
+            }
+            return contents;
+        } catch (Exception e) {
+            throw new IOException("Failed to build Gemini request contents", e);
+        }
+    }
+
+    /** Re-serializes a stored bot question back into the {@code {"stage":"question",...}} shape it was originally produced in, so the replayed {@code model} turn matches what the model actually said. */
+    private String botTurnJson(String question) throws JSONException {
+        return new JSONObject().put("stage", "question").put("question", question).toString();
+    }
+
+    private JSONObject turnObject(String role, String text) throws JSONException {
+        JSONObject part = new JSONObject().put("text", text);
+        return new JSONObject().put("role", role).put("parts", new JSONArray().put(part));
     }
 
     private String wrapUntrusted(String description) {
@@ -156,11 +239,9 @@ public final class GeminiDialogueEngine {
     }
 
     /** Tries each cascade step in order (free-tier models first, then paid — see {@link #buildCascade}), returning the first successful reply's text. */
-    private String callGemini(String prompt, List<ModelKey> cascade) throws IOException {
+    private String callGemini(JSONArray contents, List<ModelKey> cascade) throws IOException {
         JSONObject body = new JSONObject();
         try {
-            JSONArray parts = new JSONArray().put(new JSONObject().put("text", prompt));
-            JSONArray contents = new JSONArray().put(new JSONObject().put("parts", parts));
             body.put("contents", contents);
         } catch (Exception e) {
             throw new IOException("Failed to build Gemini request body", e);
@@ -175,15 +256,22 @@ public final class GeminiDialogueEngine {
             try (Response response = httpClient.newCall(request).execute()) {
                 if (!response.isSuccessful()) {
                     lastError = new IOException("Gemini " + step.model + " returned HTTP " + response.code());
+                    Log.w(TAG, "callGemini: " + step.model + " returned HTTP " + response.code() + ", trying next model in cascade");
                     continue;
                 }
                 String text = extractText(response.body() != null ? response.body().string() : "");
-                if (text != null) return text;
+                if (text != null) {
+                    Log.d(TAG, "callGemini: " + step.model + " answered successfully");
+                    return text;
+                }
                 lastError = new IOException("Gemini " + step.model + " returned no candidates");
+                Log.w(TAG, "callGemini: " + step.model + " returned no candidates, trying next model in cascade");
             } catch (IOException e) {
                 lastError = e;
+                Log.w(TAG, "callGemini: " + step.model + " call failed, trying next model in cascade", e);
             }
         }
+        Log.e(TAG, "callGemini: entire cascade exhausted (" + cascade.size() + " model(s) tried)", lastError);
         throw lastError != null ? lastError : new IOException("No Gemini models configured");
     }
 
@@ -224,17 +312,30 @@ public final class GeminiDialogueEngine {
         }
     }
 
-    private String flattenTranscript(String json) {
+    /** All prior bot question texts, in order — used by {@link #isDuplicateQuestion} to catch an LLM repeating itself verbatim. Mirrors {@code KnowledgeBankDialogueService#priorBotQuestions}. */
+    private List<String> priorBotQuestions(String json) {
+        List<String> questions = new ArrayList<>();
         JSONArray arr = readTranscript(json);
-        if (arr.length() == 0) return "(none yet)";
-        StringBuilder sb = new StringBuilder();
         for (int i = 0; i < arr.length(); i++) {
             JSONObject n = arr.optJSONObject(i);
-            if (n == null) continue;
-            String role = "bot".equals(n.optString("role")) ? "YOU (previous turn)" : "CANDIDATE";
-            sb.append(role).append(": ").append(n.optString("text", "")).append("\n");
+            if (n != null && "bot".equals(n.optString("role"))) {
+                questions.add(n.optString("text", ""));
+            }
         }
-        return sb.toString();
+        return questions;
+    }
+
+    /** Case/whitespace-insensitive equality against any prior bot question. Mirrors {@code KnowledgeBankDialogueService#isDuplicateQuestion}. */
+    private boolean isDuplicateQuestion(String question, List<String> priorQuestions) {
+        String normalized = normalize(question);
+        for (String prior : priorQuestions) {
+            if (normalized.equals(normalize(prior))) return true;
+        }
+        return false;
+    }
+
+    private String normalize(String s) {
+        return s == null ? "" : s.trim().toLowerCase().replaceAll("\\s+", " ");
     }
 
     private int countBotTurns(String json) {

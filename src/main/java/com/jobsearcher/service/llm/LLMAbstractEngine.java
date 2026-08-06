@@ -71,7 +71,25 @@ public abstract class LLMAbstractEngine {
     protected abstract List<String> configuredModels();
 
     /** Sends the actual request for {@code model} and returns the parsed JSON response body. */
-    protected abstract Map<String, Object> callModel(String model, String prompt) throws Exception;
+    protected abstract Map<String, Object> callModel(String model, List<ConversationTurn> turns) throws Exception;
+
+    /**
+     * Flattens a multi-turn conversation into one prompt string, for a provider whose call has no
+     * native multi-turn equivalent (see {@link LLMOllamaEngine#callModel}). A single-turn list — what
+     * every existing one-shot caller builds — round-trips to exactly that turn's text unchanged, so
+     * this changes nothing for a provider that never receives more than one turn.
+     */
+    protected static String flattenTurns(List<ConversationTurn> turns) {
+        if (turns.size() == 1) {
+            return turns.get(0).text();
+        }
+        StringBuilder sb = new StringBuilder(turns.get(0).text());
+        for (int i = 1; i < turns.size(); i++) {
+            ConversationTurn t = turns.get(i);
+            sb.append("\n\n").append(t.role() == ConversationTurn.Role.MODEL ? "YOU (previous turn): " : "CANDIDATE: ").append(t.text());
+        }
+        return sb.toString();
+    }
 
     /** Pulls the model's answer text out of {@link #callModel}'s response. */
     protected abstract String extractText(Map<String, Object> response);
@@ -88,12 +106,20 @@ public abstract class LLMAbstractEngine {
      * Called on every retryable failure, before the normal same-model-retry/step-down handling — lets
      * a subclass force an immediate jump to a different cascade level instead of that normal handling
      * (skipping any further retries/backoff on the current level and every level in between). Default:
-     * no override ({@code -1}). {@link LLMGeminiEngine} uses this so a genuine 429 from a free-tier
-     * model jumps straight to the first paid model instead of retrying/stepping through the rest of
-     * the free tier — a free-tier 429 means that key's quota is genuinely exhausted, not a transient
-     * blip worth waiting out.
+     * no override ({@code -1}). {@link LLMGeminiEngine} uses this so a free-tier model jumps straight
+     * to the first paid model instead of retrying/stepping through the rest of the free tier — on a
+     * genuine 429 (quota genuinely exhausted), a 503 (provider says it's overloaded right now), or two
+     * {@code consecutiveSameReasonFailures} of the same kind in a row (a single connect/read timeout
+     * can be a one-off blip, but two straight is treated as the free endpoint being unreachable) — none
+     * of those are worth waiting out the free tier's own backoff for.
+     *
+     * @param consecutiveSameReasonFailures how many failures in a row on this model (including this
+     *                                       one) {@link #describeFailure} classified the same way —
+     *                                       reset to 1 whenever the reason changes or the cascade
+     *                                       moves to a different model.
      */
-    protected int forceLevelOnFailure(String model, Throwable e, List<String> models, int currentLevel) {
+    protected int forceLevelOnFailure(String model, Throwable e, List<String> models, int currentLevel,
+                                       int consecutiveSameReasonFailures) {
         return -1;
     }
 
@@ -225,7 +251,7 @@ public abstract class LLMAbstractEngine {
      * returning the extracted answer text. Starts the cascade on the heaviest configured model.
      */
     public final String submit(String prompt) throws Exception {
-        return runOnLane(() -> runCascade(prompt, null, false)).text();
+        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), null, false)).text();
     }
 
     /**
@@ -246,7 +272,7 @@ public abstract class LLMAbstractEngine {
      * starting point, reusing {@link #runCascade}'s existing step logic unchanged.
      */
     public final String submitPreferLightest(String prompt) throws Exception {
-        return runOnLane(() -> runCascade(prompt, null, true)).text();
+        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), null, true)).text();
     }
 
     /**
@@ -261,7 +287,7 @@ public abstract class LLMAbstractEngine {
 
     /** Same as {@link #submitFrom(String, String)} but falls back to {@code preferLightest} (see {@link #submitPreferLightest}) instead of always the heaviest model when {@code preferredModel} is blank or not currently configured — used by EMAIL_CLASSIFY's model override, which otherwise prefers the lightest model. */
     public final String submitFrom(String prompt, String preferredModel, boolean preferLightest) throws Exception {
-        return runOnLane(() -> runCascade(prompt, preferredModel, preferLightest)).text();
+        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), preferredModel, preferLightest)).text();
     }
 
     /**
@@ -272,7 +298,23 @@ public abstract class LLMAbstractEngine {
      * moved, which is exactly the case a fine-tuning dataset must not get wrong.
      */
     public final LlmAnswer submitFromWithModel(String prompt, String preferredModel) throws Exception {
-        return runOnLane(() -> runCascade(prompt, preferredModel, false));
+        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), preferredModel, false));
+    }
+
+    /**
+     * Multi-turn analogue of {@link #submitFrom(String, String)} — same cascade/backoff/model-selection
+     * semantics, but the provider sees genuine conversation turns ({@link ConversationTurn}) rather than
+     * one flattened prompt, when it has a native way to represent that (see {@link LLMGeminiEngine});
+     * providers without one flatten the list themselves ({@link #flattenTurns}). Used by the Knowledge
+     * Bank AI-assistant dialogue, the only currently multi-turn caller.
+     */
+    public final String submitFrom(List<ConversationTurn> turns, String preferredModel) throws Exception {
+        return runOnLane(() -> runCascade(turns, preferredModel, false)).text();
+    }
+
+    /** Multi-turn analogue of {@link #submitFromWithModel(String, String)} — see {@link #submitFrom(List, String)}. */
+    public final LlmAnswer submitFromWithModel(List<ConversationTurn> turns, String preferredModel) throws Exception {
+        return runOnLane(() -> runCascade(turns, preferredModel, false));
     }
 
     private interface CascadeCall {
@@ -299,7 +341,7 @@ public abstract class LLMAbstractEngine {
      *                       stepping through the remaining models, the final probe once the starting
      *                       direction's models are exhausted) is unchanged either way.
      */
-    private LlmAnswer runCascade(String prompt, String preferredModel, boolean preferLightest) throws Exception {
+    private LlmAnswer runCascade(List<ConversationTurn> turns, String preferredModel, boolean preferLightest) throws Exception {
         List<String> models = configuredModels();
         if (models.isEmpty()) {
             throw new IllegalStateException("No model configured for " + getProviderId());
@@ -312,25 +354,33 @@ public abstract class LLMAbstractEngine {
             level = preferLightest ? models.size() - 1 : 0;
         }
         int attemptsOnCurrentModel = 0;
+        int consecutiveSameReasonFailures = 0;
+        String lastFailureReason = null;
         boolean triedFallbackProbe = false;
         while (true) {
             String model = models.get(level);
             Lane lane = laneFor(model);
             try {
-                Map<String, Object> response = lane.callAttempt(() -> callModel(model, prompt));
+                Map<String, Object> response = lane.callAttempt(() -> callModel(model, turns));
                 onModelSucceeded(model);
                 return new LlmAnswer(extractText(response), model);
             } catch (Exception e) {
                 onModelFailed(model, e);
                 if (!isRetryable(e)) throw e;
 
-                int forcedLevel = forceLevelOnFailure(model, e, models, level);
+                String reason = describeFailure(e);
+                consecutiveSameReasonFailures = reason.equals(lastFailureReason) ? consecutiveSameReasonFailures + 1 : 1;
+                lastFailureReason = reason;
+
+                int forcedLevel = forceLevelOnFailure(model, e, models, level, consecutiveSameReasonFailures);
                 if (forcedLevel >= 0 && forcedLevel < models.size() && forcedLevel != level) {
                     lane.resetToBase();
                     attemptsOnCurrentModel = 0;
+                    consecutiveSameReasonFailures = 0;
+                    lastFailureReason = null;
                     level = forcedLevel;
                     log.warn("{}: call failed on model {} ({}); jumping straight to {} instead of retrying/stepping through the rest of the cascade.",
-                            getProviderId(), model, describeFailure(e), models.get(level));
+                            getProviderId(), model, reason, models.get(level));
                     continue;
                 }
 
@@ -342,7 +392,6 @@ public abstract class LLMAbstractEngine {
                 attemptsOnCurrentModel++;
                 long maxAttempts = getMaxAttemptsPerModel(model);
                 if (attemptsOnCurrentModel < maxAttempts) {
-                    String reason = describeFailure(e);
                     long waitSecs = lane.onFailureBackoff(reason);
                     log.warn("{}: call failed on model {} (attempt {}/{}); backing off {}s before retry. {}",
                             getProviderId(), model, attemptsOnCurrentModel, maxAttempts, waitSecs, reason);
@@ -350,6 +399,8 @@ public abstract class LLMAbstractEngine {
                 }
 
                 attemptsOnCurrentModel = 0;
+                consecutiveSameReasonFailures = 0;
+                lastFailureReason = null;
                 lane.resetToBase();
                 if (level < models.size() - 1) {
                     level++;

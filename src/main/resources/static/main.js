@@ -1,6 +1,6 @@
 // Main initialization and event handlers
 
-import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, setMarked, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies, apiFetch } from './api.js';
+import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, setMarked, startFlow, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies, apiFetch } from './api.js';
 import { adaptPagination, renderJobRow } from './utils.js';
 import { initNotes } from './notes.js';
 import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initColumnFilters, initFilterPopups } from './filters.js';
@@ -113,6 +113,34 @@ function initMarkButtons() {
             btn.textContent = newMarked ? 'Unmark' : 'Mark';
         } catch (e) {
             alert('Failed to update marked state: ' + e.message);
+        }
+    });
+}
+
+// Kicks off the Chrome extension's auto-apply flow: remembers the vacancy server-side, then hands
+// off to content.js via a bubbling DOM event — the page never talks to the extension directly, so
+// it works identically whether or not the extension is installed (the event just goes unheard).
+function initFlowButtons() {
+    document.addEventListener('click', async (e) => {
+        const btn = e.target.closest('.flow-btn');
+        if (!btn) return;
+
+        const jobId = btn.dataset.id;
+        const row = document.getElementById('row-' + jobId);
+        try {
+            const resp = await startFlow(jobId);
+            if (!resp.ok) throw new Error('Status ' + resp.status);
+
+            btn.textContent = 'IN_PROGRESS';
+            btn.classList.remove('btn-outline-primary', 'btn-warning', 'btn-success');
+            btn.classList.add('btn-outline-primary');
+
+            row.dispatchEvent(new CustomEvent('job-searcher-flow-start', {
+                bubbles: true,
+                detail: { jobId, url: row.dataset.url }
+            }));
+        } catch (e) {
+            alert('Failed to start flow: ' + e.message);
         }
     });
 }
@@ -283,7 +311,8 @@ function initRefreshButtons() {
                     ctx?.needsInputCvJobIds    ?? new Set(),
                     ctx?.coverLetterJobIds           ?? new Set(),
                     ctx?.errorCoverLetterJobIds      ?? new Set(),
-                    ctx?.atsWarningCoverLetterJobIds ?? new Set()
+                    ctx?.atsWarningCoverLetterJobIds ?? new Set(),
+                    ctx?.appliedCompanies            ?? new Set()
                 );
                 existingRow.replaceWith(newRow);
             }
@@ -354,6 +383,7 @@ document.addEventListener('DOMContentLoaded', function () {
     initApplyButtons();
     initDeleteButtons();
     initMarkButtons();
+    initFlowButtons();
     initRefreshButtons();
     initCompactButton();
 

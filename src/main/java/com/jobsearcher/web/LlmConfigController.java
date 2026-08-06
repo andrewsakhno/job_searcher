@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -140,8 +141,8 @@ public class LlmConfigController {
             response.put("unavailableModels", gemini.unavailablePaidModels());
             response.put("rateLimitIntervalSecs", engine.getIntervalSecs());
             response.put("maxAttempts", longProperty(RateLimiterService.QUOTA_MAX_ATTEMPTS_KEY, RateLimiterService.DEFAULT_QUOTA_MAX_ATTEMPTS));
-            response.put("effectiveIntervalSecs", gemini.getEffectiveIntervalSecs(gemini.configuredPaidModels()));
-            response.put("backoffReason", gemini.getBackoffReason(gemini.configuredPaidModels()));
+            response.put("effectiveIntervalSecs", gemini.getEffectiveIntervalSecs(gemini.paidCascadeModels()));
+            response.put("backoffReason", gemini.getBackoffReason(gemini.paidCascadeModels()));
         } else {
             LLMOllamaEngine ollama = (LLMOllamaEngine) engine;
             response.put("baseUrl", ollama.currentBaseUrl());
@@ -286,13 +287,23 @@ public class LlmConfigController {
         String key = MODEL_OVERRIDE_KEYS.get(type);
         if (key == null) return ResponseEntity.badRequest().build();
 
-        // "free" is display-only (whether to show a "(free)" suffix in the dropdown) — the composite
-        // value is still just "GEMINI|<model>" either way, since which key a call actually uses is
-        // resolved at call time by LLMGeminiEngine#isFreeModel, not by anything stored in the override.
+        // GEMINI models are deduplicated by name across the free/paid tiers — the override picks a MODEL,
+        // not a tier: which key a call actually uses is resolved at call time by LLMGeminiEngine#isFreeModel
+        // (never by anything stored in the override), and free/paid are meant to be the same model under the
+        // same name, just with independent keys/rate limits. A name configured in only ONE of the two tiers
+        // is flagged "mismatched" so `/llm-config` can highlight it red — that pairing is presumably
+        // incomplete, not intentional.
+        List<String> freeGeminiModels = modelsFromCsv(LLMGeminiEngine.FREE_MODELS_KEY);
+        List<String> paidGeminiModels = modelsFromCsv(LLMGeminiEngine.MODELS_KEY);
+        LinkedHashSet<String> geminiModelNames = new LinkedHashSet<>(freeGeminiModels);
+        geminiModelNames.addAll(paidGeminiModels);
+
         List<Map<String, String>> models = new ArrayList<>();
-        modelsFromCsv(LLMGeminiEngine.FREE_MODELS_KEY).forEach(m -> models.add(Map.of("provider", "GEMINI", "model", m, "free", "true")));
-        modelsFromCsv(LLMGeminiEngine.MODELS_KEY).forEach(m -> models.add(Map.of("provider", "GEMINI", "model", m, "free", "false")));
-        modelsFromCsv(LLMOllamaEngine.MODELS_KEY).forEach(m -> models.add(Map.of("provider", "OLLAMA", "model", m, "free", "false")));
+        geminiModelNames.forEach(m -> {
+            boolean mismatched = freeGeminiModels.contains(m) != paidGeminiModels.contains(m);
+            models.add(Map.of("provider", "GEMINI", "model", m, "mismatched", String.valueOf(mismatched)));
+        });
+        modelsFromCsv(LLMOllamaEngine.MODELS_KEY).forEach(m -> models.add(Map.of("provider", "OLLAMA", "model", m, "mismatched", "false")));
 
         String currentValue = key.endsWith("_model_override")
                 ? modelOverrideManager.findValueByKey(key).orElse("")

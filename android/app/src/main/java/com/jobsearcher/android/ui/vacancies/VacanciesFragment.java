@@ -52,8 +52,10 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -109,6 +111,10 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
 
     private List<VacancyEntity> rawVacancies = new ArrayList<>();
     private List<FilterEntryEntity> filterEntries = new ArrayList<>();
+    // Lowercased companies with at least one applied vacancy, mirrors the webapp's
+    // appliedCompanies set — used to flag "you already applied to this company" on other
+    // still-open rows from the same company (see VacancyAdapter's dashed company pill).
+    private Set<String> appliedCompanies = new HashSet<>();
 
     @Nullable
     @Override
@@ -194,8 +200,11 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     private void reloadWithKeyword(String keyword) {
         dbExecutor.execute(() -> {
             List<VacancyEntity> vacancies = db.vacancyDao().searchOnce(keyword);
+            Set<String> applied = new HashSet<>(db.vacancyDao().findAppliedCompaniesLower());
             runOnUi(() -> {
                 rawVacancies = vacancies != null ? vacancies : new ArrayList<>();
+                appliedCompanies = applied;
+                adapter.setAppliedCompanies(appliedCompanies);
                 recompute();
             });
         });
@@ -278,8 +287,11 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         dbExecutor.execute(() -> {
             db.vacancyDao().applyVacancy(vacancy.jobId, nowIso);
             List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);
+            Set<String> applied = new HashSet<>(db.vacancyDao().findAppliedCompaniesLower());
             runOnUi(() -> {
                 rawVacancies = updated != null ? updated : new ArrayList<>();
+                appliedCompanies = applied;
+                adapter.setAppliedCompanies(appliedCompanies);
                 recompute();
             });
         });

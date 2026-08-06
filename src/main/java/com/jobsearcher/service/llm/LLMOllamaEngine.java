@@ -73,12 +73,18 @@ public class LLMOllamaEngine extends LLMAbstractEngine {
                 .toList();
     }
 
+    /**
+     * {@code /api/generate} has no multi-turn equivalent, so a multi-turn conversation is flattened
+     * into one prompt string via {@link #flattenTurns} — a single-turn list (every one-shot caller,
+     * plus this is also this app's stateless-per-vacancy-scoring-call convention, deliberately kept
+     * that way) round-trips to exactly the same request as before.
+     */
     @Override
-    protected Map<String, Object> callModel(String model, String prompt) throws Exception {
+    protected Map<String, Object> callModel(String model, List<ConversationTurn> turns) throws Exception {
         String url = currentBaseUrl() + "/api/generate";
         Map<String, Object> requestBody = Map.of(
                 "model", model,
-                "prompt", prompt,
+                "prompt", flattenTurns(turns),
                 "stream", false,
                 "format", "json"
         );

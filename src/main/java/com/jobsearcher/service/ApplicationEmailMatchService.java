@@ -2,10 +2,13 @@ package com.jobsearcher.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.JobApplicationEmailMatchManager;
+import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.KnowledgeBankManager;
 import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.JobApplicationEmailMatch;
+import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
@@ -71,6 +74,9 @@ public class ApplicationEmailMatchService {
     /** Per-request-type model override for email classification — {@code "PROVIDER|MODEL"} composite (see {@link RateLimiterService#splitModelOverride}), resolved and fixed into the queue payload at enqueue time. */
     public static final String MODEL_OVERRIDE_KEY = "email_classify_model_override";
 
+    /** `js_properties` key holding the email-classification prompt text — user-editable on `/prompts`, falling back to {@code default-values.yml}'s {@code email_classify_prompt} ({@link DefaultValuesConfig#getEmailClassifyPrompt()}) when unset/blank. */
+    public static final String PROMPT_KEY = "email_classify_prompt";
+
     /** Same fence-stripping as {@code CvMatchService}/{@code CvGenerationService} — models sometimes wrap JSON in ```. */
     private static final Pattern CODE_FENCE = Pattern.compile("```(?:json)?\\s*([\\s\\S]*?)\\s*```");
 
@@ -92,16 +98,22 @@ public class ApplicationEmailMatchService {
     private final JobApplicationEmailMatchManager matchManager;
     private final KnowledgeBankManager knowledgeBankManager;
     private final ModelOverrideManager modelOverrideManager;
+    private final JsPropertyManager jsPropertyManager;
+    private final DefaultValuesConfig defaultValuesConfig;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public ApplicationEmailMatchService(RateLimiterService rateLimiterService,
                                         JobApplicationEmailMatchManager matchManager,
                                         KnowledgeBankManager knowledgeBankManager,
-                                        ModelOverrideManager modelOverrideManager) {
+                                        ModelOverrideManager modelOverrideManager,
+                                        JsPropertyManager jsPropertyManager,
+                                        DefaultValuesConfig defaultValuesConfig) {
         this.rateLimiterService = rateLimiterService;
         this.matchManager = matchManager;
         this.knowledgeBankManager = knowledgeBankManager;
         this.modelOverrideManager = modelOverrideManager;
+        this.jsPropertyManager = jsPropertyManager;
+        this.defaultValuesConfig = defaultValuesConfig;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.EMAIL_CLASSIFY, this::runClassify);
     }
 
@@ -322,13 +334,9 @@ public class ApplicationEmailMatchService {
         // CV generation are relevant to how the candidate positioned themselves for this application.
         String clarificationsBlock = clarificationsBlock(
                 knowledgeBankManager.findByJobId(match.getJobId()));
-        String prompt = "You classify an email a job applicant received in reply to a job application. "
-                + "Classify it as exactly one of: INTERVIEW (an invitation to an interview, call, or next "
-                + "stage), REJECTION (the application was declined), or OTHER (anything else — auto-reply, "
-                + "acknowledgement, unrelated mail, newsletter, etc.). "
-                + "Respond with ONLY a JSON object of the form "
-                + "{\"classification\": \"INTERVIEW|REJECTION|OTHER\", \"reason\": \"<one short line>\"}. "
-                + "No prose, no code fences.\n\n"
+        String basePrompt = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
+                .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getEmailClassifyPrompt());
+        String prompt = basePrompt + "\n\n"
                 + PromptSafety.INJECTION_GUARD
                 + clarificationsBlock
                 + "\n\nEMAIL:\n" + PromptSafety.wrapUntrusted(

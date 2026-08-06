@@ -25,6 +25,8 @@ import java.util.Map;
  *   <li>{@code cv_generate_clarification_prompt} — the CV-generation "I can't map this skill" clarification contract</li>
  *   <li>{@code kb_dialogue_prompt} — the Knowledge Bank AI assistant's dialogue prompt</li>
  *   <li>{@code kb_quiz_prompt} — the Knowledge Bank AI assistant's post-training reinforcement-quiz prompt (Android {@code LEARNT} queue only)</li>
+ *   <li>{@code email_classify_prompt} — the applications-inbox email classification prompt</li>
+ *   <li>{@code kb_combine_prompt} — the Knowledge Bank "Combine" merge prompt</li>
  * </ul>
  */
 @Component
@@ -41,6 +43,8 @@ public class DefaultValuesConfig {
     private String cvGenerateClarificationPrompt = "";
     private String kbDialoguePrompt = "";
     private String kbQuizPrompt = "";
+    private String emailClassifyPrompt = "";
+    private String kbCombinePrompt = "";
 
     public DefaultValuesConfig(@Value("classpath:default-values.yml") Resource resource) {
         try {
@@ -60,6 +64,8 @@ public class DefaultValuesConfig {
                 cvGenerateClarificationPrompt = String.valueOf(data.getOrDefault("cv_generate_clarification_prompt", ""));
                 kbDialoguePrompt = String.valueOf(data.getOrDefault("kb_dialogue_prompt", ""));
                 kbQuizPrompt = String.valueOf(data.getOrDefault("kb_quiz_prompt", ""));
+                emailClassifyPrompt = String.valueOf(data.getOrDefault("email_classify_prompt", ""));
+                kbCombinePrompt = String.valueOf(data.getOrDefault("kb_combine_prompt", ""));
             }
         } catch (Exception e) {
             log.error("Error loading default-values.yml", e);
@@ -100,5 +106,13 @@ public class DefaultValuesConfig {
 
     public String getKbQuizPrompt() {
         return kbQuizPrompt;
+    }
+
+    public String getEmailClassifyPrompt() {
+        return emailClassifyPrompt;
+    }
+
+    public String getKbCombinePrompt() {
+        return kbCombinePrompt;
     }
 }

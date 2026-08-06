@@ -99,6 +99,7 @@
     <string name="toast_reload_failed">Reload failed — try again</string>
     <string name="status_applied">Applied</string>
     <string name="status_dismissed">Dismissed</string>
+    <string name="applied_company_tooltip">You already applied to a vacancy at this company</string>
     <string name="cv_match_matches_label">Matches</string>
     <string name="cv_match_differences_label">Differences</string>
     <string name="cv_match_dialog_title">CV match: %1$d%%</string>
@@ -127,6 +128,8 @@
     <string name="delete_note_desc">Delete note</string>
     <string name="fab_add_note_desc">Add note</string>
 
+    <string name="settings_share_log_button">Share log</string>
+    <string name="toast_log_shared">Log uploaded — download it from the webapp\'s "Device log" link</string>
     <string name="settings_language_label">App language</string>
     <string name="settings_swipe_label">Dismiss swipe direction</string>
     <string name="settings_swipe_left">Swipe left</string>

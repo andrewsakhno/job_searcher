@@ -7,17 +7,32 @@ import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Spinner;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 
 import com.jobsearcher.android.R;
+import com.jobsearcher.android.network.SyncApiService;
+import com.jobsearcher.android.network.SyncManager;
 import com.jobsearcher.android.prefs.SyncPreferences;
+import com.jobsearcher.android.util.LogExporter;
+
+import java.io.File;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import okhttp3.MediaType;
+import okhttp3.MultipartBody;
+import okhttp3.RequestBody;
+import retrofit2.Response;
 
 public class SettingsFragment extends Fragment {
 
     private SyncPreferences prefs;
+    private SyncManager syncManager;
+    private ExecutorService networkExecutor;
 
     @Nullable
     @Override
@@ -30,9 +45,58 @@ public class SettingsFragment extends Fragment {
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         prefs = new SyncPreferences(requireContext());
+        syncManager = new SyncManager(requireContext());
+        networkExecutor = Executors.newSingleThreadExecutor();
 
         setupLanguageSpinner(view.findViewById(R.id.spinner_language));
         setupSwipeDirectionSpinner(view.findViewById(R.id.spinner_swipe_direction));
+        setupShareLogButton(view.findViewById(R.id.btn_share_log));
+    }
+
+    @Override
+    public void onDestroyView() {
+        super.onDestroyView();
+        networkExecutor.shutdownNow();
+    }
+
+    /** Captures this app's logcat and uploads it to the webapp's sync port, where it becomes downloadable in a browser at {@code /device-log}. */
+    private void setupShareLogButton(View button) {
+        button.setOnClickListener(v -> networkExecutor.execute(() -> {
+            String host = syncManager.resolveHost();
+            if (host == null) {
+                toastOnUi(getString(R.string.toast_webapp_unreachable));
+                return;
+            }
+            try {
+                File logFile = LogExporter.exportToCacheFile(requireContext());
+                RequestBody fileBody = RequestBody.create(logFile, MediaType.parse("text/plain"));
+                MultipartBody.Part part = MultipartBody.Part.createFormData("file", logFile.getName(), fileBody);
+                SyncApiService api = syncManager.apiFor(host);
+                Response<Void> resp = api.uploadLog(part).execute();
+                if (resp.isSuccessful()) {
+                    LogExporter.clearLogcatBuffer();
+                    logFile.delete();
+                    toastOnUi(getString(R.string.toast_log_shared));
+                } else {
+                    toastOnUi(getString(R.string.toast_webapp_error_code, resp.code()));
+                }
+            } catch (Exception e) {
+                toastOnUi(getString(R.string.toast_error_generic, e.getMessage()));
+            }
+        }));
+    }
+
+    private void runOnUi(Runnable r) {
+        if (!isAdded()) return;
+        requireActivity().runOnUiThread(() -> {
+            if (isAdded()) r.run();
+        });
+    }
+
+    private void toastOnUi(String message) {
+        runOnUi(() -> {
+            if (getContext() != null) Toast.makeText(getContext(), message, Toast.LENGTH_LONG).show();
+        });
     }
 
     /** Changing this restarts the Activity (via attachBaseContext) so every resource resolves against the new locale. */
