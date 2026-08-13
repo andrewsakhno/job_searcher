@@ -19,7 +19,7 @@ public interface JobScraper {
     /**
      * True if this scraper can fetch a single-job description directly from the given URL,
      * regardless of which scraper originally discovered the posting. Used as a fallback by
-     * {@code CvMatchService.refreshBeforeScore} when an aggregator (e.g. FreeHire) surfaces a
+     * {@code VacancyDescriptionRefresher} when an aggregator (e.g. FreeHire) surfaces a
      * job whose own API has no description text, but whose URL points to a site this app
      * scrapes directly (e.g. NoFluffJobs) and can pull the real description from.
      */

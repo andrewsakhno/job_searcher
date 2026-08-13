@@ -33,6 +33,9 @@
             <button class="nav-link" id="tab-btn-cvmatchmanual" data-bs-toggle="tab" data-bs-target="#tab-cvmatchmanual" type="button" role="tab">CV Match (manual paste)</button>
         </li>
         <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-deviation" data-bs-toggle="tab" data-bs-target="#tab-deviation" type="button" role="tab">Vacancy Deviation</button>
+        </li>
+        <li class="nav-item" role="presentation">
             <button class="nav-link" id="tab-btn-cvgenerate" data-bs-toggle="tab" data-bs-target="#tab-cvgenerate" type="button" role="tab">CV Generation</button>
         </li>
         <li class="nav-item" role="presentation">
@@ -46,6 +49,12 @@
         </li>
         <li class="nav-item" role="presentation">
             <button class="nav-link" id="tab-btn-kbcombine" data-bs-toggle="tab" data-bs-target="#tab-kbcombine" type="button" role="tab">KB Combine</button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-linkedinchat" data-bs-toggle="tab" data-bs-target="#tab-linkedinchat" type="button" role="tab">LinkedIn Chat Reply</button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-browseragent" data-bs-toggle="tab" data-bs-target="#tab-browseragent" type="button" role="tab">Browser Agent</button>
         </li>
         <li class="nav-item" role="presentation">
             <button class="nav-link" id="tab-btn-translate" data-bs-toggle="tab" data-bs-target="#tab-translate" type="button" role="tab">Translate</button>
@@ -121,6 +130,28 @@
             </button>
             <button id="resetCvMatchManualPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
             <span id="saveCvMatchManualSettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-deviation" role="tabpanel">
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">Vacancy Deviation — prompt</h5>
+            <p class="text-muted small">
+                Used by the "%" pill in the vacancies table's Company column (shown once you've already applied
+                to that company) — compares the current vacancy against your prior application(s) there.
+            </p>
+            <div class="mb-3">
+                <label class="form-label small text-muted">Prompt used to compare a vacancy against prior applications at the same company</label>
+                <textarea id="vacancyDeviationPrompt" class="form-control" rows="8"></textarea>
+            </div>
+            <button id="saveVacancyDeviationSettingsBtn" class="btn btn-success">
+                <span id="saveVacancyDeviationSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetVacancyDeviationPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveVacancyDeviationSettingsMsg" class="small ms-2"></span>
         </div>
     </div>
     </div>
@@ -307,6 +338,103 @@
             </button>
             <button id="resetKbCombinePromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
             <span id="saveKbCombineSettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-linkedinchat" role="tabpanel">
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">LinkedIn Chat Reply — prompt</h5>
+            <p class="text-muted small">
+                Used by the Chrome extension's "LinkedIn Assistant" side panel ("Suggest reply" button) to draft
+                the candidate's next reply in a live LinkedIn messaging conversation. The master CV and the
+                scraped conversation transcript are appended automatically.
+            </p>
+            <div class="mb-3">
+                <textarea id="linkedinChatPrompt" class="form-control" rows="10"></textarea>
+                <div class="form-text">The prompt must keep instructing the model to answer with the exact <code>{"reply": "..."}</code> JSON schema — the panel can't parse anything else.</div>
+            </div>
+            <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" id="linkedinAutoAnswerEnabled">
+                <label class="form-check-label" for="linkedinAutoAnswerEnabled">
+                    Allow auto answers
+                    <span class="form-text d-block">
+                        When on, LinkedIn Auto-Check clicks Send by itself on a confident drafted reply it
+                        already inserted, once the timeout below elapses with no candidate action. Off by
+                        default — Auto-Check only inserts, the candidate always reviews and sends manually.
+                    </span>
+                </label>
+            </div>
+            <div class="mb-3">
+                <label for="linkedinAutoSendTimeoutSeconds" class="form-label">Auto-send timeout (seconds)</label>
+                <input type="number" min="1" step="1" class="form-control" style="max-width: 160px"
+                       id="linkedinAutoSendTimeoutSeconds">
+                <div class="form-text">Checked on the extension's existing 1-minute draft-poll tick, so the actual delay may run up to a minute longer than this value.</div>
+            </div>
+            <button id="saveLinkedinChatSettingsBtn" class="btn btn-success">
+                <span id="saveLinkedinChatSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetLinkedinChatPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveLinkedinChatSettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">LinkedIn Chat Reply — known response policies</h5>
+            <p class="text-muted small">
+                Recurring recruiter situations and how you actually want them handled — folded into every
+                reply-drafting request. Match the SITUATION by meaning (the real message will rarely use the
+                same words), not literal text; GUIDANCE is the intended meaning to convey, phrased freshly
+                each time rather than repeated verbatim. Example: SITUATION "asks for a phone number to keep
+                talking off-platform" → GUIDANCE "politely decline, we haven't agreed yet to move to a call".
+            </p>
+            <table class="table table-sm align-middle" id="linkedinReplyRulesTable">
+                <thead>
+                    <tr>
+                        <th style="width: 40%">Situation</th>
+                        <th style="width: 45%">Guidance</th>
+                        <th style="width: 15%"></th>
+                    </tr>
+                </thead>
+                <tbody id="linkedinReplyRulesBody"></tbody>
+            </table>
+            <div class="row g-2 align-items-start">
+                <div class="col-5">
+                    <textarea id="linkedinReplyRuleSituation" class="form-control" rows="2" placeholder="Situation, e.g. asks for a phone number to keep talking off-platform"></textarea>
+                </div>
+                <div class="col-5">
+                    <textarea id="linkedinReplyRuleGuidance" class="form-control" rows="2" placeholder="Guidance, e.g. politely decline, we haven't agreed yet to move to a call"></textarea>
+                </div>
+                <div class="col-2">
+                    <button id="addLinkedinReplyRuleBtn" class="btn btn-success w-100">Добавить</button>
+                </div>
+            </div>
+            <span id="linkedinReplyRulesMsg" class="small ms-2"></span>
+        </div>
+    </div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-browseragent" role="tabpanel">
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">Browser Agent — prompt</h5>
+            <p class="text-muted small">
+                Used by the Chrome extension's goal-directed "Browser Agent" side panel to decide the single
+                next low-level action (click/type/scroll/navigate/wait/done) on whatever page is open, given
+                the candidate's goal and the page's visible elements.
+            </p>
+            <div class="mb-3">
+                <textarea id="browserAgentPrompt" class="form-control" rows="10"></textarea>
+                <div class="form-text">The prompt must keep instructing the model to answer with the exact action JSON schema (<code>type</code>/<code>targetId</code>/<code>value</code>/<code>reason</code>/<code>risky</code>) — the extension can't parse anything else. It must also keep marking sends/submits/connects/payments as <code>"risky": true</code>, since those always pause for the candidate's approval before executing regardless of this flag.</div>
+            </div>
+            <button id="saveBrowserAgentSettingsBtn" class="btn btn-success">
+                <span id="saveBrowserAgentSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetBrowserAgentPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveBrowserAgentSettingsMsg" class="small ms-2"></span>
         </div>
     </div>
     </div>

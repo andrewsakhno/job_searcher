@@ -14,6 +14,8 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.JoinTable;
+import jakarta.persistence.ManyToMany;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import org.hibernate.annotations.BatchSize;
@@ -45,7 +47,7 @@ public class ArchivedJobPosting {
     @CollectionTable(name = "archived_vacancy_locations",
                      joinColumns = @JoinColumn(name = "job_id"),
                      indexes = @Index(name = "idx_avl_job_id", columnList = "job_id"))
-    @Column(name = "location")
+    @Column(name = "location", length = JobPosting.MAX_LOCATION_LENGTH)
     @BatchSize(size = 50)
     private List<String> locations = new ArrayList<>();
 
@@ -55,13 +57,22 @@ public class ArchivedJobPosting {
     private String source;
     private String salary;
 
-    @ElementCollection(fetch = FetchType.EAGER)
-    @CollectionTable(name = "archived_vacancy_skills",
-                     joinColumns = @JoinColumn(name = "job_id"),
-                     indexes = @Index(name = "idx_avs_job_id", columnList = "job_id"))
-    @Column(name = "skill")
+    /** See {@link JobPosting#getSkillEntities()} — same {@link Skill} rows, reused rather than re-resolved on archive/restore. */
+    @ManyToMany(fetch = FetchType.EAGER)
+    @JoinTable(name = "archived_vacancy_skills",
+              joinColumns = @JoinColumn(name = "job_id"),
+              inverseJoinColumns = @JoinColumn(name = "skill_id"),
+              indexes = @Index(name = "idx_avs_job_id", columnList = "job_id"))
     @BatchSize(size = 50)
-    private List<String> skillList = new ArrayList<>();
+    private List<Skill> skills = new ArrayList<>();
+
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "archived_vacancy_roles",
+                     joinColumns = @JoinColumn(name = "job_id"),
+                     indexes = @Index(name = "idx_avr_job_id", columnList = "job_id"))
+    @Column(name = "role")
+    @BatchSize(size = 50)
+    private List<String> roleList = new ArrayList<>();
 
     @Column(name = "discovered_at")
     private LocalDateTime discoveredAt;
@@ -108,7 +119,8 @@ public class ArchivedJobPosting {
         this.url = source.getUrl();
         this.source = source.getSource();
         this.salary = source.getSalary();
-        this.setSkills(source.getSkills());
+        this.skills = new ArrayList<>(source.getSkillEntities() != null ? source.getSkillEntities() : List.of());
+        this.setRoles(source.getRoles());
         this.discoveredAt = source.getDiscoveredAt();
         this.notified = source.isNotified();
         this.recruiter = source.getRecruiter();
@@ -131,7 +143,8 @@ public class ArchivedJobPosting {
         j.setUrl(this.url);
         j.setSource(this.source);
         j.setSalary(this.salary);
-        j.setSkills(this.getSkills());
+        j.setSkillEntities(new ArrayList<>(this.skills != null ? this.skills : List.of()));
+        j.setRoles(this.getRoles());
         j.setDiscoveredAt(this.discoveredAt);
         j.setNotified(this.notified);
         j.setRecruiter(this.recruiter);
@@ -188,17 +201,25 @@ public class ArchivedJobPosting {
     public String getRecruiter() { return recruiter; }
     public void setRecruiter(String recruiter) { this.recruiter = recruiter; }
 
+    public List<Skill> getSkillEntities() { return skills; }
+    public void setSkillEntities(List<Skill> skills) { this.skills = skills; }
+
     public String getSkills() {
-        return skillList == null || skillList.isEmpty() ? null : String.join(", ", skillList);
+        return skills == null || skills.isEmpty() ? null
+            : skills.stream().map(Skill::getName).collect(java.util.stream.Collectors.joining(", "));
     }
 
-    public void setSkills(String csv) {
-        if (skillList == null) skillList = new ArrayList<>();
-        else skillList.clear();
+    public String getRoles() {
+        return roleList == null || roleList.isEmpty() ? null : String.join(", ", roleList);
+    }
+
+    public void setRoles(String csv) {
+        if (roleList == null) roleList = new ArrayList<>();
+        else roleList.clear();
         if (csv != null && !csv.isBlank()) {
             Arrays.stream(csv.split(","))
                 .map(String::trim).filter(s -> !s.isBlank())
-                .forEach(skillList::add);
+                .forEach(roleList::add);
         }
     }
 

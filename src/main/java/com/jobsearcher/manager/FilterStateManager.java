@@ -7,12 +7,14 @@ import com.jobsearcher.model.FilterLocations;
 import com.jobsearcher.model.FilterSkills;
 import com.jobsearcher.model.FilterSources;
 import com.jobsearcher.model.FilterState;
+import com.jobsearcher.model.FilterSubSources;
 import com.jobsearcher.model.FilterTitles;
 import com.jobsearcher.repository.FilterActionsRepository;
 import com.jobsearcher.repository.FilterCompaniesRepository;
 import com.jobsearcher.repository.FilterLocationsRepository;
 import com.jobsearcher.repository.FilterSkillsRepository;
 import com.jobsearcher.repository.FilterSourcesRepository;
+import com.jobsearcher.repository.FilterSubSourcesRepository;
 import com.jobsearcher.repository.FilterTitlesRepository;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -40,6 +42,7 @@ public class FilterStateManager {
     private final FilterLocationsRepository locationsRepo;
     private final FilterCompaniesRepository companiesRepo;
     private final FilterSourcesRepository sourcesRepo;
+    private final FilterSubSourcesRepository subSourcesRepo;
     private final FilterActionsRepository actionsRepo;
     private final JdbcTemplate jdbcTemplate;
 
@@ -48,6 +51,7 @@ public class FilterStateManager {
                               FilterLocationsRepository locationsRepo,
                               FilterCompaniesRepository companiesRepo,
                               FilterSourcesRepository sourcesRepo,
+                              FilterSubSourcesRepository subSourcesRepo,
                               FilterActionsRepository actionsRepo,
                               JdbcTemplate jdbcTemplate) {
         this.titlesRepo = titlesRepo;
@@ -55,6 +59,7 @@ public class FilterStateManager {
         this.locationsRepo = locationsRepo;
         this.companiesRepo = companiesRepo;
         this.sourcesRepo = sourcesRepo;
+        this.subSourcesRepo = subSourcesRepo;
         this.actionsRepo = actionsRepo;
         this.jdbcTemplate = jdbcTemplate;
     }
@@ -69,12 +74,13 @@ public class FilterStateManager {
         List<String> companiesValues, Map<String, Boolean> companiesPreferred,
         List<String> locationsValues, Map<String, Boolean> locationsPreferred,
         List<String> sourcesValues,
+        List<String> subSourcesValues, Map<String, Boolean> subSourcesPreferred,
         List<String> actionsValues
     ) {}
 
     public AllFilterStates loadAll() {
         Map<String, List<FilterRow>> byName = new java.util.HashMap<>();
-        for (String name : List.of("titles", "skills", "companies", "locations", "sources", "actions")) {
+        for (String name : List.of("titles", "skills", "companies", "locations", "sources", "subSources", "actions")) {
             byName.put(name, new ArrayList<>());
         }
         jdbcTemplate.query("""
@@ -83,6 +89,7 @@ public class FilterStateManager {
                 UNION ALL SELECT 'locations', value, preferred FROM filter_locations
                 UNION ALL SELECT 'companies', value, preferred FROM filter_companies
                 UNION ALL SELECT 'sources',   value, preferred FROM filter_sources
+                UNION ALL SELECT 'subSources', value, preferred FROM filter_sub_sources
                 UNION ALL SELECT 'actions',   value, preferred FROM filter_actions
                 """,
             rs -> {
@@ -95,6 +102,7 @@ public class FilterStateManager {
             toValues(byName.get("companies")), toPreferredMap(byName.get("companies")),
             toValues(byName.get("locations")), toPreferredMap(byName.get("locations")),
             toValues(byName.get("sources")),
+            toValues(byName.get("subSources")), toPreferredMap(byName.get("subSources")),
             toValues(byName.get("actions"))
         );
     }
@@ -115,13 +123,14 @@ public class FilterStateManager {
 
     public Map<String, Boolean> findPreferredMap(String filterName) {
         List<? extends AbstractFilterState> rows = switch (filterName) {
-            case "titles"    -> titlesRepo.findAll();
-            case "skills"    -> skillsRepo.findAll();
-            case "locations" -> locationsRepo.findAll();
-            case "companies" -> companiesRepo.findAll();
-            case "sources"   -> sourcesRepo.findAll();
-            case "actions"   -> actionsRepo.findAll();
-            default          -> List.of();
+            case "titles"     -> titlesRepo.findAll();
+            case "skills"     -> skillsRepo.findAll();
+            case "locations"  -> locationsRepo.findAll();
+            case "companies"  -> companiesRepo.findAll();
+            case "sources"    -> sourcesRepo.findAll();
+            case "subSources" -> subSourcesRepo.findAll();
+            case "actions"    -> actionsRepo.findAll();
+            default           -> List.of();
         };
         return rows.stream().collect(Collectors.toMap(
                 AbstractFilterState::getValue,
@@ -130,25 +139,27 @@ public class FilterStateManager {
 
     public Optional<FilterState> findById(String filterName) {
         return switch (filterName) {
-            case "titles"    -> buildDto(filterName, titlesRepo.findAll());
-            case "skills"    -> buildDto(filterName, skillsRepo.findAll());
-            case "locations" -> buildDto(filterName, locationsRepo.findAll());
-            case "companies" -> buildDto(filterName, companiesRepo.findAll());
-            case "sources"   -> buildDto(filterName, sourcesRepo.findAll());
-            case "actions"   -> buildDto(filterName, actionsRepo.findAll());
-            default          -> Optional.empty();
+            case "titles"     -> buildDto(filterName, titlesRepo.findAll());
+            case "skills"     -> buildDto(filterName, skillsRepo.findAll());
+            case "locations"  -> buildDto(filterName, locationsRepo.findAll());
+            case "companies"  -> buildDto(filterName, companiesRepo.findAll());
+            case "sources"    -> buildDto(filterName, sourcesRepo.findAll());
+            case "subSources" -> buildDto(filterName, subSourcesRepo.findAll());
+            case "actions"    -> buildDto(filterName, actionsRepo.findAll());
+            default           -> Optional.empty();
         };
     }
 
     public List<String> findValues(String filterName) {
         List<? extends AbstractFilterState> rows = switch (filterName) {
-            case "titles"    -> titlesRepo.findAll();
-            case "skills"    -> skillsRepo.findAll();
-            case "locations" -> locationsRepo.findAll();
-            case "companies" -> companiesRepo.findAll();
-            case "sources"   -> sourcesRepo.findAll();
-            case "actions"   -> actionsRepo.findAll();
-            default          -> List.of();
+            case "titles"     -> titlesRepo.findAll();
+            case "skills"     -> skillsRepo.findAll();
+            case "locations"  -> locationsRepo.findAll();
+            case "companies"  -> companiesRepo.findAll();
+            case "sources"    -> sourcesRepo.findAll();
+            case "subSources" -> subSourcesRepo.findAll();
+            case "actions"    -> actionsRepo.findAll();
+            default           -> List.of();
         };
         return rows.stream()
                 .map(AbstractFilterState::getValue)
@@ -162,12 +173,13 @@ public class FilterStateManager {
         LocalDateTime updatedAt = fs.getUpdatedAt();
         boolean preferred = fs.isPreferred();
         switch (fs.getFilterName()) {
-            case "titles"    -> merge(titlesRepo,    csv, updatedAt, preferred, FilterTitles::new);
-            case "skills"    -> merge(skillsRepo,    csv, updatedAt, preferred, FilterSkills::new);
-            case "locations" -> merge(locationsRepo, csv, updatedAt, preferred, FilterLocations::new);
-            case "companies" -> merge(companiesRepo, csv, updatedAt, preferred, FilterCompanies::new);
-            case "sources"   -> merge(sourcesRepo,   csv, updatedAt, preferred, FilterSources::new);
-            case "actions"   -> merge(actionsRepo,   csv, updatedAt, preferred, FilterActions::new);
+            case "titles"     -> merge(titlesRepo,     csv, updatedAt, preferred, FilterTitles::new);
+            case "skills"     -> merge(skillsRepo,     csv, updatedAt, preferred, FilterSkills::new);
+            case "locations"  -> merge(locationsRepo,  csv, updatedAt, preferred, FilterLocations::new);
+            case "companies"  -> merge(companiesRepo,  csv, updatedAt, preferred, FilterCompanies::new);
+            case "sources"    -> merge(sourcesRepo,    csv, updatedAt, preferred, FilterSources::new);
+            case "subSources" -> merge(subSourcesRepo, csv, updatedAt, preferred, FilterSubSources::new);
+            case "actions"    -> merge(actionsRepo,    csv, updatedAt, preferred, FilterActions::new);
         }
         return fs;
     }
@@ -180,6 +192,7 @@ public class FilterStateManager {
                 UNION ALL SELECT 'locations', value, preferred, updated_at FROM filter_locations
                 UNION ALL SELECT 'companies', value, preferred, updated_at FROM filter_companies
                 UNION ALL SELECT 'sources',   value, preferred, updated_at FROM filter_sources
+                UNION ALL SELECT 'subSources', value, preferred, updated_at FROM filter_sub_sources
                 UNION ALL SELECT 'actions',   value, preferred, updated_at FROM filter_actions
                 """,
             rs -> {
@@ -197,12 +210,13 @@ public class FilterStateManager {
     public void addOrUpdateEntry(String filterName, String value, boolean preferred, LocalDateTime addedAt) {
         LocalDateTime ts = addedAt != null ? addedAt : LocalDateTime.now();
         switch (filterName) {
-            case "titles"    -> upsertPreferred(titlesRepo,    value, preferred, ts, FilterTitles::new);
-            case "skills"    -> upsertPreferred(skillsRepo,    value, preferred, ts, FilterSkills::new);
-            case "locations" -> upsertPreferred(locationsRepo, value, preferred, ts, FilterLocations::new);
-            case "companies" -> upsertPreferred(companiesRepo, value, preferred, ts, FilterCompanies::new);
-            case "sources"   -> upsertPreferred(sourcesRepo,   value, preferred, ts, FilterSources::new);
-            case "actions"   -> upsertPreferred(actionsRepo,   value, preferred, ts, FilterActions::new);
+            case "titles"     -> upsertPreferred(titlesRepo,     value, preferred, ts, FilterTitles::new);
+            case "skills"     -> upsertPreferred(skillsRepo,     value, preferred, ts, FilterSkills::new);
+            case "locations"  -> upsertPreferred(locationsRepo,  value, preferred, ts, FilterLocations::new);
+            case "companies"  -> upsertPreferred(companiesRepo,  value, preferred, ts, FilterCompanies::new);
+            case "sources"    -> upsertPreferred(sourcesRepo,    value, preferred, ts, FilterSources::new);
+            case "subSources" -> upsertPreferred(subSourcesRepo, value, preferred, ts, FilterSubSources::new);
+            case "actions"    -> upsertPreferred(actionsRepo,    value, preferred, ts, FilterActions::new);
         }
     }
 
@@ -226,17 +240,19 @@ public class FilterStateManager {
         locationsRepo.deleteAll();
         companiesRepo.deleteAll();
         sourcesRepo.deleteAll();
+        subSourcesRepo.deleteAll();
         actionsRepo.deleteAll();
     }
 
     public void deleteByNameAndValue(String filterName, String value) {
         switch (filterName) {
-            case "titles"    -> titlesRepo.findById(value).ifPresent(titlesRepo::delete);
-            case "skills"    -> skillsRepo.findById(value).ifPresent(skillsRepo::delete);
-            case "locations" -> locationsRepo.findById(value).ifPresent(locationsRepo::delete);
-            case "companies" -> companiesRepo.findById(value).ifPresent(companiesRepo::delete);
-            case "sources"   -> sourcesRepo.findById(value).ifPresent(sourcesRepo::delete);
-            case "actions"   -> actionsRepo.findById(value).ifPresent(actionsRepo::delete);
+            case "titles"     -> titlesRepo.findById(value).ifPresent(titlesRepo::delete);
+            case "skills"     -> skillsRepo.findById(value).ifPresent(skillsRepo::delete);
+            case "locations"  -> locationsRepo.findById(value).ifPresent(locationsRepo::delete);
+            case "companies"  -> companiesRepo.findById(value).ifPresent(companiesRepo::delete);
+            case "sources"    -> sourcesRepo.findById(value).ifPresent(sourcesRepo::delete);
+            case "subSources" -> subSourcesRepo.findById(value).ifPresent(subSourcesRepo::delete);
+            case "actions"    -> actionsRepo.findById(value).ifPresent(actionsRepo::delete);
         }
     }
 

@@ -10,6 +10,7 @@ import com.jobsearcher.service.CvGenerationService;
 import com.jobsearcher.service.CvMatchService;
 import com.jobsearcher.service.KnowledgeBankCombineService;
 import com.jobsearcher.service.KnowledgeBankDialogueService;
+import com.jobsearcher.service.LinkedinChatReplyService;
 import com.jobsearcher.service.RateLimiterService;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LLMGeminiEngine;
@@ -271,7 +272,8 @@ public class LlmConfigController {
             RateLimiterService.RequestType.EMAIL_CLASSIFY, ApplicationEmailMatchService.MODEL_OVERRIDE_KEY,
             RateLimiterService.RequestType.TRANSLATE, TranslateController.MODEL_OVERRIDE_KEY,
             RateLimiterService.RequestType.KB_DIALOGUE, KnowledgeBankDialogueService.MODEL_OVERRIDE_KEY,
-            RateLimiterService.RequestType.KB_COMBINE, KnowledgeBankCombineService.MODEL_OVERRIDE_KEY
+            RateLimiterService.RequestType.KB_COMBINE, KnowledgeBankCombineService.MODEL_OVERRIDE_KEY,
+            RateLimiterService.RequestType.LINKEDIN_CHAT_REPLY, LinkedinChatReplyService.MODEL_OVERRIDE_KEY
     );
 
     /**
@@ -326,6 +328,12 @@ public class LlmConfigController {
             geminiCascade.addAll(paidCascade);
             response.put("geminiCascade", geminiCascade);
         }
+        // "Use only paid model" toggle — LINKEDIN_CHAT_REPLY only, see LinkedinChatReplyService#PAID_ONLY_KEY.
+        if (type == RateLimiterService.RequestType.LINKEDIN_CHAT_REPLY) {
+            boolean paidOnly = jsPropertyManager.findById(LinkedinChatReplyService.PAID_ONLY_KEY)
+                    .map(JsProperty::getValue).map(Boolean::parseBoolean).orElse(false);
+            response.put("paidOnly", paidOnly);
+        }
         return ResponseEntity.ok(response);
     }
 
@@ -341,6 +349,11 @@ public class LlmConfigController {
             modelOverrideManager.save(key, composite);
         } else {
             jsPropertyManager.save(new JsProperty(key, composite));
+        }
+        // "Use only paid model" toggle — LINKEDIN_CHAT_REPLY only, see LinkedinChatReplyService#PAID_ONLY_KEY.
+        if (type == RateLimiterService.RequestType.LINKEDIN_CHAT_REPLY && body.containsKey("paidOnly")) {
+            jsPropertyManager.save(new JsProperty(LinkedinChatReplyService.PAID_ONLY_KEY,
+                    String.valueOf(Boolean.parseBoolean(body.get("paidOnly")))));
         }
         return ResponseEntity.noContent().build();
     }

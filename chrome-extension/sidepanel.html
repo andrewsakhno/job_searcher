@@ -6,8 +6,6 @@
 <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
-  <h1>Application data</h1>
-
   <div id="pageMarkupsPanel" class="page-markups-panel" style="display:none">
     <div class="group-title">Page markups</div>
     <div id="pageMarkupsList"></div>
@@ -15,11 +13,75 @@
     <div id="pageMarkupsStatus" class="status"></div>
   </div>
 
-  <div class="row">
+  <div id="webappConnection" class="webapp-connection" title="Webapp connection">
+    <span id="webappConnectionDot" class="connection-dot"></span>
+    <span class="connection-label">Webapp</span>
+  </div>
+
+  <div id="agentModePanel" class="agent-mode-panel">
+    <label class="agent-mode-option">
+      <input type="radio" name="agentMode" id="agentModeAuto" value="auto">
+      <span>Auto mode — scan and reply to all unanswered messages</span>
+    </label>
+    <label class="agent-mode-option">
+      <input type="radio" name="agentMode" id="agentModeCurrentUser" value="currentUser">
+      <span>Current user — reply only to the conversation currently open</span>
+    </label>
+    <label class="agent-mode-option">
+      <input type="radio" name="agentMode" id="agentModeManual" value="manual" checked>
+      <span>Manual — click Start, review, hit Send yourself</span>
+    </label>
+  </div>
+
+  <div id="agentPanel" class="linkedin-panel">
+    <div class="group-title">Browser Agent</div>
+    <div class="row">
+      <button id="agentStartBtn" class="apply-btn">Start</button>
+      <button id="agentStopBtn" style="display:none">Stop</button>
+    </div>
+    <div id="agentStatus" class="status"></div>
+    <div id="agentConfirmWrap" class="agent-confirm" style="display:none">
+      <div id="agentConfirmText"></div>
+      <div class="row">
+        <button id="agentApproveBtn">Approve</button>
+        <button id="agentRejectBtn">Decline</button>
+      </div>
+    </div>
+    <div id="agentProposedWrap" class="agent-proposed" style="display:none">
+      <div id="agentInterpretation" class="agent-interpretation"></div>
+      <textarea id="agentProposedInput" rows="3" placeholder="What do you want to say? Any language — the agent will phrase it as a reply."></textarea>
+      <label class="row" style="align-items:center; gap:6px">
+        <input type="checkbox" id="agentSaveAsRuleCheckbox">
+        <span>Save as a rule for next time this situation comes up</span>
+      </label>
+      <button id="agentProposedSubmitBtn" class="apply-btn">Use this answer</button>
+    </div>
+    <div id="agentHistoryList" class="agent-history"></div>
+  </div>
+
+  <div id="linkedinAutoCheckPanel" class="linkedin-panel">
+    <div class="group-title">LinkedIn Auto-Check</div>
+    <div class="row linkedin-countdown-row">
+      <div id="linkedinNextCheckTimer" class="status linkedin-countdown"></div>
+      <button id="linkedinForceCheckBtn" class="icon-btn" title="Check now">&#8635;</button>
+    </div>
+    <div class="row">
+      <input id="linkedinIntervalInput" type="number" min="1" step="1" placeholder="Minutes">
+      <button id="linkedinIntervalSaveBtn">Save</button>
+    </div>
+    <div id="linkedinIntervalStatus" class="status"></div>
+    <div id="linkedinAutoDraftsList"></div>
+  </div>
+
+  <div class="row" style="display:none">
     <input id="jobId" type="text" placeholder="Vacancy jobId">
     <button id="loadBtn">Load</button>
   </div>
   <div id="status" class="status"></div>
+
+  <div id="flowPanel" style="display:none">
+    <button id="flowStartBtn" class="apply-btn">Start processing</button>
+  </div>
 
   <div class="row cv-attachment-row">
     <span id="cvStatus" class="status"></span>

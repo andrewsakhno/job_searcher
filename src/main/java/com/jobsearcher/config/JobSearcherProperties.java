@@ -153,6 +153,16 @@ public class JobSearcherProperties {
 
         public ScraperConfig getFreehire() { return freehire; }
         public void setFreehire(ScraperConfig freehire) { this.freehire = freehire; }
+
+        private ScraperConfig avito = new ScraperConfig();
+
+        public ScraperConfig getAvito() { return avito; }
+        public void setAvito(ScraperConfig avito) { this.avito = avito; }
+
+        private ScraperConfig theProtocolIt = new ScraperConfig();
+
+        public ScraperConfig getTheProtocolIt() { return theProtocolIt; }
+        public void setTheProtocolIt(ScraperConfig theProtocolIt) { this.theProtocolIt = theProtocolIt; }
     }
 
     public static class ScraperConfig {

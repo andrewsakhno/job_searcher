@@ -1,9 +1,26 @@
 // Main initialization and event handlers
 
-import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, setMarked, startFlow, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies, apiFetch } from './api.js';
-import { adaptPagination, renderJobRow } from './utils.js';
+import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, setMarked, startFlow, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies, apiFetch, initScrollStateFromDom, loadMoreVacanciesIfNeeded } from './api.js';
+import { renderJobRow } from './utils.js';
 import { initNotes } from './notes.js';
-import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initColumnFilters, initFilterPopups } from './filters.js';
+import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initSubSourcesFilter, initColumnFilters, initFilterPopups } from './filters.js';
+import { loadMoreTempFiltersIfNeeded } from './temp-filters.js';
+
+// Infinite scroll for the /vacancies table: at 80% scrolled, fetch and append the next 20 rows.
+// Delegates to the temp-filters loader instead when that toggle is active, since it renders a
+// separate client-filtered subset with its own paging.
+function initInfiniteScroll() {
+    initScrollStateFromDom();
+    const container = document.getElementById('vacanciesTable');
+    if (!container) return;
+    container.addEventListener('scroll', () => {
+        if (document.getElementById('tempFiltersToggle')?.checked) {
+            loadMoreTempFiltersIfNeeded();
+        } else {
+            loadMoreVacanciesIfNeeded();
+        }
+    });
+}
 
 function initRecruiterInputs() {
     const inputStates = new Map();
@@ -312,7 +329,8 @@ function initRefreshButtons() {
                     ctx?.coverLetterJobIds           ?? new Set(),
                     ctx?.errorCoverLetterJobIds      ?? new Set(),
                     ctx?.atsWarningCoverLetterJobIds ?? new Set(),
-                    ctx?.appliedCompanies            ?? new Set()
+                    ctx?.appliedCompanies            ?? new Set(),
+                    ctx?.deviationQueuedJobIds       ?? new Set()
                 );
                 existingRow.replaceWith(newRow);
             }
@@ -376,6 +394,7 @@ document.addEventListener('DOMContentLoaded', function () {
     initTitlesFilter();
     initCompaniesFilter();
     initLocationsFilter();
+    initSubSourcesFilter();
     initColumnFilters();
     initFilterPopups();
     initNotes();
@@ -391,8 +410,7 @@ document.addEventListener('DOMContentLoaded', function () {
     refreshUnprocessed();
     checkSearchStatusOnLoad();
 
-    adaptPagination();
-    window.addEventListener('resize', adaptPagination);
+    initInfiniteScroll();
 
     document.addEventListener('filterChanged', () => {
         console.debug('[vacancies] filterChanged event received');

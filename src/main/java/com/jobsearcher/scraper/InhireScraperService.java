@@ -222,9 +222,7 @@ public class InhireScraperService implements JobScraper {
                 if (!t.isEmpty()) skillList.add(t);
             }
         }
-        for (String role : extractRoles(node)) {
-            skillList.add(role + ":role");
-        }
+        List<String> roleList = extractRoles(node);
 
         job.setJobId("inhire-" + rpId);
         job.setTitle(title);
@@ -234,6 +232,7 @@ public class InhireScraperService implements JobScraper {
         job.setSource("InHire");
         job.setSalary(salary);
         job.setSkills(skillList.isEmpty() ? null : String.join(",", skillList));
+        job.setRoles(roleList.isEmpty() ? null : String.join(",", roleList));
         job.setDiscoveredAt(LocalDateTime.now());
         job.setNotified(false);
         return job;

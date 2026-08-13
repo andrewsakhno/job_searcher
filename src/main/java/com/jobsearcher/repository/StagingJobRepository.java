@@ -39,10 +39,14 @@ public class StagingJobRepository {
                 "location VARCHAR(500), " +
                 "url VARCHAR(1000), " +
                 "source VARCHAR(255), " +
+                "sub_source VARCHAR(255), " +
                 "salary VARCHAR(500), " +
                 "skills VARCHAR(2000), " +
+                "roles VARCHAR(500), " +
                 "description TEXT, " +
                 "discovered_at TIMESTAMP)");
+        jdbc.execute("ALTER TABLE " + table(key) + " ADD COLUMN IF NOT EXISTS roles VARCHAR(500)");
+        jdbc.execute("ALTER TABLE " + table(key) + " ADD COLUMN IF NOT EXISTS sub_source VARCHAR(255)");
     }
 
     public long count(String key) {
@@ -53,8 +57,8 @@ public class StagingJobRepository {
     public void insertAll(String key, List<JobPosting> jobs) {
         if (jobs == null || jobs.isEmpty()) return;
         String sql = "INSERT INTO " + table(key) + " " +
-                "(job_id, title, company, location, url, source, salary, skills, description, discovered_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+                "(job_id, title, company, location, url, source, sub_source, salary, skills, roles, description, discovered_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
                 "ON CONFLICT (job_id) DO NOTHING";
         jdbc.batchUpdate(sql, jobs, jobs.size(), (ps, job) -> {
             ps.setString(1, job.getJobId());
@@ -66,17 +70,19 @@ public class StagingJobRepository {
             ps.setString(4, locStr);
             ps.setString(5, job.getUrl());
             ps.setString(6, job.getSource());
-            ps.setString(7, job.getSalary());
-            ps.setString(8, job.getSkills());
-            ps.setString(9, job.getDescription());
-            ps.setObject(10, job.getDiscoveredAt() == null
+            ps.setString(7, job.getSubSource());
+            ps.setString(8, job.getSalary());
+            ps.setString(9, job.getSkills());
+            ps.setString(10, job.getRoles());
+            ps.setString(11, job.getDescription());
+            ps.setObject(12, job.getDiscoveredAt() == null
                     ? null : Timestamp.valueOf(job.getDiscoveredAt()));
         });
     }
 
     public List<JobPosting> readAll(String key) {
         return jdbc.query(
-                "SELECT job_id, title, company, location, url, source, salary, skills, " +
+                "SELECT job_id, title, company, location, url, source, sub_source, salary, skills, roles, " +
                 "description, discovered_at FROM " + table(key),
                 (rs, n) -> {
                     JobPosting j = new JobPosting();
@@ -88,8 +94,10 @@ public class StagingJobRepository {
                     j.setLocations(LocationParser.parse(locStr));
                     j.setUrl(rs.getString("url"));
                     j.setSource(rs.getString("source"));
+                    j.setSubSource(rs.getString("sub_source"));
                     j.setSalary(rs.getString("salary"));
                     j.setSkills(rs.getString("skills"));
+                    j.setRoles(rs.getString("roles"));
                     j.setDescription(rs.getString("description"));
                     Timestamp ts = rs.getTimestamp("discovered_at");
                     j.setDiscoveredAt(ts == null ? null : ts.toLocalDateTime());

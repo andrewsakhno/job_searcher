@@ -3,6 +3,7 @@ package com.jobsearcher.service;
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.SearchRun;
+import com.jobsearcher.model.Skill;
 import com.jobsearcher.repository.ArchivedJobPostingRepository;
 import com.jobsearcher.repository.JobPostingRepository;
 import com.jobsearcher.repository.SearchRunRepository;
@@ -22,6 +23,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -44,6 +46,7 @@ public class JobSearchAgentService {
     private final TelegramNotificationService telegramService;
     private final JobSearcherProperties properties;
     private final LocationNormalizationService locationNormalizationService;
+    private final SkillCanonicalizationService skillCanonicalizationService;
 
     private ExecutorService executor;
 
@@ -54,7 +57,8 @@ public class JobSearchAgentService {
                                  StagingJobRepository stagingRepository,
                                  TelegramNotificationService telegramService,
                                  JobSearcherProperties properties,
-                                 LocationNormalizationService locationNormalizationService) {
+                                 LocationNormalizationService locationNormalizationService,
+                                 SkillCanonicalizationService skillCanonicalizationService) {
         this.scrapers = scrapers;
         this.repository = repository;
         this.archivedRepository = archivedRepository;
@@ -63,6 +67,7 @@ public class JobSearchAgentService {
         this.telegramService = telegramService;
         this.properties = properties;
         this.locationNormalizationService = locationNormalizationService;
+        this.skillCanonicalizationService = skillCanonicalizationService;
     }
 
     @PostConstruct
@@ -192,6 +197,11 @@ public class JobSearchAgentService {
         AtomicInteger savedTotal = new AtomicInteger();
         int candidatesTotal = 0;
 
+        // Loaded once per drain cycle (not per job) and grows in place as new spellings/skills are
+        // seen, so every job in this batch converges on the same skill row / role casing.
+        Map<String, Skill> skillCache = skillCanonicalizationService.loadSkillCache();
+        Map<String, String> canonicalRoles = skillCanonicalizationService.loadCanonicalRoles();
+
         for (JobScraper scraper : scrapers) {
             String key  = scraper.getKey();
             String name = scraper.getName();
@@ -212,9 +222,14 @@ public class JobSearchAgentService {
 
             int savedFromThis = 0;
             for (JobPosting job : jobs) {
+                job.setSkillEntities(skillCanonicalizationService.resolveSkills(job.getSkills(), skillCache));
+                job.setRoles(skillCanonicalizationService.canonicalize(job.getRoles(), canonicalRoles));
                 if (existingIds.contains(job.getJobId())) {
                     if (job.getSkills() != null && !job.getSkills().isBlank()) {
                         repository.updateSkillsIfMissing(job.getJobId(), job.getSkills());
+                    }
+                    if (job.getRoles() != null && !job.getRoles().isBlank()) {
+                        repository.updateRolesIfMissing(job.getJobId(), job.getRoles());
                     }
                     continue;
                 }
@@ -223,7 +238,12 @@ public class JobSearchAgentService {
                     repository.findPrimaryId(job.getTitle(), job.getCompany(), job.getJobId())
                             .ifPresent(job::setDuplicateOf);
                 }
-                repository.save(job);
+                try {
+                    repository.save(job);
+                } catch (Exception e) {
+                    log.error("[{}] failed to save job {}, skipping: {}", name, job.getJobId(), e.getMessage());
+                    continue;
+                }
                 telegramService.sendJobNotification(job);
                 newlySavedJobs.add(job);
                 savedFromThis++;

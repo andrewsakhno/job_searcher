@@ -47,6 +47,9 @@
         <li class="nav-item">
             <button class="nav-link" id="tab-btn-KB_COMBINE" data-provider="KB_COMBINE">KB Combine</button>
         </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-LINKEDIN_CHAT_REPLY" data-provider="LINKEDIN_CHAT_REPLY">LinkedIn Chat Reply</button>
+        </li>
     </ul>
 
     <button onclick="history.back()" class="btn btn-secondary mb-3">← Вернуться</button>
@@ -186,6 +189,12 @@
                     <div class="text-center small mt-1"><strong id="cascadeSliderModelName">—</strong></div>
                 </div>
             </div>
+            <div id="paidOnlyWrap" class="form-check mb-3 d-none">
+                <input type="checkbox" class="form-check-input" id="paidOnlyCheckbox">
+                <label class="form-check-label" for="paidOnlyCheckbox">
+                    Использовать только платную модель (игнорировать бесплатный ключ Gemini)
+                </label>
+            </div>
             <button id="saveModelOverrideBtn" class="btn btn-success">
                 <span id="saveModelOverrideSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
                 Сохранить
@@ -206,10 +215,10 @@
             <div style="max-height: 320px; overflow-y: auto;">
                 <table class="table table-sm mb-0">
                     <thead class="sticky-top bg-white">
-                        <tr><th>Type</th><th>Job ID</th><th>Remaining</th></tr>
+                        <tr><th>Type</th><th>Job ID</th><th>Model</th><th>Remaining</th></tr>
                     </thead>
                     <tbody id="llmQueueBody">
-                        <tr><td colspan="3" class="text-muted small">—</td></tr>
+                        <tr><td colspan="4" class="text-muted small">—</td></tr>
                     </tbody>
                 </table>
             </div>

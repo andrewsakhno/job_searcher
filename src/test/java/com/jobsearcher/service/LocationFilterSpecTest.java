@@ -68,7 +68,7 @@ class LocationFilterSpecTest {
             job("l8", "Gdansk")
         ));
 
-        var spec = svc.build(null, List.of("Warsaw", "Krakow", "Gdansk"), null, null, null, null, null);
+        var spec = svc.build(null, List.of("Warsaw", "Krakow", "Gdansk"), null, null, null, null, null, null);
 
         assertThat(repo.findAll(spec)).hasSize(5);
     }
@@ -88,7 +88,7 @@ class LocationFilterSpecTest {
             job("l10", "Gdansk")
         ));
 
-        var spec = svc.build(null, List.of("Warsaw", "Krakow", "Gdansk"), null, null, null, null, null);
+        var spec = svc.build(null, List.of("Warsaw", "Krakow", "Gdansk"), null, null, null, null, null, null);
 
         assertThat(repo.findAll(spec)).hasSize(7);
     }

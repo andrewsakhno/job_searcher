@@ -200,12 +200,43 @@ public class FreeHireScraperService implements JobScraper {
         job.setLocations(locations);
         job.setUrl(url);
         job.setSource("FreeHire");
+        job.setSubSource(subSourceOf(url, node));
         job.setSalary(salary);
         job.setSkills(skills);
         job.setDescription(description);
         job.setDiscoveredAt(LocalDateTime.now());
         job.setNotified(false);
         return job;
+    }
+
+    /**
+     * The job's real originating domain (e.g. {@code careers.hellofresh.com}, {@code pl.whatjobs.com}) —
+     * FreeHire's own {@code url} always points at the external board the posting was pulled from,
+     * never at freehire.dev itself, so this is a meaningful "which site did this actually come from"
+     * signal even where the destination is an ad-tech redirect (whatjobs.com) rather than the job
+     * page proper. Surfaced to the UI as the {@code subSource} smart-filter column.
+     */
+    private String hostOf(String url) {
+        if (url == null || url.isBlank()) return null;
+        try {
+            String host = java.net.URI.create(url).getHost();
+            return host == null ? null : host.toLowerCase();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * {@link #hostOf(String)}, falling back to the FreeHire API's own {@code source} field (the
+     * provider/ATS key it harvested the posting through, e.g. {@code greenhouse}, {@code erecruiter},
+     * {@code arbeitnow} — see {@code jobview.Job.Source} in the FreeHire codebase) when the job's
+     * {@code url} is missing or unparseable and the host can't be derived at all.
+     */
+    private String subSourceOf(String url, JsonNode node) {
+        String host = hostOf(url);
+        if (host != null) return host;
+        String source = node.path("source").asText(null);
+        return (source == null || source.isBlank()) ? null : source.toLowerCase();
     }
 
     private List<String> parseLocations(String raw) {

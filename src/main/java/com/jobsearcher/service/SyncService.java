@@ -397,7 +397,7 @@ public class SyncService {
         dto.setSalary(j.getSalary());
         dto.setSource(j.getSource());
         dto.setUrl(j.getUrl());
-        dto.setSkills(j.getSkillList());
+        dto.setSkills(j.getSkillListWithRoleSuffix());
         dto.setDiscoveredAt(formatDateTime(j.getDiscoveredAt()));
         dto.setAppliedAt(j.getAppliedAt() != null ? formatDateTime(j.getAppliedAt()) : null);
         dto.setDismissed(j.isDismissed());

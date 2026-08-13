@@ -63,6 +63,35 @@ function renderCvMatchButton(job, cvMatchQueuedJobIds, cvMatchQueueTooltips) {
     return `<button type="button" class="cv-match-btn${cls}" data-id="${escapeAttr(job.jobId)}" title="${escapeAttr(title)}">${inner}</button>`;
 }
 
+// Fixed bands (not user-configurable, unlike CV-match's thresholds) — deviation score is a
+// secondary/advisory signal, not worth another settings surface.
+export function deviationScoreClass(score) {
+    const abs = Math.abs(score);
+    return abs > 50 ? 'score-red' : (abs > 20 ? 'score-yellow' : 'score-green');
+}
+
+function renderDeviationButton(job, appliedCompanies, deviationQueuedJobIds) {
+    const alreadyAppliedCompany = !job.appliedAt && job.company
+        && (appliedCompanies?.has(job.company.toLowerCase()) ?? false);
+    if (!alreadyAppliedCompany) return '';
+
+    const queued = deviationQueuedJobIds?.has(job.jobId) ?? false;
+    const score = job.deviationScore;
+    let cls = '';
+    let inner = '<i class="bi bi-arrow-left-right"></i>';
+    let title = 'Сравнить с вакансией, на которую вы уже откликались в этой компании';
+    if (queued) {
+        cls = ' waiting';
+        inner = '<i class="bi bi-hourglass-split"></i>';
+        title = 'Сравнение с прошлой вакансией...';
+    } else if (score !== null && score !== undefined) {
+        cls = ' ' + deviationScoreClass(score);
+        inner = `<span>${score > 0 ? '+' : ''}${score}%</span>`;
+        title = 'vs: ' + (job.deviationComparedTitle || '');
+    }
+    return `<button type="button" class="btn btn-sm deviation-btn${cls}" data-id="${escapeAttr(job.jobId)}" title="${escapeAttr(title)}">${inner}</button>`;
+}
+
 function renderCvGenButton(job, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds) {
     // A pending clarification from the LLM (NEEDS_INPUT) is the most actionable state — checked
     // FIRST, ahead of generated/error, so a "needs your input" button is never masked by a stale
@@ -101,7 +130,7 @@ function renderCoverLetterButton(job, coverLetterJobIds, errorCoverLetterJobIds,
         + ` data-generated="${generated}" data-error="${errored}" data-ats-warning="${atsWarn}" title="${title}"><i class="bi ${icon}"></i></button>`;
 }
 
-export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null, cvMatchQueuedJobIds = null, cvMatchQueueTooltips = null, generatedCvJobIds = null, errorCvJobIds = null, atsWarningCvJobIds = null, needsInputCvJobIds = null, coverLetterJobIds = null, errorCoverLetterJobIds = null, atsWarningCoverLetterJobIds = null, appliedCompanies = null) {
+export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null, cvMatchQueuedJobIds = null, cvMatchQueueTooltips = null, generatedCvJobIds = null, errorCvJobIds = null, atsWarningCvJobIds = null, needsInputCvJobIds = null, coverLetterJobIds = null, errorCoverLetterJobIds = null, atsWarningCoverLetterJobIds = null, appliedCompanies = null, deviationQueuedJobIds = null) {
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
@@ -117,20 +146,29 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
     const excLocations  = preferredNames?.excludedLocations ?? new Set();
     const prefSkills    = preferredNames?.skills         ?? new Set();
     const excSkills     = preferredNames?.excludedSkills ?? new Set();
+    const prefSubSources = preferredNames?.subSources     ?? new Set();
     const alreadyAppliedCompany = !job.appliedAt && job.company
         && (appliedCompanies?.has(job.company.toLowerCase()) ?? false);
-    const skillsHtml = job.skills
+    const skillBadges = job.skills
         ? job.skills.split(',').map(s => s.trim()).filter(Boolean).map(s => {
             const sl = s.toLowerCase();
             const isNth = sl.endsWith(':nth');
-            const isRole = sl.endsWith(':role');
-            const displayName = isNth ? s.slice(0, -4) : (isRole ? s.slice(0, -5) : s);
+            const displayName = isNth ? s.slice(0, -4) : s;
             const cls = (prefSkills.has(sl) ? ' preferred-badge' : (excSkills.has(sl) ? ' excluded-skill-badge' : ''))
                 + (isLanguageSkill(s) ? ' language-skill' : '')
-                + (isNth ? ' nice-to-have-skill' : '')
-                + (isRole ? ' role-skill' : '');
+                + (isNth ? ' nice-to-have-skill' : '');
             return `<span class="badge bg-light text-dark border skill-badge clickable-skill${cls}" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(displayName.toUpperCase())}</span>`;
-          }).join('')
+          })
+        : [];
+    const roleBadges = job.roles
+        ? job.roles.split(',').map(r => r.trim()).filter(Boolean).map(r => {
+            const rl = r.toLowerCase();
+            const cls = (prefSkills.has(rl) ? ' preferred-badge' : (excSkills.has(rl) ? ' excluded-skill-badge' : '')) + ' role-skill';
+            return `<span class="badge bg-light text-dark border skill-badge clickable-skill${cls}" data-skill="${escapeAttr(r)}" style="cursor:pointer">${escapeHtml(r.toUpperCase())}</span>`;
+          })
+        : [];
+    const skillsHtml = (skillBadges.length || roleBadges.length)
+        ? skillBadges.join('') + roleBadges.join('')
         : '<span class="text-muted small">—</span>';
 
     const recruiterCell = (columnVisibility?.Recruiter ?? false) ? `
@@ -166,6 +204,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         </td>
         <td class="clickable-company" data-company="${escapeAttr(job.company || '')}">
             <span class="company-badge${prefCompanies.has(job.company || '') ? ' preferred-badge' : ''}${alreadyAppliedCompany ? ' applied-company-badge' : ''}"${alreadyAppliedCompany ? ' title="Вы уже откликались на вакансию этой компании"' : ''}>${escapeHtml(job.company || '')}</span>
+            ${renderDeviationButton(job, appliedCompanies, deviationQueuedJobIds)}
         </td>
         <td>${(job.locations || []).map(token => {
             const cls = prefLocations.has(token) ? ' preferred-badge'
@@ -174,6 +213,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
         }).join('')}</td>
         <td>
             <span class="badge bg-secondary">${escapeHtml(job.source || '')}</span>
+            ${job.subSource ? `<div class="mt-1"><button type="button" class="btn btn-sm btn-outline-secondary subsource-filter-btn${prefSubSources.has(job.subSource) ? ' preferred-badge' : ''}" data-subsource="${escapeAttr(job.subSource)}" title="Add to sub-source filter">${escapeHtml(job.subSource)}</button></div>` : ''}
             ${job.postedAtLabel ? `<div class="text-muted small mt-1">${escapeHtml(job.postedAtLabel)}</div>` : ''}
         </td>
         <td class="skills-cell">${skillsHtml}</td>
@@ -185,31 +225,11 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
     return tr;
 }
 
-export function adaptPagination() {
-    const nav = document.getElementById('paginationNav');
-    if (!nav) return;
-    const ul = nav.querySelector('ul');
-    if (!ul) return;
-    ul.querySelectorAll('.page-ellipsis').forEach(e => e.remove());
-
-    const current = parseInt(nav.dataset.current);
-    const total   = parseInt(nav.dataset.total);
-    const w = window.innerWidth;
-    const delta = w < 480 ? 1 : w < 768 ? 2 : w < 1200 ? 3 : 5;
-
-    let lastShown = null;
-    ul.querySelectorAll('.page-num-item').forEach(item => {
-        const p = parseInt(item.dataset.page);
-        const show = p === 0 || p === total - 1 || Math.abs(p - current) <= delta;
-        item.hidden = !show;
-        if (show) {
-            if (lastShown !== null && p - lastShown > 1) {
-                const el = document.createElement('li');
-                el.className = 'page-item disabled page-ellipsis';
-                el.innerHTML = '<span class="page-link px-2">…</span>';
-                ul.insertBefore(el, item);
-            }
-            lastShown = p;
-        }
-    });
+// Infinite-scroll trigger check: true once a scrollable container has been scrolled past
+// `ratio` of its scrollable height (default 80%, per the lazy-loading UX for /vacancies).
+export function isScrolledPast(container, ratio = 0.8) {
+    if (!container) return false;
+    const {scrollTop, scrollHeight, clientHeight} = container;
+    if (scrollHeight <= clientHeight) return false;
+    return (scrollTop + clientHeight) / scrollHeight >= ratio;
 }

@@ -88,7 +88,7 @@ class GlobalFilterSpecTest {
             job("g5", "Java Engineer",          "DevShop",  "Amsterdam", "java, spring, aws")
         ));
 
-        var spec = svc.build(null, LOCATION_FILTER, COMPANY_FILTER, TITLE_FILTER, SKILLS_FILTER, null, null);
+        var spec = svc.build(null, LOCATION_FILTER, COMPANY_FILTER, TITLE_FILTER, SKILLS_FILTER, null, null, null);
 
         assertThat(repo.findAll(spec)).hasSize(5);
     }
@@ -102,7 +102,7 @@ class GlobalFilterSpecTest {
             job("g10", "Java Developer",   "BadCorp",  "Remote", "java, spring")
         ));
 
-        var spec = svc.build(null, LOCATION_FILTER, COMPANY_FILTER, TITLE_FILTER, SKILLS_FILTER, null, null);
+        var spec = svc.build(null, LOCATION_FILTER, COMPANY_FILTER, TITLE_FILTER, SKILLS_FILTER, null, null, null);
 
         assertThat(repo.findAll(spec)).hasSize(7);
     }

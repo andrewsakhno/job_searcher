@@ -140,6 +140,56 @@ document.getElementById('resetCvMatchManualPromptBtn').addEventListener('click',
 
 loadCvMatchManualSettings();
 
+async function loadVacancyDeviationSettings() {
+    const resp = await apiFetch('/api/vacancy-deviation-settings');
+    const data = await resp.json();
+    document.getElementById('vacancyDeviationPrompt').value = data.prompt || '';
+}
+
+async function saveVacancyDeviationPrompt(prompt) {
+    const btn = document.getElementById('saveVacancyDeviationSettingsBtn');
+    const spinner = document.getElementById('saveVacancyDeviationSettingsSpinner');
+    const msg = document.getElementById('saveVacancyDeviationSettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/vacancy-deviation-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadVacancyDeviationSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveVacancyDeviationSettingsBtn').addEventListener('click', () =>
+    saveVacancyDeviationPrompt(document.getElementById('vacancyDeviationPrompt').value));
+
+document.getElementById('resetVacancyDeviationPromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт сравнения вакансий дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/vacancy-deviation-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveVacancyDeviationPrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadVacancyDeviationSettings();
+
 async function loadCvGenerateSettings() {
     const resp = await apiFetch('/api/cv-generate-settings');
     const data = await resp.json();
@@ -543,6 +593,175 @@ document.getElementById('resetKbCombinePromptBtn').addEventListener('click', asy
 });
 
 loadKbCombineSettings();
+
+async function loadLinkedinChatSettings() {
+    const resp = await apiFetch('/api/linkedin-chat-settings');
+    const data = await resp.json();
+    document.getElementById('linkedinChatPrompt').value = data.prompt || '';
+    document.getElementById('linkedinAutoAnswerEnabled').checked = !!data.autoAnswerEnabled;
+    document.getElementById('linkedinAutoSendTimeoutSeconds').value = data.autoSendTimeoutSeconds || 30;
+}
+
+async function saveLinkedinChatPrompt(prompt) {
+    const btn = document.getElementById('saveLinkedinChatSettingsBtn');
+    const spinner = document.getElementById('saveLinkedinChatSettingsSpinner');
+    const msg = document.getElementById('saveLinkedinChatSettingsMsg');
+    const autoAnswerEnabled = document.getElementById('linkedinAutoAnswerEnabled').checked;
+    const autoSendTimeoutSeconds = parseInt(document.getElementById('linkedinAutoSendTimeoutSeconds').value, 10) || 30;
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/linkedin-chat-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt, autoAnswerEnabled, autoSendTimeoutSeconds})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadLinkedinChatSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveLinkedinChatSettingsBtn').addEventListener('click', () =>
+    saveLinkedinChatPrompt(document.getElementById('linkedinChatPrompt').value));
+
+document.getElementById('resetLinkedinChatPromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт ответов в LinkedIn чате дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/linkedin-chat-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveLinkedinChatPrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadLinkedinChatSettings();
+
+function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str;
+    return div.innerHTML;
+}
+
+async function loadLinkedinReplyRules() {
+    const resp = await apiFetch('/api/linkedin-reply-rules');
+    const rules = await resp.json();
+    const body = document.getElementById('linkedinReplyRulesBody');
+    body.innerHTML = '';
+    for (const rule of rules) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td>${escapeHtml(rule.situation)}</td>
+            <td>${escapeHtml(rule.guidance)}</td>
+            <td><button class="btn btn-sm btn-outline-danger" data-id="${rule.id}">Удалить</button></td>
+        `;
+        tr.querySelector('button').addEventListener('click', () => deleteLinkedinReplyRule(rule.id));
+        body.appendChild(tr);
+    }
+}
+
+async function deleteLinkedinReplyRule(id) {
+    if (!confirm('Удалить это правило?')) return;
+    try {
+        const resp = await apiFetch('/api/linkedin-reply-rules/' + id, {method: 'DELETE'});
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadLinkedinReplyRules();
+    } catch (err) {
+        alert('Failed to delete: ' + err.message);
+    }
+}
+
+document.getElementById('addLinkedinReplyRuleBtn').addEventListener('click', async () => {
+    const situationEl = document.getElementById('linkedinReplyRuleSituation');
+    const guidanceEl = document.getElementById('linkedinReplyRuleGuidance');
+    const msg = document.getElementById('linkedinReplyRulesMsg');
+    const situation = situationEl.value.trim();
+    const guidance = guidanceEl.value.trim();
+    if (!situation || !guidance) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Both fields are required';
+        return;
+    }
+    try {
+        const resp = await apiFetch('/api/linkedin-reply-rules', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({situation, guidance})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        situationEl.value = '';
+        guidanceEl.value = '';
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Added';
+        await loadLinkedinReplyRules();
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to add: ' + err.message;
+    }
+});
+
+loadLinkedinReplyRules();
+
+async function loadBrowserAgentSettings() {
+    const resp = await apiFetch('/api/browser-agent-settings');
+    const data = await resp.json();
+    document.getElementById('browserAgentPrompt').value = data.prompt || '';
+}
+
+async function saveBrowserAgentPrompt(prompt) {
+    const btn = document.getElementById('saveBrowserAgentSettingsBtn');
+    const spinner = document.getElementById('saveBrowserAgentSettingsSpinner');
+    const msg = document.getElementById('saveBrowserAgentSettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/browser-agent-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadBrowserAgentSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveBrowserAgentSettingsBtn').addEventListener('click', () =>
+    saveBrowserAgentPrompt(document.getElementById('browserAgentPrompt').value));
+
+document.getElementById('resetBrowserAgentPromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт Browser Agent дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/browser-agent-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveBrowserAgentPrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadBrowserAgentSettings();
 
 // Translate has several named prompts (per language/style) instead of one — render one
 // textarea+save+reset per prompt, keyed by its `key`.

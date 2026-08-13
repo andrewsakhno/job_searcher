@@ -66,7 +66,7 @@ class SkillsFilterSpecTest {
             job("s5", "spring, react, java")
         ));
 
-        var spec = svc.build(null, null, null, null, List.of("spring"), null, null);
+        var spec = svc.build(null, null, null, null, List.of("spring"), null, null, null);
 
         assertThat(repo.findAll(spec)).hasSize(5);
     }
@@ -86,7 +86,7 @@ class SkillsFilterSpecTest {
             job("s10", "typescript, react, node")
         ));
 
-        var spec = svc.build(null, null, null, null, List.of("spring"), null, null);
+        var spec = svc.build(null, null, null, null, List.of("spring"), null, null, null);
 
         assertThat(repo.findAll(spec)).hasSize(7);
     }

@@ -18,8 +18,10 @@ import { escapeAttr } from './utils.js';
 
 const LANGUAGES = ['English', 'Polish', 'Russian', 'Ukrainian'];
 
-// jobIds with a generation currently in flight (client-side only; a page reload loses the
-// spinner but the poll keeps running server-side and the row shows generated after completion).
+// jobIds with a generation currently in flight, client-side only — but recovered on reload (see
+// recoverInFlightGenerations below) from window._generatingCoverLetterJobIds, which the server
+// derives from the durable llm_processing_queue table, so the spinner and its recovery poll
+// survive a page reload instead of silently reverting to "Generate cover letter".
 const generating = new Set();
 
 function generatedSet() {
@@ -219,3 +221,55 @@ document.addEventListener('click', (e) => {
         openGenerateModal(jobId);
     }
 });
+
+// --- reload recovery ---
+
+// Runs once per page load: restores the spinner for every jobId the server still reports as
+// queued/running (window._generatingCoverLetterJobIds, derived from the durable
+// llm_processing_queue table — see VacanciesController), then polls each until it resolves.
+// Without this, a reload during an in-flight generation would fall back to whatever
+// generated/error state was last persisted (usually "none"), losing the spinner even though the
+// generation is still running server-side.
+function recoverInFlightGenerations() {
+    for (const jobId of window._generatingCoverLetterJobIds || []) {
+        generating.add(jobId);
+        setBtnState(jobId, 'generating');
+        pollRecovery(jobId);
+    }
+}
+
+async function pollRecovery(jobId) {
+    for (;;) {
+        let resp;
+        try {
+            resp = await getGeneratedCoverLetter(jobId);
+        } catch {
+            generating.delete(jobId);
+            setBtnState(jobId, 'none');
+            return;
+        }
+        if (resp.status === 202) {
+            await new Promise(r => setTimeout(r, 3000));
+            continue;
+        }
+        generating.delete(jobId);
+        if (!resp.ok) {
+            setBtnState(jobId, 'none');
+            return;
+        }
+        const meta = await resp.json().catch(() => ({}));
+        if (meta.status === 'ERROR') {
+            errorSet().add(jobId);
+            generatedSet().delete(jobId);
+            setBtnState(jobId, 'error');
+        } else {
+            generatedSet().add(jobId);
+            errorSet().delete(jobId);
+            if (meta.atsWarning) atsWarningSet().add(jobId); else atsWarningSet().delete(jobId);
+            setBtnState(jobId, meta.atsWarning ? 'ats-warning' : 'generated');
+        }
+        return;
+    }
+}
+
+recoverInFlightGenerations();

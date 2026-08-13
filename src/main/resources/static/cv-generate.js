@@ -30,8 +30,10 @@ import { escapeAttr, escapeHtml } from './utils.js';
 
 const LANGUAGES = ['English', 'Polish', 'Russian', 'Ukrainian'];
 
-// jobIds with a generation currently in flight (client-side only; a page reload loses the
-// spinner but the poll keeps running server-side and the row shows generated after completion).
+// jobIds with a generation currently in flight, client-side only — but recovered on reload (see
+// recoverInFlightGenerations below) from window._generatingCvJobIds, which the server derives
+// from the durable llm_processing_queue table, so the spinner and its recovery poll survive a
+// page reload instead of silently reverting to "Generate tailored CV".
 const generating = new Set();
 
 function generatedSet() {
@@ -496,3 +498,74 @@ document.addEventListener('click', (e) => {
         openGenerateModal(jobId);
     }
 });
+
+// --- reload recovery ---
+
+// Runs once per page load: restores the spinner for every jobId the server still reports as
+// queued/running (window._generatingCvJobIds, derived from the durable llm_processing_queue
+// table — see VacanciesController), then polls each until it resolves. Without this, a reload
+// during an in-flight generation would fall back to whatever generated/error/needs-input state
+// was last persisted (usually "none"), losing the spinner even though the generation is still
+// running server-side — same fix as cover-letter-generate.js's recoverInFlightGenerations.
+function recoverInFlightGenerations() {
+    for (const jobId of window._generatingCvJobIds || []) {
+        generating.add(jobId);
+        setBtnState(jobId, 'generating');
+        pollRecovery(jobId);
+    }
+}
+
+// A row for a jobId already in `generating` (added above, or via a fresh generate click) can be
+// appended to the DOM later than that — infinite-scroll and temp-filters both build rows lazily,
+// well after this module's initial recoverInFlightGenerations() pass. findBtn() failed silently
+// at that point (setBtnState is a no-op when the button isn't in the DOM yet — see above), so the
+// jobId stayed stuck in `generating` (blocking clicks) while the freshly-rendered button kept
+// showing its default icon instead of the spinner. Row-appenders (api.js, temp-filters.js)
+// dispatch this event right after inserting each row so the spinner gets applied retroactively.
+document.addEventListener('job-row-rendered', (e) => {
+    const jobId = e.detail?.jobId;
+    if (jobId && generating.has(jobId)) setBtnState(jobId, 'generating');
+});
+
+async function pollRecovery(jobId) {
+    for (;;) {
+        let resp;
+        try {
+            resp = await getGeneratedCv(jobId);
+        } catch {
+            generating.delete(jobId);
+            setBtnState(jobId, 'none');
+            return;
+        }
+        if (resp.status === 202) {
+            await new Promise(r => setTimeout(r, 3000));
+            continue;
+        }
+        generating.delete(jobId);
+        if (!resp.ok) {
+            setBtnState(jobId, 'none');
+            return;
+        }
+        const meta = await resp.json().catch(() => ({}));
+        if (meta.status === 'NEEDS_INPUT') {
+            needsInputSet().add(jobId);
+            generatedSet().delete(jobId);
+            errorSet().delete(jobId);
+            setBtnState(jobId, 'needs-input');
+        } else if (meta.status === 'ERROR') {
+            errorSet().add(jobId);
+            generatedSet().delete(jobId);
+            needsInputSet().delete(jobId);
+            setBtnState(jobId, 'error');
+        } else {
+            generatedSet().add(jobId);
+            errorSet().delete(jobId);
+            needsInputSet().delete(jobId);
+            if (meta.atsWarning) atsWarningSet().add(jobId); else atsWarningSet().delete(jobId);
+            setBtnState(jobId, meta.atsWarning ? 'ats-warning' : 'generated');
+        }
+        return;
+    }
+}
+
+recoverInFlightGenerations();

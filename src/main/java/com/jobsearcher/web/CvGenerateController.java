@@ -79,9 +79,6 @@ public class CvGenerateController {
         if (job == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Vacancy not found: " + jobId));
         }
-        if (job.getDescription() == null || job.getDescription().isBlank()) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Vacancy has no description — refresh it first"));
-        }
         if (generationService.getMasterCv().isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "Master CV on /profile is empty — import or paste it first"));
         }
@@ -201,12 +198,21 @@ public class CvGenerateController {
                 .orElse(ResponseEntity.ok(Map.of("status", "PENDING")));
     }
 
+    /**
+     * 200 with the stored row if one exists; otherwise 202 {@code {status: "PENDING"}} if a generation
+     * is still queued/running for this jobId (checked via {@link RateLimiterService#isJobQueued}, backed
+     * by the durable {@code llm_processing_queue} table so it survives a page/extension reload — see
+     * the side panel's {@code refreshCvStatus}, which used to lose the "Generating…" indicator on reload
+     * because a 404 here was indistinguishable from "never started"); else 404.
+     */
     @GetMapping("/api/cv-generate")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> get(@RequestParam String jobId) {
         return generatedCvManager.findByJobId(jobId)
                 .map(cv -> ResponseEntity.ok(meta(cv)))
-                .orElse(ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "No generated CV for " + jobId)));
+                .orElseGet(() -> rateLimiterService.isJobQueued(jobId, RateLimiterService.RequestType.CV_GENERATE)
+                        ? ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("status", "PENDING"))
+                        : ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "No generated CV for " + jobId)));
     }
 
     @PutMapping("/api/cv-generate")

@@ -116,6 +116,7 @@ public class CvGenerationService {
     private final KnowledgeBankManager knowledgeBankManager;
     private final CvRenderService renderService;
     private final DefaultValuesConfig defaultValuesConfig;
+    private final VacancyDescriptionRefresher descriptionRefresher;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /** A single clarification question the LLM raised when it could not confidently map a vacancy skill onto a specific master-CV project. */
@@ -132,7 +133,8 @@ public class CvGenerationService {
                                ManualCvGenerationManager manualCvGenerationManager,
                                KnowledgeBankManager knowledgeBankManager,
                                CvRenderService renderService,
-                               DefaultValuesConfig defaultValuesConfig) {
+                               DefaultValuesConfig defaultValuesConfig,
+                               VacancyDescriptionRefresher descriptionRefresher) {
         this.rateLimiterService = rateLimiterService;
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
@@ -142,6 +144,7 @@ public class CvGenerationService {
         this.knowledgeBankManager = knowledgeBankManager;
         this.renderService = renderService;
         this.defaultValuesConfig = defaultValuesConfig;
+        this.descriptionRefresher = descriptionRefresher;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_GENERATE, this::runGenerate);
     }
 
@@ -474,6 +477,7 @@ public class CvGenerationService {
     private Map<String, Object> doGenerate(String jobId, String language, LLMAbstractEngine engine, String model) throws Exception {
         JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new IllegalStateException("Vacancy not found: " + jobId));
+        job = descriptionRefresher.ensureDescription(job);
         String description = job.getDescription();
         if (description == null || description.isBlank()) {
             throw new IllegalStateException("Vacancy has no description — refresh it first");

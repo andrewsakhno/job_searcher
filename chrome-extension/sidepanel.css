@@ -74,6 +74,201 @@ input, select, button {
   font-weight: 600;
 }
 
+.linkedin-panel {
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  padding: 8px;
+  margin-bottom: 10px;
+  background: #f6f8fa;
+}
+
+.linkedin-panel .group-title {
+  margin-top: 0;
+}
+
+.webapp-connection {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: #57606a;
+}
+
+.connection-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d0d7de;
+  flex-shrink: 0;
+  transition: background-color 0.2s ease;
+}
+
+.connection-dot.connected {
+  background: #2da44e;
+  box-shadow: 0 0 4px rgba(45, 164, 78, 0.6);
+}
+
+.connection-dot.disconnected {
+  background: #cf222e;
+}
+
+.agent-mode-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+  padding: 8px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  background: #f6f8fa;
+}
+
+.agent-mode-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #24292f;
+  cursor: pointer;
+}
+
+.agent-mode-option input {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+#linkedinIntervalInput {
+  flex: 1;
+  min-width: 0;
+}
+
+.linkedin-countdown-row {
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.linkedin-countdown-row .linkedin-countdown {
+  flex: 1;
+  margin-bottom: 0;
+}
+
+.icon-btn {
+  cursor: pointer;
+  line-height: 1;
+  padding: 4px 8px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.icon-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.linkedin-auto-draft {
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  background: #fff;
+}
+
+.linkedin-auto-draft .block-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.linkedin-auto-draft-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2da44e;
+  box-shadow: 0 0 4px rgba(45, 164, 78, 0.6);
+  flex-shrink: 0;
+}
+
+.linkedin-auto-draft .block-value {
+  white-space: pre-wrap;
+  color: #24292f;
+  margin-bottom: 6px;
+}
+
+.linkedin-auto-draft .row button {
+  flex: 1;
+  cursor: pointer;
+}
+
+#flowPanel {
+  margin-bottom: 10px;
+}
+
+#agentPanel .row button {
+  flex: 1;
+  cursor: pointer;
+}
+
+#agentPanel .row button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.agent-confirm {
+  border: 1px solid #d29922;
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  background: #fff8e6;
+}
+
+.agent-confirm .row {
+  margin-bottom: 0;
+}
+
+.agent-proposed {
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  padding: 8px;
+  margin-bottom: 6px;
+  background: #fff;
+}
+
+.agent-interpretation {
+  font-style: italic;
+  color: #57606a;
+  margin-bottom: 6px;
+}
+
+#agentProposedInput {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: inherit;
+  resize: vertical;
+  margin-bottom: 6px;
+}
+
+.agent-history {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.agent-history-row {
+  font-size: 12px;
+  color: #24292f;
+  border-bottom: 1px solid #d0d7de;
+  padding: 4px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.agent-history-row.agent-history-fail {
+  color: #cf222e;
+}
+
 .pick-btn {
   width: 100%;
   margin-bottom: 10px;

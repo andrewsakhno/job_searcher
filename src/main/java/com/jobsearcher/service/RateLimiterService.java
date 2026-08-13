@@ -97,7 +97,7 @@ public class RateLimiterService {
     public static final String ACTIVE_PROVIDER_KEY = "llm_active_provider";
     public static final LlmProvider DEFAULT_ACTIVE_PROVIDER = LlmProvider.GEMINI;
 
-    public enum RequestType { CV_MATCH, CV_MATCH_MANUAL, TRANSLATE, VERIFY_KEY, CV_GENERATE, COVER_LETTER_GENERATE, EMAIL_CLASSIFY, KB_DIALOGUE, KB_COMBINE }
+    public enum RequestType { CV_MATCH, CV_MATCH_MANUAL, VACANCY_DEVIATION, TRANSLATE, VERIFY_KEY, CV_GENERATE, COVER_LETTER_GENERATE, EMAIL_CLASSIFY, KB_DIALOGUE, KB_COMBINE, LINKEDIN_CHAT_REPLY, BROWSER_AGENT_STEP }
 
     /**
      * Sentinel key a {@link RequestHandler} may put ({@code -> Boolean.TRUE}) in its returned map to
@@ -136,9 +136,13 @@ public class RateLimiterService {
      * One currently-queued request, with its 0-indexed FIFO position across the <em>whole</em>
      * queue (every request type) and an ETA for that position — position times the lane's
      * in-memory EMA of the actually observed per-request interval, so it does factor in real
-     * in-flight call latency (see {@link Lane#getObservedAvgIntervalSecs}).
+     * in-flight call latency (see {@link Lane#getObservedAvgIntervalSecs}). {@code model} is the
+     * pinned {@code llmProvider}/{@code llmModel} from the request's own payload (see e.g.
+     * {@link com.jobsearcher.service.CvMatchService#enqueue}) when that type has a per-request
+     * model override configured, or {@code "<active provider> (auto)"} when it will run on
+     * whichever model the active engine's cascade lands on at call time.
      */
-    public record QueueItem(String id, RequestType type, String jobId, int position, long etaSeconds) {}
+    public record QueueItem(String id, RequestType type, String jobId, int position, long etaSeconds, String model) {}
 
     private final JsPropertyManager jsPropertyManager;
     private final LlmProcessingQueueManager queueManager;
@@ -232,21 +236,40 @@ public class RateLimiterService {
     /**
      * {@link #queueLane} carries every background/batch request type (CV-match scoring, CV
      * generation, translation, etc). {@link #interactiveLane} is a second, independent FIFO reserved
-     * for {@link RequestType#KB_DIALOGUE} — a live back-and-forth with a candidate waiting on each
-     * reply, which must not queue behind a long batch backlog (e.g. scoring dozens of vacancies, each
-     * call taking a minute or more) the way it did before this split existed. Both lanes ultimately
-     * call the same {@link LLMAbstractEngine}, which paces actual outbound calls per model on its own
-     * lane ({@code LLMAbstractEngine.Lane}) — so splitting the request-side FIFO here does not risk
-     * exceeding the provider's real rate limit, it only decides which requests wait on which other
-     * requests before reaching the engine.
+     * for {@link RequestType#KB_DIALOGUE}, {@link RequestType#LINKEDIN_CHAT_REPLY} and
+     * {@link RequestType#BROWSER_AGENT_STEP} — all a live back-and-forth with a candidate waiting on
+     * each reply (the last one is a candidate watching an agent run step through a page one action at
+     * a time), which must not queue behind a long batch backlog (e.g. scoring dozens of vacancies,
+     * each call taking a minute or more) the way it did before this split existed. Both lanes
+     * ultimately call the same {@link LLMAbstractEngine}, which paces actual outbound calls per model
+     * on its own lane ({@code LLMAbstractEngine.Lane}) — so splitting the request-side FIFO here does
+     * not risk exceeding the provider's real rate limit, it only decides which requests wait on which
+     * other requests before reaching the engine.
      */
     private Lane laneFor(RequestType type) {
-        return type == RequestType.KB_DIALOGUE ? interactiveLane : queueLane;
+        return type == RequestType.KB_DIALOGUE || type == RequestType.LINKEDIN_CHAT_REPLY
+                || type == RequestType.BROWSER_AGENT_STEP ? interactiveLane : queueLane;
     }
 
     /** {@code true} if a request of this type is already queued for this jobId (CV-match dedup — a job can only be queued once). */
     public boolean isJobQueued(String jobId, RequestType type) {
         return queueManager.existsQueuedJob(jobId, type.name());
+    }
+
+    /**
+     * jobIds with a request of this type currently queued/running — lets a page-load render (e.g.
+     * the vacancies table) restore an in-flight "generating…" button state that a client-side-only
+     * flag would otherwise lose on reload, without a per-row status round-trip (see
+     * {@link com.jobsearcher.web.VacanciesController}).
+     */
+    public java.util.Set<String> queuedJobIds(RequestType type) {
+        java.util.Set<String> jobIds = new java.util.HashSet<>();
+        for (LlmProcessingQueueEntry entry : queueManager.findAllOrdered()) {
+            if (type.name().equals(entry.getRequestType()) && entry.getJobId() != null) {
+                jobIds.add(entry.getJobId());
+            }
+        }
+        return jobIds;
     }
 
     /** Removes a queued-but-not-yet-run request without running it (e.g. CV-match's "clear results" action). */
@@ -384,9 +407,31 @@ public class RateLimiterService {
             Lane lane = laneFor(type);
             int position = lane == interactiveLane ? interactivePos++ : queuePos++;
             long intervalSecs = lane.getObservedAvgIntervalSecs();
-            result.add(new QueueItem(entry.getId(), type, entry.getJobId(), position, position * intervalSecs));
+            result.add(new QueueItem(entry.getId(), type, entry.getJobId(), position, position * intervalSecs,
+                    resolveQueuedModel(type, entry.getPayload())));
         }
         return result;
+    }
+
+    /**
+     * {@code VERIFY_KEY} pins no model (it lists a Gemini key's available models, not a generation
+     * call) — always {@code "—"}. Every other type pins {@code llmProvider}/{@code llmModel} in its
+     * own enqueue payload only when a per-request-type override is configured (see e.g.
+     * {@link com.jobsearcher.service.CvMatchService#enqueue}); absent that, the call falls back to
+     * the active engine's own cascade at call time, so there is no single fixed model to report yet.
+     */
+    private String resolveQueuedModel(RequestType type, String payloadJson) {
+        if (type == RequestType.VERIFY_KEY) return "—";
+        try {
+            Map<String, String> payload = objectMapper.readValue(payloadJson, new TypeReference<HashMap<String, String>>() {});
+            String model = payload.get("llmModel");
+            if (model != null && !model.isBlank()) {
+                return payload.getOrDefault("llmProvider", "") + ": " + model;
+            }
+        } catch (Exception e) {
+            log.warn("Could not parse payload for queue snapshot model column: {}", e.getMessage());
+        }
+        return getActiveProvider().name() + " (auto)";
     }
 
     /** Pauses/resumes the queue worker, across every request type. While paused, queued rows are left untouched — nothing is processed or removed. */

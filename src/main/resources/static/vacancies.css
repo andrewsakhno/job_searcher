@@ -220,6 +220,26 @@ th .col-filter-btn.active { color: #ffc107; }
 .cv-match-btn.score-yellow { background: #ffc107; color: #212529; }
 .cv-match-btn.score-red { background: #dc3545; }
 .cv-match-btn.score-error { background: #fd7e14; }
+.deviation-btn {
+    font-size: 0.85rem;
+    padding: 2px 6px;
+    line-height: 1.2;
+    border-radius: 3px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    vertical-align: middle;
+    margin-left: 3px;
+    margin-top: 3px;
+    background: #adb5bd;
+    color: #fff;
+    transition: background-color 0.15s;
+}
+.deviation-btn:hover { background: #868e96; }
+.deviation-btn.waiting { background: #6c757d; cursor: default; }
+.deviation-btn.score-green { background: #198754; }
+.deviation-btn.score-yellow { background: #ffc107; color: #212529; }
+.deviation-btn.score-red { background: #dc3545; }
+.deviation-btn.score-error { background: #fd7e14; }
 .skill-filter-pill {
     display: inline-flex;
     align-items: center;

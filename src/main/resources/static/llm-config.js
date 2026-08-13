@@ -59,6 +59,8 @@ const cascadeSliderWrap = document.getElementById('cascadeSliderWrap');
 const cascadeSlider = document.getElementById('cascadeSlider');
 const cascadeSliderTicks = document.getElementById('cascadeSliderTicks');
 const cascadeSliderModelName = document.getElementById('cascadeSliderModelName');
+const paidOnlyWrap = document.getElementById('paidOnlyWrap');
+const paidOnlyCheckbox = document.getElementById('paidOnlyCheckbox');
 
 // Human labels for the model-override request types (data-provider values = RateLimiterService.RequestType enum names).
 const REQUEST_TYPE_LABELS = {
@@ -70,6 +72,7 @@ const REQUEST_TYPE_LABELS = {
     TRANSLATE: 'Translate',
     KB_DIALOGUE: 'KB Dialogue',
     KB_COMBINE: 'KB Combine',
+    LINKEDIN_CHAT_REPLY: 'LinkedIn Chat Reply',
 };
 const MODEL_OVERRIDE_TYPES = Object.keys(REQUEST_TYPE_LABELS);
 // optgroup headings for the provider each model belongs to (values from the {provider, model} pairs).
@@ -315,6 +318,11 @@ async function loadModelOverrideConfig(type) {
     }
     renderCascadeSlider(sliderModels);
     updateCascadeSliderVisibility();
+
+    // "Use only paid model" — LINKEDIN_CHAT_REPLY only (see LinkedinChatReplyService#PAID_ONLY_KEY);
+    // meaningless for every other tab (no per-type free/paid tier concept), so stays hidden there.
+    paidOnlyWrap.classList.toggle('d-none', type !== 'LINKEDIN_CHAT_REPLY');
+    paidOnlyCheckbox.checked = !!data.paidOnly;
 }
 
 function renderQuotaExhausted(data) {
@@ -330,8 +338,8 @@ function renderQuotaExhausted(data) {
 function renderLlmQueue(data) {
     const items = data.llmQueue || [];
     llmQueueBody.innerHTML = items.length
-        ? items.map(i => `<tr><td>${i.type}</td><td>${i.jobId || '—'}</td><td>${formatEta(i.etaSeconds)}</td></tr>`).join('')
-        : '<tr><td colspan="3" class="text-muted small">No pending requests</td></tr>';
+        ? items.map(i => `<tr><td>${i.type}</td><td>${i.jobId || '—'}</td><td>${i.model || '—'}</td><td>${formatEta(i.etaSeconds)}</td></tr>`).join('')
+        : '<tr><td colspan="4" class="text-muted small">No pending requests</td></tr>';
     llmQueueTotalEl.textContent = data.llmQueueTotal ?? 0;
     llmQueuePaused = !!data.llmQueuePaused;
     llmQueuePauseBtn.textContent = llmQueuePaused ? 'Возобновить' : 'Приостановить';
@@ -537,6 +545,10 @@ saveModelOverrideBtn.addEventListener('click', async () => {
     const pipe = val.indexOf('|');
     const provider = val ? val.slice(0, pipe) : '';
     const model = val ? val.slice(pipe + 1) : '';
+    const body = { provider, model };
+    if (type === 'LINKEDIN_CHAT_REPLY') {
+        body.paidOnly = String(paidOnlyCheckbox.checked);
+    }
 
     saveModelOverrideBtn.disabled = true;
     saveModelOverrideSpinner.classList.remove('d-none');
@@ -545,7 +557,7 @@ saveModelOverrideBtn.addEventListener('click', async () => {
         const resp = await apiFetch(`/api/llm-config/model-override/${type}`, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ provider, model })
+            body: JSON.stringify(body)
         });
         if (!resp.ok) throw new Error('Status ' + resp.status);
         saveModelOverrideMsg.className = 'small mt-2 text-success';

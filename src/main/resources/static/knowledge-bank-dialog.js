@@ -1,8 +1,8 @@
 // Shared "interview me about this skill" modal: project select + free-text answer + Save.
-// Three call sites use it: cv-match.js (per-vacancy, jobId-keyed, submitKnowledgeBankInterview),
-// cv-generate-manual.js's unmatched-skill pills and profile.js's Skill Gap "Action" column (both
-// no-jobId, source=MANUAL via upsertKnowledgeBankEntry) — see ARCHITECTURE.md §6 for the full
-// DRAFT -> AI-assistant-dialogue lifecycle every entry point feeds.
+// Three call sites use it: cv-match.js (per-vacancy, jobId-keyed, submitKnowledgeBankInterview,
+// skipDescription:true — see that option below), cv-generate-manual.js's unmatched-skill pills and
+// profile.js's Skill Gap "Action" column (both no-jobId, source=MANUAL via upsertKnowledgeBankEntry)
+// — see ARCHITECTURE.md §6 for the full DRAFT -> AI-assistant-dialogue lifecycle every entry point feeds.
 //
 // Callers sometimes stack this on top of an already-open modal (e.g. cv-match.js's CV-match modal),
 // hence the explicit z-index bump on the dialog and its backdrop — Bootstrap does not raise them for
@@ -22,7 +22,12 @@ const PROJECT_ALL = 'ALL';
 // with a JSON {error|message} body surfaced on failure — same convention as every other save flow
 // in this app. projectId is a best-effort (CandidateProject.id, may be null) hint; callers that
 // don't key by it (upsertKnowledgeBankEntry) simply ignore the argument.
-export function openKnowledgeBankInterviewDialog(skill, onSave) {
+// skipDescription: cv-match.js's "vacancy score" entry point only — drops the free-text answer
+// field so confirming an unknown skill there is just project + Save/Cancel. The real content still
+// comes later via the AI-assistant follow-up dialogue (see module doc comment), so the DRAFT is
+// filed with the skill name standing in for the answer rather than leaving description blank
+// (KnowledgeBankController still requires a non-blank description on both write endpoints).
+export function openKnowledgeBankInterviewDialog(skill, onSave, { skipDescription = false } = {}) {
     document.getElementById('kbInterviewModal')?.remove();
 
     const question = `Describe your experience with ${skill}.`;
@@ -39,7 +44,7 @@ export function openKnowledgeBankInterviewDialog(skill, onSave) {
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
                 <div class="modal-body">
-                    <p class="mb-3">${escapeHtml(question)}</p>
+                    ${skipDescription ? '' : `<p class="mb-3">${escapeHtml(question)}</p>`}
                     <div class="mb-3">
                         <label class="form-label small" for="kbInterviewProject">Project</label>
                         <select class="form-select form-select-sm" id="kbInterviewProject">
@@ -48,11 +53,12 @@ export function openKnowledgeBankInterviewDialog(skill, onSave) {
                         <input type="text" class="form-control form-control-sm mt-1 d-none" id="kbInterviewProjectOther"
                                placeholder="Which project / role was this on?">
                     </div>
+                    ${skipDescription ? '' : `
                     <div class="mb-2">
                         <label class="form-label small" for="kbInterviewDescription">Your answer</label>
                         <textarea class="form-control form-control-sm" id="kbInterviewDescription" rows="5"
                                   placeholder="How you actually used it there..."></textarea>
-                    </div>
+                    </div>`}
                     <div id="kbInterviewError"></div>
                 </div>
                 <div class="modal-footer">
@@ -134,9 +140,10 @@ export function openKnowledgeBankInterviewDialog(skill, onSave) {
     submitBtn.addEventListener('click', async () => {
         const project = getSelectedProject();
         const projectId = getSelectedProjectId();
-        const description = descriptionInput.value.trim();
+        const description = skipDescription ? skill : descriptionInput.value.trim();
         if (!project || !description) {
-            errBox.innerHTML = '<div class="alert alert-danger py-2 small mb-0">Заполните и проект, и ответ.</div>';
+            errBox.innerHTML = '<div class="alert alert-danger py-2 small mb-0">'
+                + (skipDescription ? 'Выберите проект.' : 'Заполните и проект, и ответ.') + '</div>';
             return;
         }
         errBox.innerHTML = '';

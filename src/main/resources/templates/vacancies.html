@@ -109,6 +109,8 @@
                             data-filter="companies" data-popup="companiesFilterPopup">Companies: +0 | -0</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
                             data-filter="locations" data-popup="locationsFilterPopup">Locations: +0 | -0</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
+                            data-filter="subSources" data-popup="subSourcesFilterPopup">Sub-sources: +0 | -0</button>
                     <a href="/applications" class="btn btn-sm btn-outline-secondary">Applications</a>
                     <a href="/prompts" class="btn btn-sm btn-outline-secondary">Prompts &amp; CV</a>
                     <a href="/device-log" class="btn btn-sm btn-outline-secondary">Device log</a>
@@ -123,10 +125,10 @@
                             <div style="max-height: 260px; overflow-y: auto;">
                                 <table class="table table-sm mb-0">
                                     <thead>
-                                        <tr><th>Type</th><th>Job ID</th><th>ETA</th></tr>
+                                        <tr><th>Type</th><th>Job ID</th><th>Model</th><th>ETA</th></tr>
                                     </thead>
                                     <tbody id="llmQueuePopupBody">
-                                        <tr><td colspan="3" class="text-muted small">—</td></tr>
+                                        <tr><td colspan="4" class="text-muted small">—</td></tr>
                                     </tbody>
                                 </table>
                             </div>
@@ -183,7 +185,8 @@
             </div>
 
             <!-- Table -->
-            <div id="vacanciesTable" class="table-responsive">
+            <div id="vacanciesTable" class="table-responsive"
+                 th:attr="data-current-page=${currentPage},data-total-pages=${totalPages}">
                 <table class="table table-hover align-middle bg-white rounded shadow-sm">
                     <thead class="table-dark">
                     <tr>
@@ -312,7 +315,7 @@
                                         th:text="${job.marked} ? 'Unmark' : 'Mark'"></button>
                                 <button class="btn btn-sm btn-outline-primary flow-btn"
                                         th:attr="data-id=${job.jobId}, data-url=${job.url}"
-                                        th:classappend="${job.flowStatus == 'NEEDS_INPUT'} ? ' btn-warning' : (${job.flowStatus == 'DONE'} ? ' btn-success' : '')"
+                                        th:classappend="${job.flowStatus == 'NEEDS_INPUT'} ? ' btn-warning' : (${job.flowStatus == 'DONE'} ? ' btn-success' : (${job.flowStatus == 'ERROR'} ? ' btn-danger' : ''))"
                                         th:text="${job.flowStatus == null} ? 'Flow' : job.flowStatus"
                                         title="Auto-fill this vacancy's application form via the Job Searcher Helper extension"></button>
                             </div>
@@ -340,12 +343,23 @@
                                  class="text-muted small mt-1"
                                  th:text="${job.appliedAtLabel}"></div>
                         </td>
-                        <td class="clickable-company" th:attr="data-company=${job.company}">
+                        <td class="clickable-company" th:attr="data-company=${job.company}"
+                            th:with="alreadyAppliedCompany=${!job.applied and job.company != null and appliedCompanies.contains(#strings.toLowerCase(job.company))}">
                             <span class="company-badge"
-                                  th:with="alreadyAppliedCompany=${!job.applied and job.company != null and appliedCompanies.contains(#strings.toLowerCase(job.company))}"
                                   th:classappend="${(preferredCompanyNames.contains(job.company) ? ' preferred-badge' : '') + (alreadyAppliedCompany ? ' applied-company-badge' : '')}"
                                   th:title="${alreadyAppliedCompany} ? 'Вы уже откликались на вакансию этой компании' : null"
                                   th:text="${job.company}"></span>
+                            <button type="button" class="btn btn-sm deviation-btn"
+                                    th:if="${alreadyAppliedCompany}"
+                                    th:with="deviationQueued=${deviationQueuedJobIds.contains(job.jobId)}"
+                                    th:classappend="${deviationQueued} ? ' waiting' : (${job.deviationScore != null} ? (${T(java.lang.Math).abs(job.deviationScore) > 50} ? ' score-red' : (${T(java.lang.Math).abs(job.deviationScore) > 20} ? ' score-yellow' : ' score-green')) : '')"
+                                    th:attr="data-id=${job.jobId}"
+                                    th:title="${deviationQueued} ? 'Сравнение с прошлой вакансией...' : (${job.deviationScore != null} ? ('vs: ' + job.deviationComparedTitle) : 'Сравнить с вакансией, на которую вы уже откликались в этой компании')">
+                                <i th:if="${deviationQueued}" class="bi bi-hourglass-split"></i>
+                                <i th:if="${!deviationQueued and job.deviationScore == null}" class="bi bi-arrow-left-right"></i>
+                                <span th:if="${!deviationQueued and job.deviationScore != null}"
+                                      th:text="${(job.deviationScore > 0 ? '+' : '') + job.deviationScore + '%'}"></span>
+                            </button>
                         </td>
                         <td>
                             <th:block th:if="${job.locations != null and !job.locations.isEmpty()}">
@@ -358,20 +372,35 @@
                         </td>
                         <td>
                             <span class="badge bg-secondary" th:text="${job.source}"></span>
+                            <div th:if="${job.subSource != null and !#strings.isEmpty(job.subSource)}" class="mt-1">
+                                <button type="button" class="btn btn-sm btn-outline-secondary subsource-filter-btn"
+                                        th:classappend="${preferredSubSourceNames.contains(job.subSource)} ? ' preferred-badge' : ''"
+                                        th:attr="data-subsource=${job.subSource}"
+                                        th:text="${job.subSource}" title="Add to sub-source filter"></button>
+                            </div>
                             <div th:if="${job.postedAtLabel != null and !#strings.isEmpty(job.postedAtLabel)}"
                                  class="text-muted small mt-1" th:text="${job.postedAtLabel}"></div>
                         </td>
                         <td class="skills-cell">
                             <span th:if="${job.skills != null and !#strings.isEmpty(job.skills)}">
                                 <span th:each="skill : ${#strings.arraySplit(job.skills, ',')}"
-                                      th:with="trimmed=${#strings.trim(skill)}, isNth=${trimmed.endsWith(':nth')}, isRole=${trimmed.endsWith(':role')}, displayName=${isNth ? trimmed.substring(0, trimmed.length() - 4) : (isRole ? trimmed.substring(0, trimmed.length() - 5) : trimmed)}"
+                                      th:with="trimmed=${#strings.trim(skill)}, isNth=${trimmed.endsWith(':nth')}, displayName=${isNth ? trimmed.substring(0, trimmed.length() - 4) : trimmed}"
                                       class="badge bg-light text-dark border skill-badge clickable-skill"
-                                      th:classappend="${(preferredSkillNames.contains(#strings.toLowerCase(trimmed)) ? 'preferred-badge' : '') + (#strings.toLowerCase(trimmed).matches('.+:([abc][12]|native)') ? ' language-skill' : '') + (isNth ? ' nice-to-have-skill' : '') + (isRole ? ' role-skill' : '')}"
+                                      th:classappend="${(preferredSkillNames.contains(#strings.toLowerCase(trimmed)) ? 'preferred-badge' : '') + (#strings.toLowerCase(trimmed).matches('.+:([abc][12]|native)') ? ' language-skill' : '') + (isNth ? ' nice-to-have-skill' : '')}"
                                       style="cursor: pointer;"
                                       th:attr="data-skill=${trimmed}"
                                       th:text="${#strings.toUpperCase(displayName)}"></span>
                             </span>
-                            <span th:unless="${job.skills != null and !#strings.isEmpty(job.skills)}"
+                            <span th:if="${job.roles != null and !#strings.isEmpty(job.roles)}">
+                                <span th:each="role : ${#strings.arraySplit(job.roles, ',')}"
+                                      th:with="trimmed=${#strings.trim(role)}"
+                                      class="badge bg-light text-dark border skill-badge clickable-skill role-skill"
+                                      th:classappend="${preferredSkillNames.contains(#strings.toLowerCase(trimmed)) ? 'preferred-badge' : ''}"
+                                      style="cursor: pointer;"
+                                      th:attr="data-skill=${trimmed}"
+                                      th:text="${#strings.toUpperCase(trimmed)}"></span>
+                            </span>
+                            <span th:unless="${(job.skills != null and !#strings.isEmpty(job.skills)) or (job.roles != null and !#strings.isEmpty(job.roles))}"
                                   class="text-muted small">—</span>
                         </td>
                         <td th:if="${columnVisibility.get('Recruiter')}">
@@ -401,27 +430,8 @@
                 </table>
             </div>
 
-            <!-- Pagination -->
-            <nav th:if="${totalPages > 1}" id="paginationNav"
-                 th:attr="data-current=${currentPage},data-total=${totalPages}"
-                 aria-label="Vacancies pagination" style="width:fit-content;margin:1rem auto">
-                <ul class="pagination mb-0">
-                    <li class="page-item" th:classappend="${currentPage == 0} ? disabled">
-                        <a class="page-link" th:href="@{/vacancies(page=${currentPage - 1}, keyword=${keyword}, actions=${actionsUrlParam})}">&#8592;</a>
-                    </li>
-                    <li class="page-item page-num-item"
-                        th:each="i : ${#numbers.sequence(0, totalPages - 1)}"
-                        th:classappend="${i == currentPage} ? active"
-                        th:attr="data-page=${i}">
-                        <a class="page-link"
-                           th:href="@{/vacancies(page=${i}, keyword=${keyword}, actions=${actionsUrlParam})}"
-                           th:text="${i + 1}"></a>
-                    </li>
-                    <li class="page-item" th:classappend="${currentPage == totalPages - 1} ? disabled">
-                        <a class="page-link" th:href="@{/vacancies(page=${currentPage + 1}, keyword=${keyword}, actions=${actionsUrlParam})}">&#8594;</a>
-                    </li>
-                </ul>
-            </nav>
+            <!-- Infinite-scroll status: shown briefly while the next 20 vacancies load in the background -->
+            <div id="infiniteScrollStatus" class="text-center text-muted small py-2" style="display:none;"></div>
 
         </div><!-- end main content -->
 
@@ -449,6 +459,9 @@
         <button type="button" id="skillModalInclude"
                 class="btn btn-success"
                 style="flex:1;border-radius:0;">&#10003; Include</button>
+        <button type="button" id="skillModalNotSkill"
+                class="btn btn-outline-secondary"
+                style="flex:1;border-radius:0;display:none;">Not a skill</button>
         <button type="button" id="skillModalExclude"
                 class="btn btn-danger"
                 style="flex:1;border-radius:0;">&#10007; Exclude</button>
@@ -524,6 +537,23 @@
     </div>
 </div>
 
+<div id="subSourcesFilterPopup" class="filter-popup" style="display:none;" data-filter="subSources">
+    <div class="filter-popup-header">
+        <span>Sub-sources</span>
+        <button class="filter-popup-close" title="Close">&times;</button>
+    </div>
+    <div class="filter-popup-search">
+        <input type="text" class="filter-popup-search-input" placeholder="Search...">
+        <button type="button" class="filter-popup-search-clear" style="visibility:hidden;">&times;</button>
+    </div>
+    <div class="filter-popup-body">
+        <div id="subSourcesFilterPills" class="d-flex gap-1 flex-wrap"></div>
+    </div>
+    <div class="filter-popup-footer">
+        <button type="button" id="clearSubSourcesFilterBtn" class="btn btn-sm btn-link text-danger p-0">Clear all</button>
+    </div>
+</div>
+
 <!-- Loading panel (fixed position) -->
 <div id="loadingPanel" class="loading-panel" style="display:none;">
     <div class="loading-spinner">
@@ -538,12 +568,14 @@
         companies: /*[[${preferredCompanyNames}]]*/ [],
         locations: /*[[${preferredLocationNames}]]*/ [],
         skills: /*[[${preferredSkillNames}]]*/ [],
-        excludedLocations: /*[[${excludedLocationNames}]]*/ []
+        excludedLocations: /*[[${excludedLocationNames}]]*/ [],
+        subSources: /*[[${preferredSubSourceNames}]]*/ []
     };
     window._preferredTitleNames    = /*[[${preferredTitleNames}]]*/ [];
     window._preferredHighlightJobIds  = /*[[${preferredHighlightJobIds}]]*/ [];
     window._preferredTitleMatchJobIds = /*[[${preferredTitleMatchJobIds}]]*/ [];
     window._appliedCompanies          = /*[[${appliedCompanies}]]*/ [];
+    window._deviationQueuedJobIds     = /*[[${deviationQueuedJobIds}]]*/ [];
     window._refreshableSources     = /*[[${refreshableSources}]]*/ [];
     window._cvMatchQueuedJobIds    = /*[[${cvMatchQueuedJobIds}]]*/ [];
     window._cvMatchQueueTooltips   = /*[[${cvMatchQueueTooltips}]]*/ {};
@@ -551,9 +583,11 @@
     window._errorCvJobIds          = /*[[${errorCvJobIds}]]*/ [];
     window._atsWarningCvJobIds     = /*[[${atsWarningCvJobIds}]]*/ [];
     window._needsInputCvJobIds     = /*[[${needsInputCvJobIds}]]*/ [];
+    window._generatingCvJobIds     = /*[[${generatingCvJobIds}]]*/ [];
     window._generatedCoverLetterJobIds   = /*[[${generatedCoverLetterJobIds}]]*/ [];
     window._errorCoverLetterJobIds       = /*[[${errorCoverLetterJobIds}]]*/ [];
     window._atsWarningCoverLetterJobIds  = /*[[${atsWarningCoverLetterJobIds}]]*/ [];
+    window._generatingCoverLetterJobIds  = /*[[${generatingCoverLetterJobIds}]]*/ [];
     window._cvMatchThresholds      = {
         green: /*[[${cvMatchThresholdGreen}]]*/ 80,
         yellowLow: /*[[${cvMatchThresholdYellowLow}]]*/ 40,
@@ -567,6 +601,7 @@
     import './filters.js';
     import './main.js';
     import './cv-match.js';
+    import './vacancy-deviation.js';
     import './cv-generate.js';
     import './cv-generate-manual.js';
     import './cover-letter-generate.js';

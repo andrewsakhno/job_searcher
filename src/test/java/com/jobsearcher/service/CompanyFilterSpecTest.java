@@ -68,7 +68,7 @@ class CompanyFilterSpecTest {
             job("c8", "NoHireLtd")
         ));
 
-        var spec = svc.build(null, null, List.of("BadCorp", "SkipInc", "NoHireLtd"), null, null, null, null);
+        var spec = svc.build(null, null, List.of("BadCorp", "SkipInc", "NoHireLtd"), null, null, null, null, null);
 
         assertThat(repo.findAll(spec)).hasSize(5);
     }
@@ -88,7 +88,7 @@ class CompanyFilterSpecTest {
             job("c10", "NoHireLtd")
         ));
 
-        var spec = svc.build(null, null, List.of("BadCorp", "SkipInc", "NoHireLtd"), null, null, null, null);
+        var spec = svc.build(null, null, List.of("BadCorp", "SkipInc", "NoHireLtd"), null, null, null, null, null);
 
         assertThat(repo.findAll(spec)).hasSize(7);
     }

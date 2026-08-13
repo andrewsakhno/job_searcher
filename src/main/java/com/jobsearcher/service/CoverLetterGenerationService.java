@@ -59,6 +59,7 @@ public class CoverLetterGenerationService {
     private final GeneratedCoverLetterManager coverLetterManager;
     private final CoverLetterRenderService renderService;
     private final DefaultValuesConfig defaultValuesConfig;
+    private final VacancyDescriptionRefresher descriptionRefresher;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public CoverLetterGenerationService(RateLimiterService rateLimiterService,
@@ -67,7 +68,8 @@ public class CoverLetterGenerationService {
                                         ModelOverrideManager modelOverrideManager,
                                         GeneratedCoverLetterManager coverLetterManager,
                                         CoverLetterRenderService renderService,
-                                        DefaultValuesConfig defaultValuesConfig) {
+                                        DefaultValuesConfig defaultValuesConfig,
+                                        VacancyDescriptionRefresher descriptionRefresher) {
         this.rateLimiterService = rateLimiterService;
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
@@ -75,6 +77,7 @@ public class CoverLetterGenerationService {
         this.coverLetterManager = coverLetterManager;
         this.renderService = renderService;
         this.defaultValuesConfig = defaultValuesConfig;
+        this.descriptionRefresher = descriptionRefresher;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.COVER_LETTER_GENERATE, this::runGenerate);
     }
 
@@ -172,6 +175,7 @@ public class CoverLetterGenerationService {
     private Map<String, Object> doGenerate(String jobId, String language, LLMAbstractEngine engine, String model) throws Exception {
         JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new IllegalStateException("Vacancy not found: " + jobId));
+        job = descriptionRefresher.ensureDescription(job);
         String description = job.getDescription();
         if (description == null || description.isBlank()) {
             throw new IllegalStateException("Vacancy has no description — refresh it first");

@@ -21,12 +21,15 @@ import java.util.Map;
  *   <li>{@code cover_letter_generate_prompt} — the cover-letter-generation prompt</li>
  *   <li>{@code cv_match_prompt} — the CV-match scoring prompt</li>
  *   <li>{@code cv_match_manual_prompt} — the manual "Check skills" (pasted-text) CV-match scoring prompt</li>
+ *   <li>{@code vacancy_deviation_prompt} — the "deviation score" prompt comparing a vacancy against the candidate's prior application(s) at the same company</li>
  *   <li>{@code cv_generate_reviewer_prompt} — the optional CV drafter/reviewer second-pass prompt</li>
  *   <li>{@code cv_generate_clarification_prompt} — the CV-generation "I can't map this skill" clarification contract</li>
  *   <li>{@code kb_dialogue_prompt} — the Knowledge Bank AI assistant's dialogue prompt</li>
  *   <li>{@code kb_quiz_prompt} — the Knowledge Bank AI assistant's post-training reinforcement-quiz prompt (Android {@code LEARNT} queue only)</li>
  *   <li>{@code email_classify_prompt} — the applications-inbox email classification prompt</li>
  *   <li>{@code kb_combine_prompt} — the Knowledge Bank "Combine" merge prompt</li>
+ *   <li>{@code linkedin_chat_reply_prompt} — the Chrome extension's LinkedIn chat reply-drafting prompt</li>
+ *   <li>{@code browser_agent_prompt} — the Chrome extension's goal-directed Browser Agent next-action-decision prompt</li>
  * </ul>
  */
 @Component
@@ -39,12 +42,15 @@ public class DefaultValuesConfig {
     private String coverLetterGeneratePrompt = "";
     private String cvMatchPrompt = "";
     private String cvMatchManualPrompt = "";
+    private String vacancyDeviationPrompt = "";
     private String cvGenerateReviewerPrompt = "";
     private String cvGenerateClarificationPrompt = "";
     private String kbDialoguePrompt = "";
     private String kbQuizPrompt = "";
     private String emailClassifyPrompt = "";
     private String kbCombinePrompt = "";
+    private String linkedinChatReplyPrompt = "";
+    private String browserAgentPrompt = "";
 
     public DefaultValuesConfig(@Value("classpath:default-values.yml") Resource resource) {
         try {
@@ -60,12 +66,15 @@ public class DefaultValuesConfig {
                 coverLetterGeneratePrompt = String.valueOf(data.getOrDefault("cover_letter_generate_prompt", ""));
                 cvMatchPrompt = String.valueOf(data.getOrDefault("cv_match_prompt", ""));
                 cvMatchManualPrompt = String.valueOf(data.getOrDefault("cv_match_manual_prompt", ""));
+                vacancyDeviationPrompt = String.valueOf(data.getOrDefault("vacancy_deviation_prompt", ""));
                 cvGenerateReviewerPrompt = String.valueOf(data.getOrDefault("cv_generate_reviewer_prompt", ""));
                 cvGenerateClarificationPrompt = String.valueOf(data.getOrDefault("cv_generate_clarification_prompt", ""));
                 kbDialoguePrompt = String.valueOf(data.getOrDefault("kb_dialogue_prompt", ""));
                 kbQuizPrompt = String.valueOf(data.getOrDefault("kb_quiz_prompt", ""));
                 emailClassifyPrompt = String.valueOf(data.getOrDefault("email_classify_prompt", ""));
                 kbCombinePrompt = String.valueOf(data.getOrDefault("kb_combine_prompt", ""));
+                linkedinChatReplyPrompt = String.valueOf(data.getOrDefault("linkedin_chat_reply_prompt", ""));
+                browserAgentPrompt = String.valueOf(data.getOrDefault("browser_agent_prompt", ""));
             }
         } catch (Exception e) {
             log.error("Error loading default-values.yml", e);
@@ -92,6 +101,10 @@ public class DefaultValuesConfig {
         return cvMatchManualPrompt;
     }
 
+    public String getVacancyDeviationPrompt() {
+        return vacancyDeviationPrompt;
+    }
+
     public String getCvGenerateReviewerPrompt() {
         return cvGenerateReviewerPrompt;
     }
@@ -114,5 +127,13 @@ public class DefaultValuesConfig {
 
     public String getKbCombinePrompt() {
         return kbCombinePrompt;
+    }
+
+    public String getLinkedinChatReplyPrompt() {
+        return linkedinChatReplyPrompt;
+    }
+
+    public String getBrowserAgentPrompt() {
+        return browserAgentPrompt;
     }
 }

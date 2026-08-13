@@ -63,7 +63,7 @@ class TitleFilterSpecTest {
             job("t5", "Java Architect")
         ));
 
-        var spec = svc.build(null, null, null, List.of("java"), null, null, null);
+        var spec = svc.build(null, null, null, List.of("java"), null, null, null, null);
 
         assertThat(repo.findAll(spec)).hasSize(5);
     }
@@ -83,7 +83,7 @@ class TitleFilterSpecTest {
             job("t10", "DevOps Specialist")
         ));
 
-        var spec = svc.build(null, null, null, List.of("java"), null, null, null);
+        var spec = svc.build(null, null, null, List.of("java"), null, null, null, null);
 
         assertThat(repo.findAll(spec)).hasSize(7);
     }

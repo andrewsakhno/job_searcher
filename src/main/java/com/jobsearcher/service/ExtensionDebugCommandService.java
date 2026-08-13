@@ -1,0 +1,55 @@
+package com.jobsearcher.service;
+
+import org.springframework.stereotype.Service;
+
+import java.util.Map;
+import java.util.Optional;
+import java.util.Queue;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+/**
+ * In-memory command queue bridging the MCP server ({@link com.jobsearcher.mcp.ExtensionMcpConfig}) to
+ * the Chrome extension's side panel: a tool call {@link #enqueueAndWait} drops a command on the queue
+ * and blocks on its future, the side panel polls {@code GET /api/extension/debug/next-command} (only
+ * while it's actually open — see {@code sidepanel.js}) and forwards it to {@code content.js} against
+ * the active tab, then reports the result back via {@code POST /api/extension/debug/result/{id}} which
+ * completes the future. Deliberately not persisted — this is a live debugging channel for whatever tab
+ * the candidate currently has open, not a durable job queue like every other enqueue/poll flow in this
+ * app (e.g. {@link RateLimiterService}).
+ */
+@Service
+public class ExtensionDebugCommandService {
+
+    public record PendingCommand(String id, String type) {}
+
+    private final Queue<PendingCommand> queue = new ConcurrentLinkedQueue<>();
+    private final Map<String, CompletableFuture<Map<String, Object>>> pending = new ConcurrentHashMap<>();
+
+    /** Queues one command of {@code type} and returns a future that completes once the extension reports back, or times out after {@code timeoutSeconds} if no side panel ever picks it up. */
+    public CompletableFuture<Map<String, Object>> enqueueAndWait(String type, long timeoutSeconds) {
+        String id = UUID.randomUUID().toString();
+        CompletableFuture<Map<String, Object>> future = new CompletableFuture<>();
+        pending.put(id, future);
+        queue.add(new PendingCommand(id, type));
+        return future.orTimeout(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+                .whenComplete((r, e) -> pending.remove(id));
+    }
+
+    /** Called by the side panel's poll loop; each command is handed to exactly one poller. */
+    public Optional<PendingCommand> pollNext() {
+        return Optional.ofNullable(queue.poll());
+    }
+
+    /** Called by the side panel once it has executed a command against the active tab's content script. */
+    public boolean complete(String id, Map<String, Object> result) {
+        CompletableFuture<Map<String, Object>> future = pending.get(id);
+        if (future == null) {
+            return false;
+        }
+        future.complete(result);
+        return true;
+    }
+}

@@ -1,6 +1,6 @@
 // API calls
 
-import { escapeHtml, renderJobRow, adaptPagination } from './utils.js';
+import { escapeHtml, renderJobRow, isScrolledPast } from './utils.js';
 
 // Fire-and-forget: report a failed client request to the server so backend-invisible
 // failures (e.g. a fetch that returned a non-ok status) leave a trace on the server.
@@ -53,7 +53,8 @@ let lastRowContext = typeof window._columnVisibility !== 'undefined'
             companies:        new Set((window._preferredNames || {}).companies        || []),
             locations:        new Set((window._preferredNames || {}).locations        || []),
             skills:           new Set((window._preferredNames || {}).skills           || []),
-            excludedLocations: new Set((window._preferredNames || {}).excludedLocations || [])
+            excludedLocations: new Set((window._preferredNames || {}).excludedLocations || []),
+            subSources:       new Set((window._preferredNames || {}).subSources       || [])
         },
         preferredTitleNames: window._preferredTitleNames || [],
         refreshableSources:  new Set(window._refreshableSources || []),
@@ -66,7 +67,8 @@ let lastRowContext = typeof window._columnVisibility !== 'undefined'
         coverLetterJobIds:            new Set(window._generatedCoverLetterJobIds || []),
         errorCoverLetterJobIds:       new Set(window._errorCoverLetterJobIds || []),
         atsWarningCoverLetterJobIds:  new Set(window._atsWarningCoverLetterJobIds || []),
-        appliedCompanies:             new Set(window._appliedCompanies || [])
+        appliedCompanies:             new Set(window._appliedCompanies || []),
+        deviationQueuedJobIds:        new Set(window._deviationQueuedJobIds || [])
       }
     : null;
 export function getLastRowContext() { return lastRowContext; }
@@ -637,6 +639,37 @@ export async function skipKbDialogueDraft(entryId) {
     });
 }
 
+export async function requestVacancyDeviation(jobId) {
+    return apiFetch('/api/jobs/vacancy-deviation?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
+}
+
+export async function getVacancyDeviationStatus(jobId) {
+    const resp = await apiFetch('/api/jobs/vacancy-deviation?jobId=' + encodeURIComponent(jobId));
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
+export async function getVacancyDeviationQueue() {
+    const resp = await apiFetch('/api/jobs/vacancy-deviation/queue');
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
+export async function lookupSkill(name) {
+    const resp = await apiFetch('/api/skills/lookup?name=' + encodeURIComponent(name));
+    if (!resp.ok) return {exists: false, notSkill: false};
+    return resp.json();
+}
+
+export async function markSkillNotSkill(name) {
+    return apiFetch('/api/skills/not-skill?name=' + encodeURIComponent(name), {method: 'POST'});
+}
+
+export async function clearVacancyDeviation(jobId) {
+    const resp = await apiFetch('/api/jobs/vacancy-deviation?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+}
+
 export async function getCvMatchRateLimitStatus() {
     const resp = await apiFetch('/api/jobs/cv-match/rate-limit-status');
     if (!resp.ok) return {exhausted: false, untilEpochMillis: 0};
@@ -852,53 +885,133 @@ export async function removeFilterValue(name, value) {
     });
 }
 
-function buildPageUrl(page) {
-    const params = new URLSearchParams(window.location.search);
-    params.set('page', page);
-    params.delete('companies');
-    params.delete('locations');
-    params.delete('titles');
-    params.delete('skills');
-    return '/vacancies?' + params.toString();
+// Infinite-scroll state for the /vacancies table — tracks which page was loaded last so
+// loadMoreVacanciesIfNeeded() knows whether there's anything left to fetch.
+let scrollState = {page: 0, totalPages: 1, loading: false};
+
+function setScrollState(page, totalPages) {
+    scrollState = {page, totalPages, loading: false};
+    updateScrollStatus();
 }
 
-function rebuildPaginationNav(currentPage, totalPages) {
-    let nav = document.getElementById('paginationNav');
-
-    if (totalPages <= 1) {
-        nav?.remove();
-        return;
+function updateScrollStatus() {
+    const el = document.getElementById('infiniteScrollStatus');
+    if (!el) return;
+    if (scrollState.loading) {
+        el.textContent = 'Loading more vacancies…';
+        el.style.display = 'block';
+    } else {
+        el.style.display = 'none';
+        el.textContent = '';
     }
+}
 
-    if (!nav) {
-        nav = document.createElement('nav');
-        nav.id = 'paginationNav';
-        nav.setAttribute('aria-label', 'Vacancies pagination');
-        nav.style.cssText = 'width:fit-content;margin:1rem auto';
-        document.getElementById('vacanciesTable')?.after(nav);
+// Pulls every per-job-page lookup set (preferred highlights, CV/cover-letter status, etc.) off a
+// /api/vacancies/page response into the shape renderJobRow() expects. Shared by the initial render
+// and infinite-scroll appends so both stay in sync with the response shape.
+function extractRowContextSets(data) {
+    return {
+        preferredHighlightSet: new Set(data.preferredHighlightJobIds || []),
+        preferredTitleJobIds:  new Set(data.preferredTitleJobIds     || []),
+        preferredNames: {
+            companies:        new Set(data.preferredCompanyNames   || []),
+            locations:        new Set(data.preferredLocationNames  || []),
+            skills:           new Set(data.preferredSkillNames     || []),
+            excludedLocations: new Set(data.excludedLocationNames  || []),
+            subSources:       new Set(data.preferredSubSourceNames || [])
+        },
+        preferredTitleNames: data.preferredTitleNames || [],
+        columnVisibility: data.columnVisibility,
+        refreshableSources:  new Set(data.refreshableSources || []),
+        cvMatchQueuedJobIds: new Set(data.cvMatchQueuedJobIds || []),
+        cvMatchQueueTooltips: data.cvMatchQueueTooltips || {},
+        generatedCvJobIds:   new Set(data.generatedCvJobIds || []),
+        errorCvJobIds:       new Set(data.errorCvJobIds || []),
+        atsWarningCvJobIds:  new Set(data.atsWarningCvJobIds || []),
+        needsInputCvJobIds:  new Set(data.needsInputCvJobIds || []),
+        coverLetterJobIds:            new Set(data.generatedCoverLetterJobIds || []),
+        errorCoverLetterJobIds:       new Set(data.errorCoverLetterJobIds || []),
+        atsWarningCoverLetterJobIds:  new Set(data.atsWarningCoverLetterJobIds || []),
+        appliedCompanies:             new Set(data.appliedCompanies || []),
+        deviationQueuedJobIds:        new Set(data.deviationQueuedJobIds || [])
+    };
+}
+
+function appendJobRows(tbody, jobs, ctx, columnVisibility) {
+    for (const job of jobs) {
+        try {
+            tbody.appendChild(renderJobRow(job, ctx.preferredHighlightSet, ctx.preferredNames, columnVisibility,
+                ctx.preferredTitleJobIds, null, ctx.refreshableSources, ctx.cvMatchQueuedJobIds, ctx.cvMatchQueueTooltips,
+                ctx.generatedCvJobIds, ctx.errorCvJobIds, ctx.atsWarningCvJobIds, ctx.needsInputCvJobIds,
+                ctx.coverLetterJobIds, ctx.errorCoverLetterJobIds, ctx.atsWarningCoverLetterJobIds,
+                ctx.appliedCompanies, ctx.deviationQueuedJobIds));
+            document.dispatchEvent(new CustomEvent('job-row-rendered', {detail: {jobId: job.jobId}}));
+        } catch (e) {
+            console.error('[vacancies] renderJobRow failed for job', job.jobId, e);
+        }
     }
+}
 
-    nav.dataset.current = currentPage;
-    nav.dataset.total = totalPages;
+function buildVacanciesPageUrl(page) {
+    const params = new URLSearchParams(window.location.search);
+    const keyword = params.get('keyword') ?? '';
+    const url = new URL('/api/vacancies/page', window.location.origin);
+    url.searchParams.set('page', String(page));
+    if (keyword) url.searchParams.set('keyword', keyword);
+    params.getAll('actions').forEach(v => url.searchParams.append('actions', v));
+    return url;
+}
 
-    const prevDisabled = currentPage === 0 ? 'disabled' : '';
-    const nextDisabled = currentPage === totalPages - 1 ? 'disabled' : '';
+// Reads the server-rendered page's pagination state (vacancies.html renders page 0 directly via
+// Thymeleaf) so infinite scroll knows where to resume without an extra fetch on load.
+export function initScrollStateFromDom() {
+    const container = document.getElementById('vacanciesTable');
+    if (!container) return;
+    const page = parseInt(container.dataset.currentPage ?? '0', 10) || 0;
+    const totalPages = parseInt(container.dataset.totalPages ?? '1', 10) || 1;
+    setScrollState(page, totalPages);
+}
 
-    let pagesHtml = '';
-    for (let i = 0; i < totalPages; i++) {
-        const active = i === currentPage ? 'active' : '';
-        pagesHtml += `<li class="page-item page-num-item ${active}" data-page="${i}">
-            <a class="page-link" href="${buildPageUrl(i)}">${i + 1}</a>
-        </li>`;
+// Called on every scroll of #vacanciesTable; fetches and appends the next 20 vacancies once the
+// user has scrolled past 80% of the currently loaded content.
+export async function loadMoreVacanciesIfNeeded() {
+    if (scrollState.loading) return;
+    if (scrollState.page + 1 >= scrollState.totalPages) return;
+    if (!isScrolledPast(document.getElementById('vacanciesTable'))) return;
+
+    scrollState.loading = true;
+    updateScrollStatus();
+    const nextPage = scrollState.page + 1;
+    const start = Date.now();
+    try {
+        const resp = await apiFetch(buildVacanciesPageUrl(nextPage).toString());
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data.cvMatchThresholds) window._cvMatchThresholds = data.cvMatchThresholds;
+
+        const tbody = document.getElementById('vacanciesTableBody');
+        const ctx = extractRowContextSets(data);
+        appendJobRows(tbody, data.jobs.content, ctx, data.columnVisibility);
+        lastRowContext = ctx;
+
+        scrollState.page = nextPage;
+        scrollState.totalPages = data.jobs.totalPages;
+
+        const statsEl = document.getElementById('vacanciesStats');
+        if (statsEl) {
+            const shownCount = tbody.querySelectorAll('tr[id]').length;
+            const params = new URLSearchParams(window.location.search);
+            const keyword = params.get('keyword') ?? '';
+            statsEl.innerHTML = `Showing <strong>${shownCount}</strong> of <strong>${data.jobs.totalElements}</strong> vacancies`
+                + (keyword ? ` for "<strong>${escapeHtml(keyword)}</strong>"` : '');
+        }
+    } catch (e) {
+        console.error('[vacancies] loadMoreVacanciesIfNeeded failed', e);
+        reportClientError({method: 'GET', url: '/api/vacancies/page', status: 0, message: e.message, duration: Date.now() - start});
+    } finally {
+        scrollState.loading = false;
+        updateScrollStatus();
     }
-
-    nav.innerHTML = `<ul class="pagination mb-0">
-        <li class="page-item ${prevDisabled}"><a class="page-link" href="${buildPageUrl(currentPage - 1)}">&#8592;</a></li>
-        ${pagesHtml}
-        <li class="page-item ${nextDisabled}"><a class="page-link" href="${buildPageUrl(currentPage + 1)}">&#8594;</a></li>
-    </ul>`;
-
-    adaptPagination();
 }
 
 function showLoadingPanel() {
@@ -911,6 +1024,9 @@ function hideLoadingPanel() {
     if (panel) panel.style.display = 'none';
 }
 
+// Full reset of the vacancies table (filters changed, manual refresh, archiving). Always starts
+// from `page` and re-arms infinite scroll from there — further pages are appended by
+// loadMoreVacanciesIfNeeded() as the user scrolls, instead of separate pagination links.
 export async function refreshVacanciesTable(page = 0) {
     showLoadingPanel();
 
@@ -918,10 +1034,7 @@ export async function refreshVacanciesTable(page = 0) {
     try {
         const params = new URLSearchParams(window.location.search);
         const keyword = params.get('keyword') ?? '';
-        const url = new URL('/api/vacancies/page', window.location.origin);
-        url.searchParams.set('page', String(page));
-        if (keyword) url.searchParams.set('keyword', keyword);
-        params.getAll('actions').forEach(v => url.searchParams.append('actions', v));
+        const url = buildVacanciesPageUrl(page);
 
         console.debug('[vacancies] refreshVacanciesTable: fetching', url.toString());
         const resp = await apiFetch(url.toString());
@@ -939,34 +1052,9 @@ export async function refreshVacanciesTable(page = 0) {
             tr.innerHTML = `<td colspan="${colspan}" class="text-center text-muted py-4">No vacancies match the current filters</td>`;
             tbody.appendChild(tr);
         } else {
-            const preferredHighlightSet = new Set(data.preferredHighlightJobIds || []);
-            const preferredTitleJobIds  = new Set(data.preferredTitleJobIds     || []);
-            const preferredNames = {
-                companies:        new Set(data.preferredCompanyNames   || []),
-                locations:        new Set(data.preferredLocationNames  || []),
-                skills:           new Set(data.preferredSkillNames     || []),
-                excludedLocations: new Set(data.excludedLocationNames  || [])
-            };
-            const refreshableSources = new Set(data.refreshableSources || []);
-            const cvMatchQueuedJobIds = new Set(data.cvMatchQueuedJobIds || []);
-            const cvMatchQueueTooltips = data.cvMatchQueueTooltips || {};
-            const generatedCvJobIds = new Set(data.generatedCvJobIds || []);
-            const errorCvJobIds = new Set(data.errorCvJobIds || []);
-            const atsWarningCvJobIds = new Set(data.atsWarningCvJobIds || []);
-            const needsInputCvJobIds = new Set(data.needsInputCvJobIds || []);
-            const coverLetterJobIds = new Set(data.generatedCoverLetterJobIds || []);
-            const errorCoverLetterJobIds = new Set(data.errorCoverLetterJobIds || []);
-            const atsWarningCoverLetterJobIds = new Set(data.atsWarningCoverLetterJobIds || []);
-            const appliedCompanies = new Set(data.appliedCompanies || []);
-            for (const job of data.jobs.content) {
-                try {
-                    tbody.appendChild(renderJobRow(job, preferredHighlightSet, preferredNames, data.columnVisibility, preferredTitleJobIds, null, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds, coverLetterJobIds, errorCoverLetterJobIds, atsWarningCoverLetterJobIds, appliedCompanies));
-                } catch (e) {
-                    console.error('[vacancies] renderJobRow failed for job', job.jobId, e);
-                    continue;
-                }
-            }
-            lastRowContext = { preferredHighlightSet, preferredTitleJobIds, preferredNames, columnVisibility: data.columnVisibility, refreshableSources, cvMatchQueuedJobIds, cvMatchQueueTooltips, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds, coverLetterJobIds, errorCoverLetterJobIds, atsWarningCoverLetterJobIds, appliedCompanies, preferredTitleNames: data.preferredTitleNames || [] };
+            const ctx = extractRowContextSets(data);
+            appendJobRows(tbody, data.jobs.content, ctx, data.columnVisibility);
+            lastRowContext = ctx;
         }
 
         const statsEl = document.getElementById('vacanciesStats');
@@ -975,7 +1063,7 @@ export async function refreshVacanciesTable(page = 0) {
                 + (keyword ? ` for "<strong>${escapeHtml(keyword)}</strong>"` : '');
         }
 
-        rebuildPaginationNav(page, data.jobs.totalPages);
+        setScrollState(page, data.jobs.totalPages);
         console.debug('[vacancies] refreshVacanciesTable: render complete for page', page);
     } catch (e) {
         console.error('[vacancies] refreshVacanciesTable failed', e);

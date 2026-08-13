@@ -14,6 +14,8 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.JoinTable;
+import jakarta.persistence.ManyToMany;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
@@ -26,6 +28,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 
 @Entity
 @Table(name = "job_postings", indexes = {
@@ -34,6 +37,8 @@ import java.util.List;
     @Index(name = "idx_jp_source", columnList = "source")
 })
 public class JobPosting {
+
+    static final int MAX_LOCATION_LENGTH = 500;
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -49,7 +54,7 @@ public class JobPosting {
     @CollectionTable(name = "vacancy_locations",
                      joinColumns = @JoinColumn(name = "job_id"),
                      indexes = @Index(name = "idx_vl_job_id", columnList = "job_id"))
-    @Column(name = "location")
+    @Column(name = "location", length = MAX_LOCATION_LENGTH)
     @BatchSize(size = 50)
     private List<String> locations = new ArrayList<>();
 
@@ -57,15 +62,53 @@ public class JobPosting {
     private String url;
 
     private String source;
+
+    /**
+     * {@link #url}'s host (e.g. {@code careers.hellofresh.com}, {@code pl.whatjobs.com}) — currently
+     * only populated by {@code FreeHireScraperService}, since FreeHire is an aggregator whose own
+     * {@code url} always points at the external board a posting was actually pulled from rather than
+     * at freehire.dev itself. {@link #source} stays the scraper that discovered the row (e.g.
+     * "FreeHire"); this field is the finer-grained "which site did this really come from", exposed to
+     * the UI as its own smart-filter column so postings can be included/excluded per origin board.
+     * When the {@code url} is missing/unparseable, {@code FreeHireScraperService} falls back to the
+     * FreeHire API's own {@code source} field (its provider/ATS key, e.g. {@code greenhouse},
+     * {@code erecruiter}) instead of leaving this null.
+     */
+    @Column(name = "sub_source")
+    private String subSource;
+
     private String salary;
 
-    @ElementCollection(fetch = FetchType.EAGER)
-    @CollectionTable(name = "vacancy_skills",
-                     joinColumns = @JoinColumn(name = "job_id"),
-                     indexes = @Index(name = "idx_vs_job_id", columnList = "job_id"))
-    @Column(name = "skill")
+    /**
+     * Many-to-one against the standing skill vocabulary ({@link Skill}, table {@code skills}) rather
+     * than a plain string per row: several vacancies share one {@link Skill} row instead of each
+     * repeating the same text. Deleting/archiving a vacancy only ever removes its
+     * {@code vacancy_skills} link row — the {@link Skill} itself (and hence the vocabulary used for
+     * canonicalization and future description-text matching for scrapers without explicit skill
+     * data) is never touched. No cascade: entities here must already be persisted (see {@code
+     * SkillCanonicalizationService#resolveSkills}) before being attached, so a never-seen-before name
+     * can't be inserted twice by two jobs in the same batch.
+     */
+    @ManyToMany(fetch = FetchType.EAGER)
+    @JoinTable(name = "vacancy_skills",
+              joinColumns = @JoinColumn(name = "job_id"),
+              inverseJoinColumns = @JoinColumn(name = "skill_id"),
+              indexes = @Index(name = "idx_vs_job_id", columnList = "job_id"))
     @BatchSize(size = 50)
-    private List<String> skillList = new ArrayList<>();
+    private List<Skill> skills = new ArrayList<>();
+
+    /**
+     * Broad source-side job categories (e.g. InHire's "roles" taxonomy — "non_it_sales"), kept
+     * separate from {@link #skills} so a category never masquerades as a technical skill in
+     * skill-gap/distinct-skills queries. See {@code InhireScraperService#extractRoles}.
+     */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "vacancy_roles",
+                     joinColumns = @JoinColumn(name = "job_id"),
+                     indexes = @Index(name = "idx_vr_job_id", columnList = "job_id"))
+    @Column(name = "role")
+    @BatchSize(size = 50)
+    private List<String> roleList = new ArrayList<>();
 
     @Column(name = "discovered_at")
     private LocalDateTime discoveredAt;
@@ -145,6 +188,36 @@ public class JobPosting {
     @Column(name = "cv_match_last_model")
     private String cvMatchLastModel;
 
+    /** -100..100: how much more (positive) or less (negative) demanding this vacancy is versus the candidate's prior application(s) at the same company — {@code VacancyDeviationService}. */
+    @Column(name = "deviation_score")
+    private Integer deviationScore;
+
+    @Column(name = "deviation_summary", columnDefinition = "TEXT")
+    private String deviationSummary;
+
+    /** The full structured comparison ({@code techStackChanges}/{@code experienceLevel}/{@code responsibilitiesChanges}/{@code conditionsAndBenefits}) as JSON text, rendered by the deviation modal. */
+    @Column(name = "deviation_result_json", columnDefinition = "TEXT")
+    private String deviationResultJson;
+
+    /** Title of the previously-applied vacancy at this company the LLM anchored its comparison on. */
+    @Column(name = "deviation_compared_title")
+    private String deviationComparedTitle;
+
+    @Column(name = "deviation_computed_at")
+    private LocalDateTime deviationComputedAt;
+
+    @Column(name = "deviation_last_prompt", columnDefinition = "TEXT")
+    private String deviationLastPrompt;
+
+    @Column(name = "deviation_last_raw_response", columnDefinition = "TEXT")
+    private String deviationLastRawResponse;
+
+    @Column(name = "deviation_last_provider")
+    private String deviationLastProvider;
+
+    @Column(name = "deviation_last_model")
+    private String deviationLastModel;
+
     @Column(columnDefinition = "boolean")
     private Boolean marked;
 
@@ -211,7 +284,17 @@ public class JobPosting {
     public void setCompany(String company) { this.company = company; }
 
     public List<String> getLocations() { return locations; }
-    public void setLocations(List<String> locations) { this.locations = locations; }
+
+    /**
+     * Scraped location text is free-form and occasionally arrives as one long
+     * eligibility list (e.g. Remotive's candidate_required_location); truncate
+     * defensively so a single oversized entry can't fail the whole batch insert.
+     */
+    public void setLocations(List<String> locations) {
+        this.locations = locations == null ? new ArrayList<>() : locations.stream()
+                .map(l -> l != null && l.length() > MAX_LOCATION_LENGTH ? l.substring(0, MAX_LOCATION_LENGTH) : l)
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
 
     public String getLocationString() {
         return locations == null || locations.isEmpty() ? null : String.join(", ", locations);
@@ -222,6 +305,9 @@ public class JobPosting {
 
     public String getSource() { return source; }
     public void setSource(String source) { this.source = source; }
+
+    public String getSubSource() { return subSource; }
+    public void setSubSource(String subSource) { this.subSource = subSource; }
 
     public String getSalary() { return salary; }
     public void setSalary(String salary) { this.salary = salary; }
@@ -242,20 +328,63 @@ public class JobPosting {
     public String getRecruiter() { return recruiter; }
     public void setRecruiter(String recruiter) { this.recruiter = recruiter; }
 
-    public List<String> getSkillList() { return skillList; }
+    /** Already-persisted {@link Skill} references — used by persistence paths after resolution (see {@code SkillCanonicalizationService}). */
+    public List<Skill> getSkillEntities() { return skills; }
+
+    /** Attaches already-resolved/persisted {@link Skill} entities. Never call with transient (unsaved) skills. */
+    public void setSkillEntities(List<Skill> skills) { this.skills = skills; }
 
     public String getSkills() {
-        return skillList == null || skillList.isEmpty() ? null : String.join(", ", skillList);
+        return skills == null || skills.isEmpty() ? null
+            : skills.stream().map(Skill::getName).collect(java.util.stream.Collectors.joining(", "));
     }
 
+    /**
+     * Plain CSV round-trip for scrapers and the staging-table CSV columns — builds transient
+     * (unsaved) {@link Skill} holders, fine for in-memory/staging use but never for a JobPosting
+     * about to be {@code save()}d directly (use {@link #setSkillEntities} with resolved entities
+     * instead, or the transient names will each try to insert their own {@code skills} row).
+     */
     public void setSkills(String csv) {
-        if (skillList == null) skillList = new ArrayList<>();
-        else skillList.clear();
+        skills = new ArrayList<>();
         if (csv != null && !csv.isBlank()) {
             Arrays.stream(csv.split(","))
                 .map(String::trim).filter(s -> !s.isBlank())
-                .forEach(skillList::add);
+                .map(Skill::new)
+                .forEach(skills::add);
         }
+    }
+
+    public List<String> getRoleList() { return roleList; }
+
+    public String getRoles() {
+        return roleList == null || roleList.isEmpty() ? null : String.join(", ", roleList);
+    }
+
+    public void setRoles(String csv) {
+        if (roleList == null) roleList = new ArrayList<>();
+        else roleList.clear();
+        if (csv != null && !csv.isBlank()) {
+            Arrays.stream(csv.split(","))
+                .map(String::trim).filter(s -> !s.isBlank())
+                .forEach(roleList::add);
+        }
+    }
+
+    /**
+     * {@link #skills} + {@link #roleList} merged, each role suffixed {@code ":role"} — the legacy
+     * wire shape the Android app still expects (a single skill-shaped list), kept so the Android
+     * client needs no changes while the DB itself keeps skills and roles separate.
+     */
+    @Transient
+    @JsonIgnore
+    public List<String> getSkillListWithRoleSuffix() {
+        List<String> skillNames = skills == null ? List.of()
+            : skills.stream().map(Skill::getName).toList();
+        if (roleList == null || roleList.isEmpty()) return skillNames;
+        List<String> merged = new ArrayList<>(skillNames);
+        roleList.forEach(r -> merged.add(r + ":role"));
+        return merged;
     }
 
     public String getDescription() { return description; }
@@ -374,6 +503,36 @@ public class JobPosting {
     public void setCvMatchRequiredSkills(List<String> requiredSkills) {
         this.cvMatchRequiredSkills = joinLines(requiredSkills);
     }
+
+    public Integer getDeviationScore() { return deviationScore; }
+    public void setDeviationScore(Integer deviationScore) { this.deviationScore = deviationScore; }
+
+    public String getDeviationSummary() { return deviationSummary; }
+    public void setDeviationSummary(String deviationSummary) { this.deviationSummary = deviationSummary; }
+
+    @JsonIgnore
+    public String getDeviationResultJson() { return deviationResultJson; }
+    public void setDeviationResultJson(String deviationResultJson) { this.deviationResultJson = deviationResultJson; }
+
+    public String getDeviationComparedTitle() { return deviationComparedTitle; }
+    public void setDeviationComparedTitle(String deviationComparedTitle) { this.deviationComparedTitle = deviationComparedTitle; }
+
+    public LocalDateTime getDeviationComputedAt() { return deviationComputedAt; }
+    public void setDeviationComputedAt(LocalDateTime deviationComputedAt) { this.deviationComputedAt = deviationComputedAt; }
+
+    @JsonIgnore
+    public String getDeviationLastPrompt() { return deviationLastPrompt; }
+    public void setDeviationLastPrompt(String deviationLastPrompt) { this.deviationLastPrompt = deviationLastPrompt; }
+
+    @JsonIgnore
+    public String getDeviationLastRawResponse() { return deviationLastRawResponse; }
+    public void setDeviationLastRawResponse(String deviationLastRawResponse) { this.deviationLastRawResponse = deviationLastRawResponse; }
+
+    public String getDeviationLastProvider() { return deviationLastProvider; }
+    public void setDeviationLastProvider(String deviationLastProvider) { this.deviationLastProvider = deviationLastProvider; }
+
+    public String getDeviationLastModel() { return deviationLastModel; }
+    public void setDeviationLastModel(String deviationLastModel) { this.deviationLastModel = deviationLastModel; }
 
     private static List<String> splitLines(String text) {
         if (text == null || text.isBlank()) return List.of();

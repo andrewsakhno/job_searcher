@@ -1,11 +1,13 @@
 // Temporary filters toggle (Vue.js)
 
 import { fetchVacanciesPage, refreshVacanciesTable, getFilterState } from './api.js';
-import { renderJobRow } from './utils.js';
+import { renderJobRow, isScrolledPast } from './utils.js';
 
 const { createApp, ref, onMounted } = Vue;
 
 let currentTempPage = 0;
+let tempTotalPages = 1;
+let tempLoading = false;
 let cachedPreferredData = null;
 
 async function loadPreferredData() {
@@ -37,6 +39,44 @@ function computeTitleIds(jobs, titlePatterns) {
     );
 }
 
+function renderTempFiltersRows(tbody, jobs, columnVisibility) {
+    if (cachedPreferredData) {
+        const preferredTitleJobIds = computeTitleIds(jobs, cachedPreferredData.prefTitles);
+        const excludedTitleJobIds  = computeTitleIds(jobs, cachedPreferredData.excTitles);
+        jobs.forEach(job => {
+            tbody.appendChild(renderJobRow(job, null, cachedPreferredData.names, columnVisibility, preferredTitleJobIds, excludedTitleJobIds));
+            document.dispatchEvent(new CustomEvent('job-row-rendered', {detail: {jobId: job.jobId}}));
+        });
+    } else {
+        jobs.forEach(job => {
+            tbody.appendChild(renderJobRow(job, null, null, columnVisibility));
+            document.dispatchEvent(new CustomEvent('job-row-rendered', {detail: {jobId: job.jobId}}));
+        });
+    }
+}
+
+// Fetches and appends the next page of vacancies (under the temp-filters preview) once the table
+// has been scrolled past 80% — the temp-filters analogue of api.js's loadMoreVacanciesIfNeeded().
+export async function loadMoreTempFiltersIfNeeded() {
+    if (tempLoading) return;
+    if (currentTempPage + 1 >= tempTotalPages) return;
+    if (!isScrolledPast(document.getElementById('vacanciesTable'))) return;
+
+    tempLoading = true;
+    const nextPage = currentTempPage + 1;
+    try {
+        const data = await fetchVacanciesPage(nextPage);
+        const tbody = document.getElementById('vacanciesTableBody');
+        renderTempFiltersRows(tbody, data.jobs.content, data.columnVisibility);
+        currentTempPage = nextPage;
+        tempTotalPages = data.jobs.totalPages;
+    } catch (e) {
+        console.error('[vacancies] loadMoreTempFiltersIfNeeded: error loading page', e);
+    } finally {
+        tempLoading = false;
+    }
+}
+
 createApp({
     setup() {
         const tempFiltersEnabled = ref(false);
@@ -45,6 +85,7 @@ createApp({
 
         const loadTempFiltersPage = async (pageNum) => {
             isLoading.value = true;
+            tempLoading = true;
             try {
                 console.debug('[vacancies] loadTempFiltersPage: start, page', pageNum);
                 const data = await fetchVacanciesPage(pageNum);
@@ -52,37 +93,18 @@ createApp({
 
                 const tbody = document.getElementById('vacanciesTableBody');
                 tbody.innerHTML = '';
-
-                if (cachedPreferredData) {
-                    const preferredTitleJobIds = computeTitleIds(data.jobs.content, cachedPreferredData.prefTitles);
-                    const excludedTitleJobIds  = computeTitleIds(data.jobs.content, cachedPreferredData.excTitles);
-                    data.jobs.content.forEach(job => {
-                        tbody.appendChild(renderJobRow(job, null, cachedPreferredData.names, data.columnVisibility, preferredTitleJobIds, excludedTitleJobIds));
-                    });
-                } else {
-                    data.jobs.content.forEach(job => {
-                        tbody.appendChild(renderJobRow(job, null, null, data.columnVisibility));
-                    });
-                }
+                renderTempFiltersRows(tbody, data.jobs.content, data.columnVisibility);
 
                 currentTempPage = pageNum;
+                tempTotalPages = data.jobs.totalPages;
                 currentPage.value = pageNum;
-                updatePaginationUI(pageNum, data.jobs.totalPages);
                 console.debug('[vacancies] loadTempFiltersPage: render complete for page', pageNum);
             } catch (e) {
                 console.error('[vacancies] loadTempFiltersPage: error loading page', e);
             } finally {
                 isLoading.value = false;
+                tempLoading = false;
             }
-        };
-
-        const updatePaginationUI = (activePage, totalPages) => {
-            const nav = document.getElementById('paginationNav');
-            if (!nav) return;
-
-            nav.querySelectorAll('.page-num-item').forEach(item => {
-                item.classList.toggle('active', parseInt(item.dataset.page) === activePage);
-            });
         };
 
         const toggleTempFilters = async (enabled) => {
@@ -92,54 +114,11 @@ createApp({
                 cachedPreferredData = await loadPreferredData();
                 await loadTempFiltersPage(0);
                 document.getElementById('tempFiltersStatus').style.display = 'inline-block';
-                setupPaginationHandlers();
             } else {
                 cachedPreferredData = null;
                 document.getElementById('tempFiltersStatus').style.display = 'none';
-                removePaginationHandlers();
                 await refreshVacanciesTable(0);
             }
-        };
-
-        const setupPaginationHandlers = () => {
-            const nav = document.getElementById('paginationNav');
-            if (!nav) return;
-
-            nav.querySelectorAll('.page-num-item a').forEach(link => {
-                link.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    const pageNum = parseInt(link.closest('.page-num-item').dataset.page);
-                    loadTempFiltersPage(pageNum);
-                });
-            });
-
-            const prevBtn = nav.querySelector('.page-item:first-child a');
-            if (prevBtn && !nav.querySelector('.page-item:first-child').classList.contains('disabled')) {
-                prevBtn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    if (currentTempPage > 0) {
-                        loadTempFiltersPage(currentTempPage - 1);
-                    }
-                });
-            }
-
-            const nextBtn = nav.querySelector('.page-item:last-child a');
-            if (nextBtn && !nav.querySelector('.page-item:last-child').classList.contains('disabled')) {
-                nextBtn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    const totalPages = parseInt(nav.dataset.total);
-                    if (currentTempPage < totalPages - 1) {
-                        loadTempFiltersPage(currentTempPage + 1);
-                    }
-                });
-            }
-        };
-
-        const removePaginationHandlers = () => {
-            const nav = document.getElementById('paginationNav');
-            if (!nav) return;
-            const newNav = nav.cloneNode(true);
-            nav.parentNode.replaceChild(newNav, nav);
         };
 
         onMounted(() => {
@@ -147,8 +126,7 @@ createApp({
                 console.debug('[vacancies] filterChanged event received (temp-filters), tempFiltersEnabled=', tempFiltersEnabled.value);
                 if (!tempFiltersEnabled.value) return;
                 cachedPreferredData = await loadPreferredData();
-                await loadTempFiltersPage(currentTempPage);
-                setupPaginationHandlers();
+                await loadTempFiltersPage(0);
             });
         });
 

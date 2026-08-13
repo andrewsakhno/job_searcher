@@ -3,6 +3,27 @@
 // matching data block before saving the (domain, xpath) -> dataKey mapping back to the server.
 const API_BASE = 'http://localhost:8080';
 
+// Mirrors background.js's FlowState — kept as a literal copy since background/content/sidepanel are
+// separate unbundled scripts with no shared import; only the states this panel reacts to directly.
+const FlowState = Object.freeze({
+  NAVIGATING: 'NAVIGATING',
+  VERIFYING_SITE: 'VERIFYING_SITE',
+  SITE_UNKNOWN: 'SITE_UNKNOWN',
+  READY: 'READY',
+  RUNNING: 'RUNNING',
+  DONE: 'DONE',
+  ERROR: 'ERROR'
+});
+
+// Kept open for as long as this side panel document is alive — background.js listens for its
+// connect/disconnect to know whether the panel is actually open, and goes fully inert (no LinkedIn
+// alarm ticks, no current-user tab tracking) the moment it disconnects (panel closed/hidden).
+chrome.runtime.connect({ name: 'sidepanel' });
+
+// Mirrors AGENT_MODE_STORAGE_KEY (declared further below, next to loadAgentMode/the radio handlers)
+// — read here too since the LinkedIn Auto-Check countdown needs it before that section runs.
+let currentAgentMode = 'manual';
+
 let currentBlocks = [];
 let pickModeOn = false;
 let pendingPick = null;
@@ -17,6 +38,8 @@ let flowResumeJobId = null;
 // flowResumeJobId so an unrelated CV-status refresh (e.g. browsing a different vacancy) never
 // accidentally resumes a paused flow for another jobId.
 let flowWaitingForCv = null;
+// jobId the currently-shown "Start Processing" button (FlowState.READY) belongs to.
+let currentFlowJobId = null;
 
 // Synthetic block for the file-attachment field: not part of the server's data blocks (it has no
 // text value), but mapped through the same Pick-mode -> ExtensionFieldSelector flow as every other
@@ -42,6 +65,29 @@ const pageMarkupsPanel = document.getElementById('pageMarkupsPanel');
 const pageMarkupsList = document.getElementById('pageMarkupsList');
 const pageMarkupsApplyBtn = document.getElementById('pageMarkupsApplyBtn');
 const pageMarkupsStatus = document.getElementById('pageMarkupsStatus');
+const flowPanel = document.getElementById('flowPanel');
+const flowStartBtn = document.getElementById('flowStartBtn');
+const webappConnectionDot = document.getElementById('webappConnectionDot');
+const linkedinIntervalInput = document.getElementById('linkedinIntervalInput');
+const linkedinIntervalSaveBtn = document.getElementById('linkedinIntervalSaveBtn');
+const linkedinIntervalStatus = document.getElementById('linkedinIntervalStatus');
+const linkedinAutoDraftsList = document.getElementById('linkedinAutoDraftsList');
+const linkedinNextCheckTimer = document.getElementById('linkedinNextCheckTimer');
+const linkedinForceCheckBtn = document.getElementById('linkedinForceCheckBtn');
+const agentModeRadios = document.querySelectorAll('input[name="agentMode"]');
+const agentStartBtn = document.getElementById('agentStartBtn');
+const agentStopBtn = document.getElementById('agentStopBtn');
+const agentStatus = document.getElementById('agentStatus');
+const agentConfirmWrap = document.getElementById('agentConfirmWrap');
+const agentConfirmText = document.getElementById('agentConfirmText');
+const agentApproveBtn = document.getElementById('agentApproveBtn');
+const agentRejectBtn = document.getElementById('agentRejectBtn');
+const agentHistoryList = document.getElementById('agentHistoryList');
+const agentProposedWrap = document.getElementById('agentProposedWrap');
+const agentInterpretation = document.getElementById('agentInterpretation');
+const agentProposedInput = document.getElementById('agentProposedInput');
+const agentProposedSubmitBtn = document.getElementById('agentProposedSubmitBtn');
+const agentSaveAsRuleCheckbox = document.getElementById('agentSaveAsRuleCheckbox');
 
 let currentPageMarkupFields = [];
 
@@ -107,6 +153,559 @@ async function applyPageMarkups() {
   }
 }
 
+// ---- Webapp connection indicator -------------------------------------------------------------------
+// Small lamp showing whether the local server (API_BASE) is reachable — polled on an interval since
+// the panel has no other way to learn the server came back up after being down.
+
+async function refreshWebappConnection() {
+  try {
+    const res = await fetch(`${API_BASE}/actuator/health`);
+    webappConnectionDot.classList.toggle('connected', res.ok);
+    webappConnectionDot.classList.toggle('disconnected', !res.ok);
+  } catch (e) {
+    webappConnectionDot.classList.remove('connected');
+    webappConnectionDot.classList.add('disconnected');
+  }
+}
+
+refreshWebappConnection();
+setInterval(refreshWebappConnection, 15000);
+
+// ---- MCP debug bridge -------------------------------------------------------------------------------
+// Lets the backend's MCP server (`linkedin_debug_scrape` tool, com.jobsearcher.mcp.ExtensionMcpConfig)
+// reach into whatever tab this side panel has open, so Claude Code itself can diagnose a scraping bug
+// (e.g. "No messages found") without separate browser automation. Polled only while the panel is open —
+// that's the only time there's an active tab worth inspecting — via a plain queue/poll pair
+// (GET next-command / POST result) rather than a push channel, matching every other extension<->backend
+// flow in this app.
+
+async function pollDebugCommand() {
+  let command;
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/debug/next-command`);
+    if (res.status === 204 || !res.ok) return; // 204 = nothing queued right now
+    command = await res.json();
+  } catch (e) {
+    return;
+  }
+  let result;
+  try {
+    if (command.type === 'SCRAPE_LINKEDIN_CHAT_DEBUG') {
+      const tab = await getActiveTab();
+      result = tab?.id
+          ? await chrome.tabs.sendMessage(tab.id, { type: 'DEBUG_SCRAPE_LINKEDIN_CHAT' })
+          : { error: 'no active tab' };
+    } else {
+      result = { error: 'unknown command type: ' + command.type };
+    }
+  } catch (e) {
+    result = { error: e.message };
+  }
+  try {
+    await fetch(`${API_BASE}/api/extension/debug/result/${encodeURIComponent(command.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(result || {})
+    });
+  } catch (e) {
+    // best-effort — if this fails, the MCP tool call just times out with "no response" rather than hanging forever
+  }
+}
+
+setInterval(pollDebugCommand, 2000);
+
+// ---- LinkedIn Auto-Check ---------------------------------------------------------------------------
+// Always visible — configures background.js's periodic alarm and shows what it's found. The interval is persisted server-side
+// (GET/PUT /api/extension/linkedin-chat/check-interval) rather than in chrome.storage so it survives
+// reinstalling the extension the same way every other candidate setting does. Saving pushes the new
+// value to background.js via LINKEDIN_INTERVAL_UPDATED so the running alarm picks it up immediately
+// instead of waiting for the next service-worker restart.
+
+async function loadLinkedinCheckInterval() {
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/check-interval`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { minutes } = await res.json();
+    linkedinIntervalInput.value = minutes;
+  } catch (e) {
+    linkedinIntervalStatus.textContent = 'Failed to load interval: ' + e.message;
+  }
+}
+
+async function saveLinkedinCheckInterval() {
+  const minutes = parseInt(linkedinIntervalInput.value, 10);
+  if (!Number.isInteger(minutes) || minutes < 1) {
+    linkedinIntervalStatus.textContent = 'Enter a whole number of minutes (1 or more)';
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/check-interval`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ minutes })
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    chrome.runtime.sendMessage({ type: 'LINKEDIN_INTERVAL_UPDATED', minutes });
+    linkedinIntervalStatus.textContent = 'Saved';
+  } catch (e) {
+    linkedinIntervalStatus.textContent = 'Save failed: ' + e.message;
+  }
+}
+
+/** Renders the replies background.js auto-drafted for unread conversations found on its last periodic check (background.js's runLinkedinCheck/pollPendingLinkedinDrafts) — each conversation only ever produces one draft per install (dedup keyed by thread URL), so a dismissed or inserted draft won't reappear. */
+async function loadLinkedinAutoDrafts() {
+  const response = await chrome.runtime.sendMessage({ type: 'GET_LINKEDIN_AUTO_DRAFTS' });
+  const drafts = response?.drafts || [];
+  linkedinAutoDraftsList.innerHTML = '';
+  drafts.forEach((d) => {
+    const card = document.createElement('div');
+    card.className = 'linkedin-auto-draft';
+
+    const name = document.createElement('div');
+    name.className = 'block-label';
+    if (d.recovered) {
+      // Finished behind background.js's linkedinDraftPoll alarm after the panel that requested it
+      // (draftLinkedinReply) had already given up watching — the dot is the only sign this draft took
+      // the slow path instead of coming back live.
+      const dot = document.createElement('span');
+      dot.className = 'linkedin-auto-draft-dot';
+      dot.title = 'Finished in the background after the original request timed out';
+      name.appendChild(dot);
+    }
+    const label = document.createElement('span');
+    label.textContent = d.sent
+      ? `${d.name} — sent automatically`
+      : d.inserted ? `${d.name} — inserted into chat, awaiting Send` : d.name;
+    name.appendChild(label);
+
+    const reply = document.createElement('div');
+    reply.className = 'block-value';
+    reply.textContent = d.reply;
+
+    const row = document.createElement('div');
+    row.className = 'row';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.textContent = 'Copy';
+    copyBtn.onclick = () => navigator.clipboard.writeText(d.reply);
+
+    const openBtn = document.createElement('button');
+    openBtn.textContent = 'Open conversation';
+    openBtn.onclick = () => chrome.tabs.create({ url: d.conversationId });
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.onclick = async () => {
+      await chrome.runtime.sendMessage({ type: 'DISMISS_LINKEDIN_DRAFT', id: d.id });
+      loadLinkedinAutoDrafts();
+    };
+
+    row.append(copyBtn, openBtn, dismissBtn);
+    card.append(name, reply, row);
+    linkedinAutoDraftsList.appendChild(card);
+  });
+}
+
+// Countdown to the alarm's next tick. scheduledTime comes straight from chrome.alarms (background.js's
+// GET_LINKEDIN_CHECK_ALARM_INFO), so re-fetching it is the only way to stay correct after a save
+// (chrome.alarms.create restarts the countdown) or once the previous tick has fired.
+let linkedinNextCheckAt = null;
+let linkedinCountdownTimer = null;
+let linkedinCountdownRefreshInFlight = false;
+
+function formatLinkedinCountdown(ms) {
+  const totalSeconds = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `Next check in ${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+function stopLinkedinCountdown() {
+  if (linkedinCountdownTimer) {
+    clearInterval(linkedinCountdownTimer);
+    linkedinCountdownTimer = null;
+  }
+  linkedinNextCheckAt = null;
+  linkedinNextCheckTimer.textContent = '';
+}
+
+function tickLinkedinCountdown() {
+  if (linkedinNextCheckAt == null) return;
+  const remaining = linkedinNextCheckAt - Date.now();
+  if (remaining <= 0) {
+    linkedinNextCheckTimer.textContent = 'Checking…';
+    if (!linkedinCountdownRefreshInFlight) {
+      linkedinCountdownRefreshInFlight = true;
+      // The alarm fires on the browser's schedule, not ours — poll every second until
+      // chrome.alarms reports the next (rescheduled) fire time rather than assuming a fixed delay.
+      refreshLinkedinCountdown().finally(() => { linkedinCountdownRefreshInFlight = false; });
+    }
+    return;
+  }
+  linkedinNextCheckTimer.textContent = formatLinkedinCountdown(remaining);
+}
+
+// Only 'auto' mode ever fires the underlying check (background.js's alarm handler is gated on
+// agentMode === 'auto'), so the countdown itself must stay silent in every other mode — otherwise it
+// keeps ticking down to a check that will never actually run.
+async function refreshLinkedinCountdown() {
+  if (currentAgentMode !== 'auto') {
+    stopLinkedinCountdown();
+    return;
+  }
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'GET_LINKEDIN_CHECK_ALARM_INFO' });
+    linkedinNextCheckAt = response?.scheduledTime ?? null;
+    if (linkedinNextCheckAt == null) {
+      linkedinNextCheckTimer.textContent = '';
+      return;
+    }
+    tickLinkedinCountdown();
+    if (!linkedinCountdownTimer) linkedinCountdownTimer = setInterval(tickLinkedinCountdown, 1000);
+  } catch (e) {
+    linkedinNextCheckTimer.textContent = '';
+  }
+}
+
+linkedinIntervalSaveBtn.onclick = async () => {
+  await saveLinkedinCheckInterval();
+  refreshLinkedinCountdown();
+};
+linkedinForceCheckBtn.onclick = async () => {
+  linkedinForceCheckBtn.disabled = true;
+  try {
+    await chrome.runtime.sendMessage({ type: 'FORCE_LINKEDIN_CHECK' });
+    await loadLinkedinAutoDrafts();
+    await refreshLinkedinCountdown();
+  } finally {
+    linkedinForceCheckBtn.disabled = false;
+  }
+};
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === 'LINKEDIN_DRAFTS_UPDATED') {
+    loadLinkedinAutoDrafts();
+    refreshLinkedinCountdown();
+  }
+});
+
+loadLinkedinCheckInterval();
+loadLinkedinAutoDrafts();
+refreshLinkedinCountdown();
+
+// ---- Agent mode --------------------------------------------------------------------------------------
+// Which of the three LinkedIn-reply mechanisms is armed: 'auto' (background.js's periodic inbox scan,
+// see runLinkedinCheck), 'currentUser' (background.js watches only the currently open conversation and
+// auto-replies whenever the candidate tabs back to it), or 'manual' (today's default — only the
+// Start button above does anything). Persisted in chrome.storage.local (AGENT_MODE_STORAGE_KEY,
+// mirrored in background.js) so both contexts agree on it across service-worker restarts; changing it
+// here also pushes AGENT_MODE_UPDATED so a running service worker picks it up immediately.
+const AGENT_MODE_STORAGE_KEY = 'agentMode';
+
+async function loadAgentMode() {
+  const { [AGENT_MODE_STORAGE_KEY]: mode } = await chrome.storage.local.get(AGENT_MODE_STORAGE_KEY);
+  const value = mode || 'manual';
+  currentAgentMode = value;
+  agentModeRadios.forEach((r) => { r.checked = r.value === value; });
+  refreshLinkedinCountdown();
+}
+
+agentModeRadios.forEach((radio) => {
+  radio.onchange = async () => {
+    if (!radio.checked) return;
+    currentAgentMode = radio.value;
+    await chrome.storage.local.set({ [AGENT_MODE_STORAGE_KEY]: radio.value });
+    chrome.runtime.sendMessage({ type: 'AGENT_MODE_UPDATED', mode: radio.value }).catch(() => {});
+    // Switching away from 'auto' stops the countdown immediately (see refreshLinkedinCountdown) —
+    // switching to it restarts the countdown right away instead of waiting for the next poll.
+    refreshLinkedinCountdown();
+  };
+});
+
+loadAgentMode();
+
+// ---- Browser Agent ---------------------------------------------------------------------------------
+// Start reads the open LinkedIn conversation and drafts/inserts a reply (see startLinkedinAutoReply
+// below). background.js still exposes goal-directed AgentRun (read -> decide -> act loop against
+// content.js's AGENT_READ_PAGE/AGENT_EXECUTE_ACTION layer) and this panel still renders its
+// state/confirm UI, but nothing in the sidepanel triggers AGENT_START with a goal anymore. Every
+// render re-fetches the current run from background.js (AGENT_GET_STATE) rather than trusting a
+// pushed AGENT_STATE payload directly, so switching tabs always reflects whichever run (if any)
+// belongs to the tab now active.
+
+let currentAgentTabId = null;
+// Conversation transcript kept between the first (no-answer) draft attempt and a follow-up call
+// once the candidate types their own answer into agentProposedInput — see startLinkedinAutoReply.
+// agentPendingThreadId identifies WHICH conversation that transcript belongs to (LinkedIn's own
+// thread id, parsed from the URL) — the candidate can freely switch to a different person's chat
+// while the proposed-answer box is still showing, and submitting must never silently phrase an
+// answer meant for one person into whichever conversation happens to be open by then.
+let agentPendingMessages = null;
+let agentPendingThreadId = null;
+// Conversation partner's name, best-effort scraped alongside agentPendingMessages — carried through
+// to the backend's queue entry (see draftLinkedinReply) purely so a LINKEDIN_CHAT_REPLY row is
+// identifiable on /llm-config instead of anonymous, e.g. while diagnosing a "draft timed out".
+let agentPendingName = '';
+
+function agentHistoryLabel(h) {
+  if (h.note) return h.note;
+  let label = h.action || '';
+  if (h.targetText) label += ` — "${h.targetText}"`;
+  if (h.value) label += ` = "${h.value}"`;
+  if (h.ok === false && h.error) label += ` (failed: ${h.error})`;
+  return label;
+}
+
+function renderAgentState(state) {
+  currentAgentTabId = state?.tabId ?? null;
+  const running = state?.state === 'RUNNING' || state?.state === 'NEEDS_CONFIRM';
+  agentStartBtn.disabled = running;
+  agentStopBtn.style.display = running ? '' : 'none';
+  agentStatus.textContent = state ? `Step ${state.stepCount} — ${state.state}` : '';
+  agentHistoryList.innerHTML = '';
+  (state?.history || []).slice().reverse().forEach((h) => {
+    const row = document.createElement('div');
+    row.className = 'agent-history-row' + (h.ok === false ? ' agent-history-fail' : '');
+    row.textContent = agentHistoryLabel(h);
+    if (h.reason) row.title = h.reason;
+    agentHistoryList.appendChild(row);
+  });
+  if (state?.state === 'NEEDS_CONFIRM' && state.pendingAction) {
+    agentConfirmWrap.style.display = 'block';
+    const p = state.pendingAction;
+    agentConfirmText.textContent = `About to ${p.type} "${p.targetText || p.targetId}"`
+      + (p.reason ? ` — ${p.reason}` : '') + '. Approve?';
+  } else {
+    agentConfirmWrap.style.display = 'none';
+  }
+}
+
+async function loadAgentState() {
+  try {
+    const state = await chrome.runtime.sendMessage({ type: 'AGENT_GET_STATE' });
+    renderAgentState(state);
+  } catch (e) {
+    renderAgentState(null);
+  }
+}
+
+// ---- Empty-goal shortcut: reply to the open LinkedIn conversation ----------------------------------
+// Leaving the goal blank on an open LinkedIn conversation skips the generic click/type agent loop
+// entirely (which has no grounding in the master CV, hence the quality gap a blind "type" action has)
+// and instead reuses LinkedinChatReplyService — the same CV-grounded drafter the "LinkedIn Assistant"
+// panel's "Suggest reply" button already rides, just triggered from here and auto-inserted (never
+// auto-sent) when the model itself is confident it can answer. When it isn't confident — the CV
+// doesn't support a real answer, or what's being asked falls outside a chat reply entirely (e.g. "send
+// me an email") — it returns a plain-language interpretation of what's actually being asked instead of
+// guessing, and the candidate's own typed answer (any language) is phrased into the actual reply by a
+// second call instead.
+
+function isLinkedinConversationUrl(url) {
+  try {
+    return new URL(url).hostname.endsWith('linkedin.com') && /\/messaging\//.test(new URL(url).pathname);
+  } catch (e) {
+    return false;
+  }
+}
+
+/** LinkedIn's own thread id from a `/messaging/thread/<id>/` URL, or null for the plain inbox (no thread open) / a non-LinkedIn URL — used to detect the candidate switching to a different person's conversation. */
+function linkedinThreadId(url) {
+  try {
+    const match = new URL(url).pathname.match(/\/messaging\/thread\/([^/]+)/);
+    return match ? match[1] : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/** Called alongside the panel's other tab-change hooks: if a proposed-answer box is showing and the candidate has since switched to a different LinkedIn conversation (or navigated away from LinkedIn), that draft no longer applies to what's on screen — discard it rather than risk phrasing a stale answer into the wrong person's chat. */
+async function checkLinkedinConversationChanged() {
+  if (agentProposedWrap.style.display === 'none' || !agentPendingThreadId) return;
+  const tab = await getActiveTab();
+  const currentThreadId = tab?.url ? linkedinThreadId(tab.url) : null;
+  if (currentThreadId === agentPendingThreadId) return;
+  agentProposedWrap.style.display = 'none';
+  agentPendingMessages = null;
+  agentPendingThreadId = null;
+  agentPendingName = '';
+  agentStatus.textContent = 'Conversation changed — click Start again to draft a reply for this person';
+}
+
+async function startLinkedinAutoReply() {
+  const tab = await getActiveTab();
+  if (!tab?.id || !isLinkedinConversationUrl(tab.url || '')) {
+    agentStatus.textContent = 'Leave the goal empty only with an open LinkedIn conversation — it reads the chat and drafts/inserts a reply';
+    return;
+  }
+  agentStartBtn.disabled = true;
+  agentProposedWrap.style.display = 'none';
+  agentHistoryList.innerHTML = '';
+  agentStatus.textContent = 'Reading conversation…';
+  try {
+    const scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_LINKEDIN_CHAT' });
+    const messages = scrapeRes?.messages || [];
+    if (!messages.length) {
+      agentStatus.textContent = 'No messages found — open a conversation first';
+      return;
+    }
+    agentPendingMessages = messages;
+    agentPendingThreadId = linkedinThreadId(tab.url);
+    agentPendingName = scrapeRes?.name || '';
+    agentStatus.textContent = 'Drafting a reply…';
+    const draft = await draftLinkedinReply(messages, undefined, agentPendingName, tab.url);
+    await applyLinkedinDraft(tab.id, draft);
+  } catch (e) {
+    agentStatus.textContent = 'Failed: ' + e.message;
+  } finally {
+    agentStartBtn.disabled = false;
+  }
+}
+
+/**
+ * POSTs to the /api/extension/linkedin-chat/reply endpoint, plus the optional candidateAnswer, and
+ * polls it to completion. `name` (the conversation partner, best-effort) is only used to tag the
+ * backend's queue entry for this request — it does not affect drafting. `threadUrl` (the tab's URL
+ * at call time) is only used if this poll loop times out — see below.
+ *
+ * The interactive lane also carries KB_DIALOGUE and BROWSER_AGENT_STEP calls (see
+ * RateLimiterService#laneFor), so a reply already waiting behind one or two of those is normal, not
+ * stuck — the deadline below is generous for that reason. If it's ever hit anyway, the request is not
+ * abandoned: it's handed off to background.js (REGISTER_PENDING_LINKEDIN_DRAFT) so its own
+ * linkedinDraftPoll alarm keeps checking every minute — same durable poll this panel's LinkedIn
+ * Auto-Check list already relies on — and the result lands there once ready (tagged "background" by
+ * loadLinkedinAutoDrafts) even though this call already gave up and threw.
+ */
+async function draftLinkedinReply(messages, candidateAnswer, name, threadUrl) {
+  const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages, candidateAnswer: candidateAnswer || undefined, name: name || undefined })
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const { id } = await res.json();
+  const deadline = Date.now() + 180000;
+  while (Date.now() < deadline) {
+    const pollRes = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply/poll/${encodeURIComponent(id)}`);
+    const data = pollRes.ok ? await pollRes.json() : { status: 'FAILED' };
+    if (data.status === 'DONE') return data;
+    if (data.status === 'FAILED') throw new Error(data.error || 'draft failed');
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  chrome.runtime.sendMessage({ type: 'REGISTER_PENDING_LINKEDIN_DRAFT', id, threadUrl, name }).catch(() => {});
+  throw new Error('still queued behind other requests — it\'ll appear in the LinkedIn Auto-Check list below once ready, no need to retry');
+}
+
+/**
+ * Best-effort — a failure here never blocks the actual reply flow, it just means the rule wasn't
+ * saved. `situation` is the model's own `interpretation` of what was being asked (already a decent
+ * situation description, no need to make the candidate write one from scratch); `guidance` is
+ * whatever the candidate just typed as their answer.
+ */
+async function saveLinkedinReplyRule(situation, guidance) {
+  try {
+    await fetch(`${API_BASE}/api/linkedin-reply-rules`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ situation, guidance })
+    });
+  } catch (e) {
+    // Non-fatal — the reply itself already went through.
+  }
+}
+
+/** Confident: inserts straight into the compose box (never sends — same convention as every other LinkedIn insert in this extension). Not confident: shows the model's interpretation of what's being asked plus the "type your own answer" box instead of guessing. */
+async function applyLinkedinDraft(tabId, draft) {
+  if (draft.confident && draft.reply) {
+    const insertRes = await chrome.tabs.sendMessage(tabId, { type: 'INSERT_LINKEDIN_REPLY', text: draft.reply });
+    agentStatus.textContent = insertRes?.ok ? 'Reply drafted and inserted — review and hit Send yourself' : 'Drafted, but could not find the compose box';
+    const row = document.createElement('div');
+    row.className = 'agent-history-row';
+    row.textContent = draft.reply;
+    agentHistoryList.appendChild(row);
+    agentProposedWrap.style.display = 'none';
+    agentPendingMessages = null;
+    agentPendingThreadId = null;
+    agentPendingName = '';
+  } else {
+    agentStatus.textContent = "Not confident enough to answer on its own — see below";
+    agentInterpretation.textContent = draft.interpretation || "Couldn't tell what's being asked — check the conversation yourself.";
+    agentProposedInput.value = '';
+    agentSaveAsRuleCheckbox.checked = false;
+    agentProposedWrap.style.display = 'block';
+  }
+}
+
+agentProposedSubmitBtn.onclick = async () => {
+  const answer = agentProposedInput.value.trim();
+  if (!answer || !agentPendingMessages) return;
+  const tab = await getActiveTab();
+  if (!tab?.id) return;
+  // Hard guard: the candidate may have switched to a different person's conversation while this
+  // box was open (see checkLinkedinConversationChanged, which handles the common case proactively) —
+  // re-verify right before the call fires regardless, since that's the one check that actually
+  // prevents phrasing this answer into the wrong chat.
+  if (linkedinThreadId(tab.url || '') !== agentPendingThreadId) {
+    agentProposedWrap.style.display = 'none';
+    agentPendingMessages = null;
+    agentPendingThreadId = null;
+    agentPendingName = '';
+    agentStatus.textContent = 'Conversation changed — click Start again to draft a reply for this person';
+    return;
+  }
+  const saveAsRule = agentSaveAsRuleCheckbox.checked;
+  const situation = agentInterpretation.textContent;
+  agentProposedSubmitBtn.disabled = true;
+  agentStatus.textContent = 'Phrasing your answer…';
+  try {
+    const draft = await draftLinkedinReply(agentPendingMessages, answer, agentPendingName, tab.url);
+    // The candidate supplied the content this time — always insert, don't loop back into "not confident".
+    const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: draft.reply });
+    agentStatus.textContent = insertRes?.ok ? 'Reply inserted — review and hit Send yourself' : 'Drafted, but could not find the compose box';
+    if (saveAsRule && situation) {
+      await saveLinkedinReplyRule(situation, answer);
+    }
+    const row = document.createElement('div');
+    row.className = 'agent-history-row';
+    row.textContent = draft.reply;
+    agentHistoryList.appendChild(row);
+    agentProposedWrap.style.display = 'none';
+    agentProposedInput.value = '';
+    agentSaveAsRuleCheckbox.checked = false;
+    agentPendingMessages = null;
+    agentPendingThreadId = null;
+    agentPendingName = '';
+  } catch (e) {
+    agentStatus.textContent = 'Failed: ' + e.message;
+  } finally {
+    agentProposedSubmitBtn.disabled = false;
+  }
+};
+
+function stopAgent() {
+  if (currentAgentTabId == null) return;
+  chrome.runtime.sendMessage({ type: 'AGENT_STOP', tabId: currentAgentTabId });
+}
+
+function approveAgentAction() {
+  if (currentAgentTabId == null) return;
+  chrome.runtime.sendMessage({ type: 'AGENT_APPROVE', tabId: currentAgentTabId });
+}
+
+function rejectAgentAction() {
+  if (currentAgentTabId == null) return;
+  chrome.runtime.sendMessage({ type: 'AGENT_REJECT', tabId: currentAgentTabId });
+}
+
+agentStartBtn.onclick = startLinkedinAutoReply;
+agentStopBtn.onclick = stopAgent;
+agentApproveBtn.onclick = approveAgentAction;
+agentRejectBtn.onclick = rejectAgentAction;
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === 'AGENT_STATE') loadAgentState();
+});
+
+loadAgentState();
+
 function renderBlocks(highlightKeys = []) {
   blocksEl.innerHTML = '';
   const groups = new Map();
@@ -153,14 +752,52 @@ async function loadVacancyData(jobId) {
   refreshCvStatus(jobId);
 }
 
-/** Checks whether a tailored CV already exists for this vacancy and sets the attachment button's state accordingly. */
+/** Checks whether a tailored CV already exists for this vacancy and sets the attachment button's state accordingly. Also
+ * recovers the "Generating…" indicator after a side panel reload, when a generation kicked off before the reload is
+ * still running server-side (202 {status: PENDING} — see CvGenerateController#get) but this script's in-memory
+ * cvState/cvPollTimer were just reset to their initial values. */
 async function refreshCvStatus(jobId) {
   stopCvPolling();
   try {
     const res = await fetch(`${API_BASE}/api/cv-generate?jobId=${encodeURIComponent(jobId)}`);
-    setCvState(res.ok ? 'ready' : 'none');
+    if (res.status === 202) {
+      setCvState('generating');
+      cvPollTimer = setInterval(() => pollCvStillGenerating(jobId), 2000);
+      return;
+    }
+    applyCvMeta(res, res.ok ? await res.json() : null);
   } catch (e) {
     setCvState('none');
+  }
+}
+
+/** One tick of the reload-recovery poll started by {@link refreshCvStatus} — stops as soon as the generation this panel didn't start itself resolves. */
+async function pollCvStillGenerating(jobId) {
+  try {
+    const res = await fetch(`${API_BASE}/api/cv-generate?jobId=${encodeURIComponent(jobId)}`);
+    if (res.status === 202) return; // still running
+    stopCvPolling();
+    applyCvMeta(res, res.ok ? await res.json() : null);
+  } catch (e) {
+    stopCvPolling();
+    setCvState('none');
+  }
+}
+
+/** Interprets a resolved (non-202) GET /api/cv-generate response — including the stored row's status (OK/NEEDS_INPUT/ERROR), which the panel used to ignore and misreport any 200 as "ready". */
+function applyCvMeta(res, data) {
+  if (!res.ok) {
+    setCvState('none');
+    return;
+  }
+  if (data.status === 'NEEDS_INPUT') {
+    setCvState('none');
+    cvStatusEl.textContent = 'Generation needs clarification — finish it on the main app page';
+  } else if (data.status === 'ERROR') {
+    setCvState('none');
+    cvStatusEl.textContent = 'Last generation attempt failed — see the main app page for details';
+  } else {
+    setCvState('ready');
   }
 }
 
@@ -323,8 +960,47 @@ function showPickPanel(pick) {
   // "job_application_phone") — usually the closest thing to a stable, readable field name a page
   // gives us, but the candidate can freely overwrite it before saving.
   pickMarkupName.value = pick.elementId || pick.elementName || '';
-  pickMarkupText.value = '';
+  pickMarkupText.value = pick.existingText || '';
 }
+
+/** background.js's FlowRun state notifications (see FlowState there) — drives the "Start Processing" button. NEEDS_INPUT/NEEDS_CV arrive via their own richer messages below instead, so aren't handled here. */
+function handleFlowState(msg) {
+  switch (msg.state) {
+    case FlowState.NAVIGATING:
+    case FlowState.VERIFYING_SITE:
+      flowPanel.style.display = 'none';
+      statusEl.textContent = 'Flow: loading vacancy page…';
+      break;
+    case FlowState.SITE_UNKNOWN:
+      flowPanel.style.display = 'none';
+      statusEl.textContent = `Flow: no field mapping known yet for ${msg.domain} — map its fields with "Pick field on page", then click "Flow" again`;
+      break;
+    case FlowState.READY:
+      currentFlowJobId = msg.jobId;
+      flowPanel.style.display = 'block';
+      statusEl.textContent = `Flow: ready to fill ${msg.domain}`;
+      loadVacancyData(msg.jobId);
+      break;
+    case FlowState.RUNNING:
+      flowPanel.style.display = 'none';
+      statusEl.textContent = 'Flow: filling…';
+      break;
+    case FlowState.DONE:
+      flowPanel.style.display = 'none';
+      statusEl.textContent = 'Flow: done';
+      break;
+    case FlowState.ERROR:
+      flowPanel.style.display = 'none';
+      statusEl.textContent = 'Flow: failed — click "Flow" again to retry';
+      break;
+  }
+}
+
+flowStartBtn.onclick = () => {
+  if (!currentFlowJobId) return;
+  flowPanel.style.display = 'none';
+  chrome.runtime.sendMessage({ type: 'FLOW_RUN', jobId: currentFlowJobId });
+};
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'VACANCY_SELECTED') {
@@ -333,6 +1009,10 @@ chrome.runtime.onMessage.addListener((msg) => {
   }
   if (msg.type === 'FIELD_PICKED') {
     showPickPanel(msg);
+    return;
+  }
+  if (msg.type === 'FLOW_STATE') {
+    handleFlowState(msg);
     return;
   }
   // The "Flow" auto-apply button (background.js) paused because a mapped field has no Markup/CV
@@ -450,8 +1130,18 @@ pageMarkupsApplyBtn.onclick = applyPageMarkups;
 
 // Re-check for Markup-mapped fields whenever the panel's view of the active tab could have changed —
 // switching tabs, navigating, or first opening the panel.
-chrome.tabs.onActivated.addListener(() => loadPageMarkups());
+chrome.tabs.onActivated.addListener(() => { loadPageMarkups(); loadAgentState(); checkLinkedinConversationChanged(); });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === 'complete' && tab.active) loadPageMarkups();
+  if (changeInfo.status === 'complete' && tab.active) {
+    loadPageMarkups();
+    loadAgentState();
+  }
+  // LinkedIn is a single-page app — switching conversations changes the URL via history.pushState,
+  // which still fires this listener with changeInfo.url set even though status never leaves
+  // 'complete' (no real navigation happens). Checked separately from the block above since that one
+  // is gated on a fresh page load.
+  if (changeInfo.url && tab.active) {
+    checkLinkedinConversationChanged();
+  }
 });
 loadPageMarkups();

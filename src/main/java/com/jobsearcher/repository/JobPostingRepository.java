@@ -22,18 +22,94 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
 
     Page<JobPosting> findByTitleContainingIgnoreCase(String title, Pageable pageable);
 
+    /** {@code :csv} names must already exist in {@code skills} (see {@code SkillCanonicalizationService#resolveSkills}) — a name with no match, or one flagged {@code not_skill}, is silently skipped. */
     @Modifying
     @Transactional
     @Query(value = """
-            INSERT INTO vacancy_skills (job_id, skill)
-            SELECT jp.id, TRIM(s)
+            INSERT INTO vacancy_skills (job_id, skill_id)
+            SELECT jp.id, sk.id
             FROM job_postings jp,
-                 unnest(string_to_array(:csv, ',')) AS s
+                 unnest(string_to_array(:csv, ',')) AS s,
+                 skills sk
             WHERE jp.job_id = :jobId
+              AND LOWER(sk.name) = LOWER(TRIM(s))
+              AND sk.not_skill = false
               AND NOT EXISTS (SELECT 1 FROM vacancy_skills WHERE job_id = jp.id)
               AND TRIM(s) <> ''
             """, nativeQuery = true)
     void updateSkillsIfMissing(@Param("jobId") String jobId, @Param("csv") String csv);
+
+    /**
+     * One-time migration step 1 of 2 (see {@code SkillNormalizationBackfillRunner}): seeds the
+     * {@code skills} vocabulary table from the legacy {@code vacancy_skills.skill} text column
+     * (left in place by Hibernate's additive {@code ddl-auto=update} after the {@code skill_id}
+     * join column was introduced). Idempotent via {@code ON CONFLICT DO NOTHING}.
+     */
+    @Modifying
+    @Transactional
+    @Query(value = """
+            INSERT INTO skills (name)
+            SELECT DISTINCT skill FROM vacancy_skills WHERE skill IS NOT NULL
+            ON CONFLICT (name) DO NOTHING
+            """, nativeQuery = true)
+    int seedSkillsVocabularyFromVacancySkills();
+
+    /** Step 2 of 2: points every legacy {@code vacancy_skills} row at its now-seeded {@code skills} row. No-op once every row has a {@code skill_id}. */
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE vacancy_skills vs
+            SET skill_id = sk.id
+            FROM skills sk
+            WHERE sk.name = vs.skill AND vs.skill_id IS NULL
+            """, nativeQuery = true)
+    int backfillSkillIdOnVacancySkills();
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            INSERT INTO vacancy_roles (job_id, role)
+            SELECT jp.id, TRIM(s)
+            FROM job_postings jp,
+                 unnest(string_to_array(:csv, ',')) AS s
+            WHERE jp.job_id = :jobId
+              AND NOT EXISTS (SELECT 1 FROM vacancy_roles WHERE job_id = jp.id)
+              AND TRIM(s) <> ''
+            """, nativeQuery = true)
+    void updateRolesIfMissing(@Param("jobId") String jobId, @Param("csv") String csv);
+
+    /** {@code vacancy_roles} equivalent of the (retired) skill-casing dedupe — skills are deduped structurally now via the {@code skills} table's unique name, see {@code SkillCanonicalizationService}. */
+    @Modifying
+    @Transactional
+    @Query(value = """
+            DELETE FROM vacancy_roles WHERE ctid IN (
+                SELECT ctid FROM (
+                    SELECT ctid, ROW_NUMBER() OVER (PARTITION BY job_id, LOWER(TRIM(role)) ORDER BY role) AS rn
+                    FROM vacancy_roles
+                ) ranked WHERE rn > 1
+            )
+            """, nativeQuery = true)
+    int dedupeRoleCasingPerJob();
+
+    /** Step 2 of 2, for {@code vacancy_roles}: rewrites every role to the spelling with the most occurrences among its case/whitespace variants. */
+    @Modifying
+    @Transactional
+    @Query(value = """
+            WITH counts AS (
+                SELECT role, COUNT(*) AS cnt, LOWER(TRIM(role)) AS norm
+                FROM vacancy_roles GROUP BY role
+            ),
+            canonical AS (
+                SELECT DISTINCT ON (norm) norm, role AS canon
+                FROM counts
+                ORDER BY norm, cnt DESC, role ASC
+            )
+            UPDATE vacancy_roles vr
+            SET role = c.canon
+            FROM canonical c
+            WHERE LOWER(TRIM(vr.role)) = c.norm AND vr.role <> c.canon
+            """, nativeQuery = true)
+    int canonicalizeRoleCasing();
 
     @Query(value = """
             SELECT job_id FROM job_postings
@@ -71,6 +147,13 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
             """)
     List<String> findDistinctSources(@Param("keyword") String keyword);
 
+    @Query("""
+            SELECT DISTINCT j.subSource FROM JobPosting j
+            WHERE (:keyword = '' OR LOWER(j.title) LIKE CONCAT('%', LOWER(:keyword), '%'))
+              AND j.subSource IS NOT NULL AND j.subSource <> ''
+            """)
+    List<String> findDistinctSubSources(@Param("keyword") String keyword);
+
     @Query(value = """
             SELECT DISTINCT vl.location FROM vacancy_locations vl
             JOIN job_postings jp ON jp.id = vl.job_id
@@ -80,18 +163,16 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
     List<String> findDistinctLocations(@Param("keyword") String keyword);
 
     @Query("""
-            SELECT DISTINCT s FROM JobPosting j
-            JOIN j.skillList s
+            SELECT DISTINCT s.name FROM JobPosting j
+            JOIN j.skills s
             WHERE (:keyword = '' OR LOWER(j.title) LIKE CONCAT('%', LOWER(:keyword), '%'))
-              AND s IS NOT NULL AND s <> ''
             """)
     List<String> findDistinctSkills(@Param("keyword") String keyword);
 
     @Query("""
-            SELECT s AS skill, j.title AS title, j.description AS description FROM JobPosting j
-            JOIN j.skillList s
+            SELECT s.name AS skill, j.title AS title, j.description AS description FROM JobPosting j
+            JOIN j.skills s
             WHERE (j.dismissed IS NULL OR j.dismissed = false)
-              AND s IS NOT NULL AND s <> ''
             ORDER BY j.discoveredAt DESC
             """)
     List<SkillOccurrenceRow> findActiveSkillOccurrences();
@@ -164,6 +245,11 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
             """, nativeQuery = true)
     int backfillAppliedAtFromLegacyApplied();
 
+    /**
+     * {@code del_skills} only removes the {@code vacancy_skills} link row for the purged vacancy —
+     * the referenced {@code skills} vocabulary row is never touched, so the skill itself survives
+     * (see {@link com.jobsearcher.model.Skill}).
+     */
     @Modifying
     @Transactional
     @Query(value = """
@@ -172,6 +258,9 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
             ),
             del_skills AS (
                 DELETE FROM vacancy_skills WHERE job_id IN (SELECT id FROM old)
+            ),
+            del_roles AS (
+                DELETE FROM vacancy_roles WHERE job_id IN (SELECT id FROM old)
             ),
             del_locs AS (
                 DELETE FROM vacancy_locations WHERE job_id IN (SELECT id FROM old)

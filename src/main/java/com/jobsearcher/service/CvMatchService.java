@@ -7,7 +7,6 @@ import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
-import com.jobsearcher.scraper.JobScraper;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LlmProvider;
 import org.slf4j.Logger;
@@ -62,7 +61,7 @@ public class CvMatchService {
     private final JsPropertyManager jsPropertyManager;
     private final RateLimiterService rateLimiterService;
     private final DefaultValuesConfig defaultValuesConfig;
-    private final List<JobScraper> scrapers;
+    private final VacancyDescriptionRefresher descriptionRefresher;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
@@ -81,12 +80,12 @@ public class CvMatchService {
                            JsPropertyManager jsPropertyManager,
                            RateLimiterService rateLimiterService,
                            DefaultValuesConfig defaultValuesConfig,
-                           List<JobScraper> scrapers) {
+                           VacancyDescriptionRefresher descriptionRefresher) {
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
         this.rateLimiterService = rateLimiterService;
         this.defaultValuesConfig = defaultValuesConfig;
-        this.scrapers = scrapers;
+        this.descriptionRefresher = descriptionRefresher;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_MATCH, this::runMatchHandler);
         rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_MATCH_MANUAL, this::computeManual);
     }
@@ -289,7 +288,7 @@ public class CvMatchService {
         JobPosting job = jobPostingManager.findByJobId(jobId).orElse(null);
         if (job == null) return false;
 
-        job = refreshBeforeScore(job);
+        job = descriptionRefresher.ensureDescription(job);
 
         String description = job.getDescription();
         if (description == null || description.isBlank()) {
@@ -346,63 +345,6 @@ public class CvMatchService {
             + "\n\nCV Key Points:\n" + cvKeyPoints
             + "\n\nVacancy title: " + job.getTitle()
             + "\nVacancy description:\n" + PromptSafety.wrapUntrusted(description);
-    }
-
-    /**
-     * Best-effort refresh via the same single-job-refresh mechanism as the ↺ button, so the score
-     * is computed against current text. Runs inside the async worker (not the request thread) so a
-     * flaky/slow/rate-limited fetch never surfaces as an error on the button click — if the scraper
-     * doesn't support it, or the fetch fails, or it returns no description, whatever text is already
-     * stored (possibly none) is used as-is.
-     */
-    private JobPosting refreshBeforeScore(JobPosting job) {
-        String url = job.getUrl();
-        if (url == null || url.isBlank()) return job;
-
-        JobScraper primary = null;
-        for (JobScraper scraper : scrapers) {
-            if (!scraper.getName().equals(job.getSource())) continue;
-            primary = scraper;
-            try {
-                var fresh = scraper.fetchSingleJob(job.getJobId(), url);
-                if (fresh.isPresent()) {
-                    job = jobPostingManager.refreshJobInPlace(job, fresh.get());
-                }
-            } catch (Exception e) {
-                log.warn("CV-match: refresh-before-score failed for jobId={}: {}", job.getJobId(), e.getMessage());
-            }
-            break;
-        }
-
-        if (job.getDescription() == null || job.getDescription().isBlank()) {
-            job = refreshDescriptionFromOriginSite(job, url, primary);
-        }
-        return job;
-    }
-
-    /**
-     * Some aggregators (e.g. FreeHire) surface a job whose own API has no description text, even
-     * though the URL points to a site this app scrapes directly and has full content for (e.g.
-     * NoFluffJobs). When the job's own scraper leaves the description blank, try any other
-     * registered scraper that recognizes the URL ({@link JobScraper#supportsUrl}) and borrow its
-     * description — only the description, so the job's jobId/source/title stay as discovered.
-     */
-    private JobPosting refreshDescriptionFromOriginSite(JobPosting job, String url, JobScraper exclude) {
-        for (JobScraper scraper : scrapers) {
-            if (scraper == exclude || !scraper.supportsUrl(url)) continue;
-            try {
-                var fresh = scraper.fetchSingleJob(job.getJobId(), url);
-                if (fresh.isPresent() && fresh.get().getDescription() != null && !fresh.get().getDescription().isBlank()) {
-                    job.setDescription(fresh.get().getDescription());
-                    return jobPostingManager.save(job);
-                }
-            } catch (Exception e) {
-                log.warn("CV-match: origin-site description fallback failed for jobId={} via {}: {}",
-                        job.getJobId(), scraper.getName(), e.getMessage());
-            }
-            break;
-        }
-        return job;
     }
 
     /**

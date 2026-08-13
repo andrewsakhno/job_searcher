@@ -118,6 +118,25 @@ job-searcher:
         # add "&skills=java" to narrow further, "_mode=and" / "_exclude" suffix a facet to change its logic.
         - "https://freehire.dev/api/v1/jobs/search?is_tech=tech&countries=PL&sort=posted_at&order=desc"
 
+    avito:
+      enabled: false
+      # career.avito.com — single-company, boardless. No config needed beyond enabling:
+      # vacancies are enumerated from the site's own sitemap.xml, one detail fetch per vacancy.
+
+    the-protocol-it:
+      enabled: false
+      # theprotocol.it — Polish IT job board (Grupa Pracuj). Listings are paginated (50/page)
+      # from the site's own Next.js listing data, one detail fetch per vacancy only when its
+      # description is refreshed. Kept disabled: the site sits behind a Cloudflare managed
+      # challenge that a plain Jsoup/curl request never passes, and — unlike Indeed — even a
+      # headed Playwright browser doesn't clear it either (confirmed live: no cf_clearance cookie
+      # gets set even after waiting past the challenge), most likely because Cloudflare's Turnstile
+      # fingerprints the CDP connection itself, not just navigator.webdriver/User-Agent. To use
+      # this scraper, harvest a cf_clearance cookie from a real (non-automated) browser session
+      # and paste the full Cookie header below — TheProtocolItScraperService will use it until it
+      # expires, same manual-seed fallback Indeed's cookie config supports.
+      # cookie: "cf_clearance=...; __cf_bm=...; ..."
+
   location-normalization:
     Remote:
       - "W całości"

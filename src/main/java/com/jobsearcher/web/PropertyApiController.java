@@ -17,13 +17,14 @@ import java.util.stream.Collectors;
 public class PropertyApiController {
 
     private static final Set<String> ALLOWED_FILTER_NAMES =
-            Set.of("companies", "locations", "sources", "skills", "actions", "titles");
+            Set.of("companies", "locations", "sources", "subSources", "skills", "actions", "titles");
 
     private final FilterTitlesRepository titlesRepo;
     private final FilterSkillsRepository skillsRepo;
     private final FilterLocationsRepository locationsRepo;
     private final FilterCompaniesRepository companiesRepo;
     private final FilterSourcesRepository sourcesRepo;
+    private final FilterSubSourcesRepository subSourcesRepo;
     private final FilterActionsRepository actionsRepo;
     private final FilterStateManager filterStateManager;
     private final JsPropertyManager jsPropertyManager;
@@ -33,6 +34,7 @@ public class PropertyApiController {
                                  FilterLocationsRepository locationsRepo,
                                  FilterCompaniesRepository companiesRepo,
                                  FilterSourcesRepository sourcesRepo,
+                                 FilterSubSourcesRepository subSourcesRepo,
                                  FilterActionsRepository actionsRepo,
                                  FilterStateManager filterStateManager,
                                  JsPropertyManager jsPropertyManager) {
@@ -41,6 +43,7 @@ public class PropertyApiController {
         this.locationsRepo = locationsRepo;
         this.companiesRepo = companiesRepo;
         this.sourcesRepo = sourcesRepo;
+        this.subSourcesRepo = subSourcesRepo;
         this.actionsRepo = actionsRepo;
         this.filterStateManager = filterStateManager;
         this.jsPropertyManager = jsPropertyManager;
@@ -90,6 +93,7 @@ public class PropertyApiController {
         locationsRepo.deleteAll();
         companiesRepo.deleteAll();
         sourcesRepo.deleteAll();
+        subSourcesRepo.deleteAll();
         actionsRepo.deleteAll();
     }
 
@@ -151,6 +155,14 @@ public class PropertyApiController {
                 FilterSources fs = new FilterSources(value, LocalDateTime.now());
                 fs.setPreferred(preferred);
                 sourcesRepo.save(fs);
+            }
+            case "subSources" -> {
+                if (value.isEmpty()) { subSourcesRepo.deleteAll(); return; }
+                Optional<FilterSubSources> ex = subSourcesRepo.findById(value);
+                if (ex.isPresent() && ex.get().isPreferred() == preferred) return;
+                FilterSubSources fs = new FilterSubSources(value, LocalDateTime.now());
+                fs.setPreferred(preferred);
+                subSourcesRepo.save(fs);
             }
             case "actions" -> {
                 if (value.isEmpty()) { actionsRepo.deleteAll(); return; }

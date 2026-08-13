@@ -12,6 +12,8 @@ import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.scraper.JobScraper;
 import com.jobsearcher.service.CvMatchService;
 import com.jobsearcher.service.PreferredMatchService;
+import com.jobsearcher.service.RateLimiterService;
+import com.jobsearcher.service.VacancyDeviationService;
 import com.jobsearcher.service.VacancySpecService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -52,9 +54,11 @@ public class VacanciesController {
     private final FilterStateManager filterStateManager;
     private final VacanciesColumnsConfig columnsConfig;
     private final CvMatchService cvMatchService;
+    private final VacancyDeviationService vacancyDeviationService;
     private final PreferredMatchService preferredMatchService;
     private final GeneratedCvManager generatedCvManager;
     private final GeneratedCoverLetterManager generatedCoverLetterManager;
+    private final RateLimiterService rateLimiterService;
     private final Set<String> refreshableSources;
     private final Set<String> allScraperNames;
 
@@ -65,9 +69,11 @@ public class VacanciesController {
                                FilterStateManager filterStateManager,
                                VacanciesColumnsConfig columnsConfig,
                                CvMatchService cvMatchService,
+                               VacancyDeviationService vacancyDeviationService,
                                PreferredMatchService preferredMatchService,
                                GeneratedCvManager generatedCvManager,
                                GeneratedCoverLetterManager generatedCoverLetterManager,
+                               RateLimiterService rateLimiterService,
                                List<JobScraper> scrapers) {
         this.jobPostingManager = jobPostingManager;
         this.appliedVacancyManager = appliedVacancyManager;
@@ -76,9 +82,11 @@ public class VacanciesController {
         this.filterStateManager = filterStateManager;
         this.columnsConfig = columnsConfig;
         this.cvMatchService = cvMatchService;
+        this.vacancyDeviationService = vacancyDeviationService;
         this.preferredMatchService = preferredMatchService;
         this.generatedCvManager = generatedCvManager;
         this.generatedCoverLetterManager = generatedCoverLetterManager;
+        this.rateLimiterService = rateLimiterService;
         this.refreshableSources = scrapers.stream()
                 .filter(JobScraper::isRefreshAvailable)
                 .map(JobScraper::getName)
@@ -119,6 +127,14 @@ public class VacanciesController {
         return new CvMatchQueueInfo(queuedJobIds, tooltips);
     }
 
+    private Set<String> computeDeviationQueuedJobIds() {
+        Set<String> queuedJobIds = new java.util.HashSet<>();
+        for (var item : vacancyDeviationService.queueSnapshot()) {
+            queuedJobIds.add(item.jobId());
+        }
+        return queuedJobIds;
+    }
+
     private Set<String> computePreferredHighlightJobIds(List<JobPosting> jobs,
             List<String> preferredCompanies, List<String> preferredLocations,
             List<String> preferredTitles, List<String> preferredSkills) {
@@ -155,7 +171,8 @@ public class VacanciesController {
         List<String> preferredTitleNames,
         List<String> preferredCompanyNames,
         List<String> preferredLocationNames,
-        List<String> excludedLocationNames
+        List<String> excludedLocationNames,
+        List<String> preferredSubSourceNames
     ) {}
 
     private ResolvedSpec buildSpecWithPreferred(
@@ -165,6 +182,7 @@ public class VacanciesController {
             List<String> selectedTitleFilters,
             List<String> selectedSkills,
             List<String> selectedSources,
+            List<String> selectedSubSources,
             List<String> selectedActions,
             FilterStateManager.AllFilterStates all) {
 
@@ -173,15 +191,18 @@ public class VacanciesController {
         Map<String, Boolean> titlesPreferredMap    = all.titlesPreferred();
         Map<String, Boolean> companiesPreferredMap = all.companiesPreferred();
         Map<String, Boolean> locationsPreferredMap = all.locationsPreferred();
+        Map<String, Boolean> subSourcesPreferredMap = all.subSourcesPreferred();
 
         List<String> preferredSkillNames    = new ArrayList<>();
         List<String> preferredTitleNames    = new ArrayList<>();
         List<String> preferredCompanyNames  = new ArrayList<>();
         List<String> preferredLocationNames = new ArrayList<>();
+        List<String> preferredSubSourceNames = new ArrayList<>();
         List<String> regularSkills    = new ArrayList<>();
         List<String> regularTitles    = new ArrayList<>();
         List<String> regularCompanies = new ArrayList<>();
         List<String> regularLocations = new ArrayList<>();
+        List<String> regularSubSources = new ArrayList<>();
 
         for (String skill : selectedSkills) {
             String lower = skill.toLowerCase();
@@ -212,19 +233,27 @@ public class VacanciesController {
                 regularLocations.add(location);
             }
         }
+        for (String subSource : selectedSubSources) {
+            if (subSourcesPreferredMap.getOrDefault(subSource, false)) {
+                preferredSubSourceNames.add(subSource);
+            } else {
+                regularSubSources.add(subSource);
+            }
+        }
 
         boolean anyMarked = jobPostingManager.existsMarked();
         boolean hasBoost = anyMarked || !preferredSkillNames.isEmpty() || !preferredTitleNames.isEmpty()
-                || !preferredCompanyNames.isEmpty() || !preferredLocationNames.isEmpty();
+                || !preferredCompanyNames.isEmpty() || !preferredLocationNames.isEmpty()
+                || !preferredSubSourceNames.isEmpty();
         Sort sort = hasBoost ? Sort.unsorted() : Sort.by("discoveredAt").descending();
         Specification<JobPosting> spec =
                 specService.build(keyword, regularLocations, regularCompanies, regularTitles,
-                                  regularSkills, selectedSources, selectedActions)
+                                  regularSkills, selectedSources, regularSubSources, selectedActions)
                            .and(specService.buildPreferredBoost(preferredSkillNames, preferredTitleNames,
                                                                 preferredCompanyNames, preferredLocationNames,
-                                                                anyMarked));
+                                                                preferredSubSourceNames, anyMarked));
         return new ResolvedSpec(spec, sort, preferredSkillNames, preferredTitleNames,
-                preferredCompanyNames, preferredLocationNames, regularLocations);
+                preferredCompanyNames, preferredLocationNames, regularLocations, preferredSubSourceNames);
     }
 
     @GetMapping("/")
@@ -241,6 +270,7 @@ public class VacanciesController {
             @RequestParam(name = "titles",    required = false) List<String> titles,
             @RequestParam(name = "skills",    required = false) List<String> skills,
             @RequestParam(name = "sources",   required = false) List<String> sources,
+            @RequestParam(name = "subSources", required = false) List<String> subSources,
             @RequestParam(name = "actions",   required = false) List<String> actions,
             Model model
     ) {
@@ -256,6 +286,7 @@ public class VacanciesController {
         List<String> selectedTitleFilters = resolveFilter(titles,    all.titlesValues());
         List<String> selectedSkills       = resolveFilter(skills,    all.skillsValues());
         List<String> selectedSources      = resolveFilter(sources,   all.sourcesValues());
+        List<String> selectedSubSources   = resolveFilter(subSources, all.subSourcesValues());
 
         List<String> dbActions = all.actionsValues();
         List<String> effectiveActions = actions != null ? actions : (dbActions.isEmpty() ? null : dbActions);
@@ -263,7 +294,7 @@ public class VacanciesController {
         List<String> actionsUrlParam  = effectiveActions != null ? effectiveActions : List.of();
 
         ResolvedSpec rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
-                selectedTitleFilters, selectedSkills, selectedSources, selectedActions, all);
+                selectedTitleFilters, selectedSkills, selectedSources, selectedSubSources, selectedActions, all);
 
         boolean hideAppliedDeleted = isHideAppliedDeletedEnabled();
         Pageable pageable = PageRequest.of(page, 20, rs.sort());
@@ -283,6 +314,8 @@ public class VacanciesController {
 
         List<String> allSkillsSorted = jobPostingManager.findDistinctSkills(keyword).stream()
                 .sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        List<String> allSubSources = jobPostingManager.findDistinctSubSources(keyword).stream()
+                .sorted(String.CASE_INSENSITIVE_ORDER).toList();
 
         model.addAttribute("jobs", jobPage);
         model.addAttribute("keyword", keyword);
@@ -293,17 +326,20 @@ public class VacanciesController {
         model.addAttribute("allCompanies", allCompanies);
         model.addAttribute("allSkills", allSkillsSorted);
         model.addAttribute("allSources", allSources);
+        model.addAttribute("allSubSources", allSubSources);
         model.addAttribute("selectedLocations", selectedLocations);
         model.addAttribute("selectedCompanies", selectedCompanies);
         model.addAttribute("selectedTitleFilters", selectedTitleFilters);
         model.addAttribute("selectedSkills", selectedSkills);
         model.addAttribute("selectedSources", selectedSources);
+        model.addAttribute("selectedSubSources", selectedSubSources);
         model.addAttribute("selectedActions", selectedActions);
         model.addAttribute("preferredSkillNames",    rs.preferredSkillNames());
         model.addAttribute("preferredTitleNames",    rs.preferredTitleNames());
         model.addAttribute("preferredCompanyNames",  rs.preferredCompanyNames());
         model.addAttribute("preferredLocationNames", rs.preferredLocationNames());
         model.addAttribute("excludedLocationNames",  rs.excludedLocationNames());
+        model.addAttribute("preferredSubSourceNames", rs.preferredSubSourceNames());
         model.addAttribute("actionsUrlParam", actionsUrlParam);
         model.addAttribute("preferredHighlightJobIds", computePreferredHighlightJobIds(
             jobPage.getContent(),
@@ -312,6 +348,7 @@ public class VacanciesController {
         model.addAttribute("preferredTitleMatchJobIds", computePreferredTitleMatchJobIds(
             jobPage.getContent(), rs.preferredTitleNames()));
         model.addAttribute("appliedCompanies", appliedVacancyManager.findAppliedCompaniesLower());
+        model.addAttribute("deviationQueuedJobIds", computeDeviationQueuedJobIds());
 
         Map<String, Boolean> columnVisibility = new java.util.HashMap<>();
         for (var col : columnsConfig.getColumns()) {
@@ -326,9 +363,11 @@ public class VacanciesController {
         model.addAttribute("errorCvJobIds", generatedCvManager.findErrorJobIds());
         model.addAttribute("atsWarningCvJobIds", generatedCvManager.findAtsWarningJobIds());
         model.addAttribute("needsInputCvJobIds", generatedCvManager.findNeedsInputJobIds());
+        model.addAttribute("generatingCvJobIds", rateLimiterService.queuedJobIds(RateLimiterService.RequestType.CV_GENERATE));
         model.addAttribute("generatedCoverLetterJobIds", generatedCoverLetterManager.findAllJobIds());
         model.addAttribute("errorCoverLetterJobIds", generatedCoverLetterManager.findErrorJobIds());
         model.addAttribute("atsWarningCoverLetterJobIds", generatedCoverLetterManager.findAtsWarningJobIds());
+        model.addAttribute("generatingCoverLetterJobIds", rateLimiterService.queuedJobIds(RateLimiterService.RequestType.COVER_LETTER_GENERATE));
         CvMatchService.Thresholds thresholds = cvMatchService.getThresholds();
         model.addAttribute("cvMatchThresholdGreen", thresholds.green());
         model.addAttribute("cvMatchThresholdYellowLow", thresholds.yellowLow());
@@ -362,6 +401,7 @@ public class VacanciesController {
             @RequestParam(name = "titles",    required = false) List<String> titles,
             @RequestParam(name = "skills",    required = false) List<String> skills,
             @RequestParam(name = "sources",   required = false) List<String> sources,
+            @RequestParam(name = "subSources", required = false) List<String> subSources,
             @RequestParam(name = "actions",   required = false) List<String> actions,
             @RequestParam(defaultValue = "false") boolean noFilters
     ) {
@@ -384,12 +424,13 @@ public class VacanciesController {
             List<String> selectedTitleFilters = resolveFilter(titles,    all.titlesValues());
             List<String> selectedSkills       = resolveFilter(skills,    all.skillsValues());
             List<String> selectedSources      = resolveFilter(sources,   all.sourcesValues());
+            List<String> selectedSubSources   = resolveFilter(subSources, all.subSourcesValues());
             List<String> dbActions2 = all.actionsValues();
             List<String> effectiveActions = actions != null ? actions : (dbActions2.isEmpty() ? null : dbActions2);
             List<String> selectedActions = VacancySpecService.resolveActions(effectiveActions);
 
             rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
-                    selectedTitleFilters, selectedSkills, selectedSources, selectedActions, all);
+                    selectedTitleFilters, selectedSkills, selectedSources, selectedSubSources, selectedActions, all);
             Pageable pageable = PageRequest.of(page, 20, rs.sort());
             jobPage = jobPostingManager.findAll(applyHideAppliedDeleted(rs.spec(), hideAppliedDeleted), pageable);
         }
@@ -420,6 +461,7 @@ public class VacanciesController {
             rs != null ? rs.preferredSkillNames()     : List.of(),
             rs != null ? rs.excludedLocationNames()   : List.of(),
             rs != null ? rs.preferredTitleNames()     : List.of(),
+            rs != null ? rs.preferredSubSourceNames() : List.of(),
             columnVisibility,
             refreshableSources,
             cvMatchQueueInfo.queuedJobIds(),
@@ -429,9 +471,12 @@ public class VacanciesController {
             generatedCvManager.findErrorJobIds(),
             generatedCvManager.findAtsWarningJobIds(),
             generatedCvManager.findNeedsInputJobIds(),
+            rateLimiterService.queuedJobIds(RateLimiterService.RequestType.CV_GENERATE),
             generatedCoverLetterManager.findAllJobIds(),
             generatedCoverLetterManager.findErrorJobIds(),
-            generatedCoverLetterManager.findAtsWarningJobIds()
+            generatedCoverLetterManager.findAtsWarningJobIds(),
+            rateLimiterService.queuedJobIds(RateLimiterService.RequestType.COVER_LETTER_GENERATE),
+            computeDeviationQueuedJobIds()
         ));
     }
 
@@ -453,6 +498,7 @@ public class VacanciesController {
         List<String> preferredSkillNames,
         List<String> excludedLocationNames,
         List<String> preferredTitleNames,
+        List<String> preferredSubSourceNames,
         Map<String, Boolean> columnVisibility,
         Set<String> refreshableSources,
         Set<String> cvMatchQueuedJobIds,
@@ -462,8 +508,11 @@ public class VacanciesController {
         List<String> errorCvJobIds,
         List<String> atsWarningCvJobIds,
         List<String> needsInputCvJobIds,
+        Set<String> generatingCvJobIds,
         List<String> generatedCoverLetterJobIds,
         List<String> errorCoverLetterJobIds,
-        List<String> atsWarningCoverLetterJobIds
+        List<String> atsWarningCoverLetterJobIds,
+        Set<String> generatingCoverLetterJobIds,
+        Set<String> deviationQueuedJobIds
     ) {}
 }

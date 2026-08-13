@@ -113,10 +113,11 @@ public class RemotiveScraperService implements JobScraper {
 
         JobType jobType = toJobType(node.path("job_type").asText(""));
 
-        // candidate_required_location is a free-text string (e.g. "Worldwide", "Brazil");
-        // all Remotive jobs are remote, so fall back to "Remote" when blank
+        // candidate_required_location is a free-text string (e.g. "Worldwide", "Brazil", or a long
+        // "Country A; Country B; ..." eligibility list); all Remotive jobs are remote, so fall back
+        // to "Remote" when blank
         String rawLocation = node.path("candidate_required_location").asText("").trim();
-        List<String> locations = rawLocation.isBlank() ? List.of("Remote") : List.of(rawLocation);
+        List<String> locations = rawLocation.isBlank() ? List.of("Remote") : LocationParser.parse(rawLocation);
 
         // tags are short skill/technology tokens
         JsonNode tagsNode = node.path("tags");

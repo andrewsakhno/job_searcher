@@ -26,8 +26,8 @@ async function refresh() {
         const data = await resp.json();
         const items = data.llmQueue || [];
         body.innerHTML = items.length
-            ? items.map(i => `<tr><td>${escapeHtml(i.type)}</td><td>${escapeHtml(i.jobId || '—')}</td><td>${formatEta(i.etaSeconds)}</td></tr>`).join('')
-            : '<tr><td colspan="3" class="text-muted small">No pending requests</td></tr>';
+            ? items.map(i => `<tr><td>${escapeHtml(i.type)}</td><td>${escapeHtml(i.jobId || '—')}</td><td>${escapeHtml(i.model || '—')}</td><td>${formatEta(i.etaSeconds)}</td></tr>`).join('')
+            : '<tr><td colspan="4" class="text-muted small">No pending requests</td></tr>';
         totalEl.textContent = data.llmQueueTotal ?? 0;
     } catch (err) {
         // ignore transient polling failures

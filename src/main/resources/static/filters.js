@@ -1,6 +1,6 @@
 // Filters logic — DB-backed, no URL params for companies/locations/titles/skills
 
-import { getFilterState, addFilterValue, removeFilterValue, clearFilterState, apiFetch } from './api.js';
+import { getFilterState, addFilterValue, removeFilterValue, clearFilterState, apiFetch, lookupSkill, markSkillNotSkill } from './api.js';
 
 // ---- Shared helpers ----
 
@@ -14,7 +14,6 @@ function displayValue(name, value) {
     if (name === 'skills') {
         const vl = value.toLowerCase();
         if (vl.endsWith(':nth')) return value.slice(0, -4);
-        if (vl.endsWith(':role')) return value.slice(0, -5);
     }
     return value;
 }
@@ -89,7 +88,7 @@ export function initSkillsFilter() {
         if (e.target.classList.contains('clickable-skill')) {
             const skill = e.target.dataset.skill;
             const sl = skill.toLowerCase();
-            const displaySkill = sl.endsWith(':nth') ? skill.slice(0, -4) : sl.endsWith(':role') ? skill.slice(0, -5) : skill;
+            const displaySkill = sl.endsWith(':nth') ? skill.slice(0, -4) : skill;
             showCellModal('skill', displaySkill,
                 () => addAndRefresh('skills', skill, true,  'skillsFilterPopup', 'skillsFilterPills'),
                 () => addAndRefresh('skills', skill, false, 'skillsFilterPopup', 'skillsFilterPills')
@@ -104,6 +103,7 @@ export function initCompaniesFilter() {
     loadFilterPills('companies', 'companiesFilterPopup', 'companiesFilterPills');
 
     document.addEventListener('click', (e) => {
+        if (e.target.closest('.deviation-btn')) return;
         const td = e.target.closest('.clickable-company');
         if (!td) return;
         const company = td.dataset.company;
@@ -158,6 +158,27 @@ export function initTitlesFilter() {
 
     document.getElementById('clearTitlesFilterBtn')?.addEventListener('click', () => {
         clearAndRefresh('titles', 'titlesFilterPopup', 'titlesFilterPills');
+    });
+}
+
+// ---- Sub-sources filter ----
+
+export function initSubSourcesFilter() {
+    loadFilterPills('subSources', 'subSourcesFilterPopup', 'subSourcesFilterPills');
+
+    document.addEventListener('click', (e) => {
+        const btn = e.target.closest('.subsource-filter-btn');
+        if (!btn) return;
+        const subSource = btn.dataset.subsource;
+        if (!subSource) return;
+        showCellModal('sub-source', subSource,
+            () => addAndRefresh('subSources', subSource, true,  'subSourcesFilterPopup', 'subSourcesFilterPills'),
+            () => addAndRefresh('subSources', subSource, false, 'subSourcesFilterPopup', 'subSourcesFilterPills')
+        );
+    });
+
+    document.getElementById('clearSubSourcesFilterBtn')?.addEventListener('click', () => {
+        clearAndRefresh('subSources', 'subSourcesFilterPopup', 'subSourcesFilterPills');
     });
 }
 
@@ -399,6 +420,29 @@ function showCellModal(type, value, onInclude, onExclude) {
     excludeBtn.replaceWith(newExcludeBtn);
     newExcludeBtn.addEventListener('click', () => { closeSkillModal(); onExclude(); });
 
+    const notSkillBtn = document.getElementById('skillModalNotSkill');
+    const newNotSkillBtn = notSkillBtn.cloneNode(true);
+    notSkillBtn.replaceWith(newNotSkillBtn);
+    if (type === 'skill') {
+        newNotSkillBtn.style.display = '';
+        newNotSkillBtn.disabled = true;
+        newNotSkillBtn.textContent = 'Not a skill';
+        lookupSkill(value).then(({exists, notSkill}) => {
+            if (exists && !notSkill) {
+                newNotSkillBtn.disabled = false;
+            } else if (notSkill) {
+                newNotSkillBtn.textContent = 'Already marked';
+            }
+        });
+        newNotSkillBtn.addEventListener('click', async () => {
+            newNotSkillBtn.disabled = true;
+            await markSkillNotSkill(value);
+            closeSkillModal();
+        });
+    } else {
+        newNotSkillBtn.style.display = 'none';
+    }
+
     const backdrop = document.getElementById('skillModalBackdrop');
     const newBackdrop = backdrop.cloneNode(true);
     backdrop.replaceWith(newBackdrop);
@@ -444,7 +488,7 @@ const _popupGeometry = {};   // { filterName: {x, y, w, h} }
 const _geoSaveTimers = {};   // debounce per filter
 
 async function loadAllPopupGeometries() {
-    const names = ['titles', 'skills', 'companies', 'locations'];
+    const names = ['titles', 'skills', 'companies', 'locations', 'subSources'];
     await Promise.all(names.map(async name => {
         try {
             const resp = await apiFetch(`/api/properties/kv/filter_popup_${name}`);

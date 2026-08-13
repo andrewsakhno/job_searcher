@@ -4,6 +4,7 @@ import com.jobsearcher.model.ArchivedJobPosting;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.repository.ArchivedJobPostingRepository;
 import com.jobsearcher.repository.JobPostingRepository;
+import com.jobsearcher.service.SkillCanonicalizationService;
 import com.jobsearcher.service.SkillGapService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -20,11 +21,14 @@ public class JobPostingManager {
 
     private final JobPostingRepository repository;
     private final ArchivedJobPostingRepository archivedRepository;
+    private final SkillCanonicalizationService skillCanonicalizationService;
 
     public JobPostingManager(JobPostingRepository repository,
-                             ArchivedJobPostingRepository archivedRepository) {
+                             ArchivedJobPostingRepository archivedRepository,
+                             SkillCanonicalizationService skillCanonicalizationService) {
         this.repository = repository;
         this.archivedRepository = archivedRepository;
+        this.skillCanonicalizationService = skillCanonicalizationService;
     }
 
     public long count(Specification<JobPosting> spec) {
@@ -59,7 +63,12 @@ public class JobPostingManager {
         if (fresh.getCompany() != null) existing.setCompany(fresh.getCompany());
         if (fresh.getSalary() != null)  existing.setSalary(fresh.getSalary());
         existing.setUrl(fresh.getUrl());
-        if (fresh.getSkills() != null)  existing.setSkills(fresh.getSkills());
+        if (fresh.getSkills() != null) {
+            existing.setSkillEntities(skillCanonicalizationService.resolveSkills(fresh.getSkills(), skillCanonicalizationService.loadSkillCache()));
+        }
+        if (fresh.getRoles() != null) {
+            existing.setRoles(skillCanonicalizationService.canonicalize(fresh.getRoles(), skillCanonicalizationService.loadCanonicalRoles()));
+        }
         if (fresh.getLocations() != null && !fresh.getLocations().isEmpty())
             existing.setLocations(fresh.getLocations());
         if (fresh.getDescription() != null && !fresh.getDescription().isBlank()) existing.setDescription(fresh.getDescription());
@@ -131,6 +140,10 @@ public class JobPostingManager {
 
     public List<String> findDistinctSources(String keyword) {
         return repository.findDistinctSources(keyword);
+    }
+
+    public List<String> findDistinctSubSources(String keyword) {
+        return repository.findDistinctSubSources(keyword);
     }
 
     public List<String> findDistinctSkills(String keyword) {

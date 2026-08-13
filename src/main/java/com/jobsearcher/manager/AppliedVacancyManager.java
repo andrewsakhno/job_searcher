@@ -30,4 +30,10 @@ public class AppliedVacancyManager {
     public Set<String> findAppliedCompaniesLower() {
         return new HashSet<>(repository.findDistinctCompaniesLower());
     }
+
+    /** Every applied snapshot for a company, most recent first — backs {@code VacancyDeviationService}'s comparison. */
+    @Transactional(readOnly = true)
+    public java.util.List<AppliedVacancy> findByCompany(String company) {
+        return repository.findByCompanyIgnoreCaseOrderByAppliedAtDesc(company);
+    }
 }

@@ -145,7 +145,7 @@ public class JobApiController {
             @RequestParam(name = "actions",   required = false) List<String> actions
     ) {
         long count = jobPostingManager.count(specService.buildWithSince(
-                keyword, since, locations, companies, titles, skills, sources,
+                keyword, since, locations, companies, titles, skills, sources, null,
                 VacancySpecService.resolveActions(actions)));
         return Map.of("count", count);
     }

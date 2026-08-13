@@ -67,7 +67,13 @@
                               th:classappend="${isNth ? ' nice-to-have-skill' : ''}"
                               th:text="${displayName}"></span>
                     </span>
-                    <span th:unless="${job.skills != null and !#strings.isEmpty(job.skills)}"
+                    <span th:if="${job.roles != null and !#strings.isEmpty(job.roles)}">
+                        <span th:each="role : ${#strings.arraySplit(job.roles, ',')}"
+                              th:with="trimmed=${#strings.trim(role)}"
+                              class="badge bg-light text-dark border skill-badge role-skill"
+                              th:text="${trimmed}"></span>
+                    </span>
+                    <span th:unless="${(job.skills != null and !#strings.isEmpty(job.skills)) or (job.roles != null and !#strings.isEmpty(job.roles))}"
                           class="text-muted small">—</span>
                 </td>
                 <td>

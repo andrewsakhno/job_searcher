@@ -1,5 +1,9 @@
 {
   "mcpServers": {
+    "job-searcher": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp"
+    },
     "postgres": {
       "command": "npx",
       "args": [

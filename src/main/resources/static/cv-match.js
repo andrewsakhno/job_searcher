@@ -131,7 +131,8 @@ async function showCvMatchModal(jobId, btn, { score, matches, differences, requi
 // page) is what turns it into a confirmed knowledge-bank fact via a follow-up LLM dialogue.
 function openInterviewDialog(jobId, skill) {
     openKnowledgeBankInterviewDialog(skill,
-        (project, projectId, description) => submitKnowledgeBankInterview(jobId, skill, project, projectId, description));
+        (project, projectId, description) => submitKnowledgeBankInterview(jobId, skill, project, projectId, description),
+        { skipDescription: true });
 }
 
 function initInterviewButtons() {

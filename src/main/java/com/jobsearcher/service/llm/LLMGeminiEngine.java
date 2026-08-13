@@ -156,6 +156,38 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
         return configuredFreeModels().contains(model);
     }
 
+    /**
+     * Resolves a model-override's bare model name (or blank, meaning "no override, use the default
+     * cascade start") to the cascade entry that forces the PAID tier — for callers with a "use only
+     * paid model" toggle (e.g. {@code LinkedinChatReplyService}) that must never start on the free key,
+     * even though the bare name alone would otherwise resolve {@link LLMAbstractEngine#runCascade} onto
+     * the free lane first whenever the same name is also configured there (see class Javadoc). Returns
+     * the plain name unchanged when it's paid-only already, the {@link #PAID_DUPLICATE_SUFFIX}-tagged
+     * duplicate when it collides with a free-tier name, or — when {@code preferredModel} is blank or
+     * isn't actually configured in the paid tier — the heaviest configured paid model. Returns
+     * {@code preferredModel} unchanged if no paid model is configured at all, so the normal "not
+     * currently configured"/"no model configured" handling in {@code runCascade} still applies instead
+     * of silently falling back to the free tier.
+     *
+     * <p>Note: {@code runCascade}'s existing last-resort "probe the heaviest model once" safety net,
+     * which only kicks in once every model in the starting segment has failed its full retry budget,
+     * can still land on a free-tier model in that rare all-paid-models-exhausted case — the same safety
+     * net every other caller relies on, not something this method special-cases away.
+     */
+    public String paidOnlyStartModel(String preferredModel) {
+        List<String> paid = paidCascadeModels();
+        if (paid.isEmpty()) {
+            return preferredModel;
+        }
+        if (preferredModel != null && !preferredModel.isBlank()) {
+            String forced = configuredFreeModels().contains(preferredModel) ? preferredModel + PAID_DUPLICATE_SUFFIX : preferredModel;
+            if (paid.contains(forced)) {
+                return forced;
+            }
+        }
+        return paid.get(0);
+    }
+
     /** Strips {@link #PAID_DUPLICATE_SUFFIX} (a no-op if absent) — the real model name Google's API expects. */
     private String stripTierSuffix(String model) {
         return model.endsWith(PAID_DUPLICATE_SUFFIX)
@@ -319,10 +351,20 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
      * tiers, {@code indexOf} would find the earlier free-tier occurrence instead of the intended paid
      * one, silently routing the "jump to paid" retry back through the free key/lane/backoff it was
      * meant to escape.
+     *
+     * <p>A 404 ({@link #isModelNotFound}) always forces an immediate jump to the very next model in
+     * the cascade, regardless of tier: Google has retired/renamed the model, so retrying it in place
+     * (the normal per-model backoff/step-down path) can never succeed and would otherwise burn up to
+     * {@link #getMaxAttemptsPerModel} attempts doubling up to {@code MAX_BACKOFF_SECS} (5 hours) each,
+     * on a single-threaded lane that every other queued request is blocked behind. Falls through to
+     * the normal handling only once already on the last configured model (nothing left to jump to).
      */
     @Override
     protected int forceLevelOnFailure(String model, Throwable e, List<String> models, int currentLevel,
                                        int consecutiveSameReasonFailures) {
+        if (isModelNotFound(e) && currentLevel + 1 < models.size()) {
+            return currentLevel + 1;
+        }
         if (isFreeModel(model)) {
             boolean freeEndpointLooksDown = isQuotaExceeded(e)
                     || isServiceUnavailable(e)

@@ -3,15 +3,23 @@ package com.jobsearcher.web;
 import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.config.JobSearcherProperties;
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.LinkedinReplyRuleManager;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.model.LinkedinReplyRule;
 import com.jobsearcher.service.ApplicationEmailMatchService;
 import com.jobsearcher.service.CoverLetterGenerationService;
 import com.jobsearcher.service.CvGenerationService;
 import com.jobsearcher.service.CvMatchService;
 import com.jobsearcher.service.KnowledgeBankCombineService;
+import com.jobsearcher.service.BrowserAgentService;
+import com.jobsearcher.service.LinkedinChatReplyService;
+import com.jobsearcher.service.VacancyDeviationService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -20,6 +28,7 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 @Controller
 public class CvController {
@@ -29,12 +38,14 @@ public class CvController {
     private final JsPropertyManager jsPropertyManager;
     private final DefaultValuesConfig defaultValuesConfig;
     private final JobSearcherProperties props;
+    private final LinkedinReplyRuleManager linkedinReplyRuleManager;
 
     public CvController(JsPropertyManager jsPropertyManager, DefaultValuesConfig defaultValuesConfig,
-                         JobSearcherProperties props) {
+                         JobSearcherProperties props, LinkedinReplyRuleManager linkedinReplyRuleManager) {
         this.jsPropertyManager = jsPropertyManager;
         this.defaultValuesConfig = defaultValuesConfig;
         this.props = props;
+        this.linkedinReplyRuleManager = linkedinReplyRuleManager;
     }
 
     @GetMapping("/prompts")
@@ -124,6 +135,35 @@ public class CvController {
     @ResponseBody
     public ResponseEntity<Map<String, String>> getCvMatchManualSettingsDefault() {
         return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getCvMatchManualPrompt()));
+    }
+
+    @GetMapping("/api/vacancy-deviation-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getVacancyDeviationSettings() {
+        String defaultPrompt = defaultValuesConfig.getVacancyDeviationPrompt();
+        String prompt = jsPropertyManager.findById(VacancyDeviationService.PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/vacancy-deviation-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveVacancyDeviationSettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(VacancyDeviationService.PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the vacancy-deviation prompt — the `default-values.yml` text, never the saved one. */
+    @GetMapping("/api/vacancy-deviation-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getVacancyDeviationSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getVacancyDeviationPrompt()));
     }
 
     @GetMapping("/api/cv-generate-settings")
@@ -313,6 +353,117 @@ public class CvController {
     @ResponseBody
     public ResponseEntity<Map<String, String>> getKbCombineSettingsDefault() {
         return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getKbCombinePrompt()));
+    }
+
+    @GetMapping("/api/linkedin-chat-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getLinkedinChatSettings() {
+        // Mirrors LinkedinChatReplyService's own fallback: a missing or blank saved value means the default is in effect.
+        String defaultPrompt = defaultValuesConfig.getLinkedinChatReplyPrompt();
+        String prompt = jsPropertyManager.findById(LinkedinChatReplyService.PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        int autoSendTimeoutSeconds = jsPropertyManager.findById(LinkedinChatReplyService.AUTO_SEND_TIMEOUT_KEY)
+                .map(JsProperty::getValue)
+                .flatMap(this::parsePositiveInt)
+                .orElse(LinkedinChatReplyService.DEFAULT_AUTO_SEND_TIMEOUT_SECONDS);
+        boolean autoAnswerEnabled = jsPropertyManager.findById(LinkedinChatReplyService.AUTO_ANSWER_ENABLED_KEY)
+                .map(JsProperty::getValue).map(Boolean::parseBoolean).orElse(false);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt),
+                "autoSendTimeoutSeconds", autoSendTimeoutSeconds,
+                "autoAnswerEnabled", autoAnswerEnabled
+        ));
+    }
+
+    @PutMapping("/api/linkedin-chat-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveLinkedinChatSettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(LinkedinChatReplyService.PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        Optional<Integer> timeout = parsePositiveInt(String.valueOf(body.get("autoSendTimeoutSeconds")));
+        jsPropertyManager.save(new JsProperty(LinkedinChatReplyService.AUTO_SEND_TIMEOUT_KEY,
+                String.valueOf(timeout.orElse(LinkedinChatReplyService.DEFAULT_AUTO_SEND_TIMEOUT_SECONDS))));
+        jsPropertyManager.save(new JsProperty(LinkedinChatReplyService.AUTO_ANSWER_ENABLED_KEY,
+                String.valueOf(Boolean.parseBoolean(String.valueOf(body.get("autoAnswerEnabled"))))));
+        return ResponseEntity.noContent().build();
+    }
+
+    private Optional<Integer> parsePositiveInt(String raw) {
+        try {
+            int value = Integer.parseInt(raw.trim());
+            return value > 0 ? Optional.of(value) : Optional.empty();
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the LinkedIn chat reply prompt — the `default-values.yml` text. */
+    @GetMapping("/api/linkedin-chat-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getLinkedinChatSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getLinkedinChatReplyPrompt()));
+    }
+
+    /** Candidate-curated "situation → guidance" rules folded into every LinkedIn chat reply prompt — see {@link LinkedinChatReplyService#appendReplyRules}. */
+    @GetMapping("/api/linkedin-reply-rules")
+    @ResponseBody
+    public ResponseEntity<List<Map<String, Object>>> getLinkedinReplyRules() {
+        List<Map<String, Object>> rules = linkedinReplyRuleManager.findAll().stream()
+                .map(r -> Map.<String, Object>of("id", r.getId(), "situation", r.getSituation(), "guidance", r.getGuidance()))
+                .toList();
+        return ResponseEntity.ok(rules);
+    }
+
+    @PostMapping("/api/linkedin-reply-rules")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> createLinkedinReplyRule(@RequestBody Map<String, String> body) {
+        String situation = String.valueOf(body.getOrDefault("situation", "")).trim();
+        String guidance = String.valueOf(body.getOrDefault("guidance", "")).trim();
+        if (situation.isEmpty() || guidance.isEmpty()) {
+            return ResponseEntity.badRequest().build();
+        }
+        LinkedinReplyRule rule = linkedinReplyRuleManager.create(situation, guidance);
+        return ResponseEntity.ok(Map.of("id", rule.getId(), "situation", rule.getSituation(), "guidance", rule.getGuidance()));
+    }
+
+    @DeleteMapping("/api/linkedin-reply-rules/{id}")
+    @ResponseBody
+    public ResponseEntity<Void> deleteLinkedinReplyRule(@PathVariable Long id) {
+        linkedinReplyRuleManager.delete(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/api/browser-agent-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getBrowserAgentSettings() {
+        // Mirrors LinkedIn chat settings' own fallback: a missing or blank saved value means the default is in effect.
+        String defaultPrompt = defaultValuesConfig.getBrowserAgentPrompt();
+        String prompt = jsPropertyManager.findById(BrowserAgentService.PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/browser-agent-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveBrowserAgentSettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(BrowserAgentService.PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the Browser Agent prompt — the `default-values.yml` text. */
+    @GetMapping("/api/browser-agent-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getBrowserAgentSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getBrowserAgentPrompt()));
     }
 
     /**

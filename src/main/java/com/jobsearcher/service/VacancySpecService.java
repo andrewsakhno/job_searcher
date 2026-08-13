@@ -2,6 +2,7 @@ package com.jobsearcher.service;
 
 import com.jobsearcher.config.VacanciesSortConfig;
 import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.model.Skill;
 import org.springframework.beans.factory.annotation.Autowired;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
@@ -44,7 +45,7 @@ public class VacancySpecService {
     }
 
     public Specification<JobPosting> build(String keyword) {
-        return build(keyword, null, null, null, null, null, null);
+        return build(keyword, null, null, null, null, null, null, null);
     }
 
     /**
@@ -64,6 +65,7 @@ public class VacancySpecService {
                                            Collection<String> selectedTitleFilters,
                                            Collection<String> selectedSkills,
                                            Collection<String> selectedSources,
+                                           Collection<String> selectedSubSources,
                                            Collection<String> selectedActions) {
         List<Specification<JobPosting>> specs = new ArrayList<>();
 
@@ -95,6 +97,15 @@ public class VacancySpecService {
 
         if (selectedSources != null && !selectedSources.isEmpty()) {
             specs.add((root, query, cb) -> root.get("source").in(selectedSources));
+        }
+
+        if (selectedSubSources != null && !selectedSubSources.isEmpty()) {
+            // subSource is null for every non-FreeHire row; NOT (NULL IN (...)) is NULL in SQL
+            // (excluded by WHERE), so without the isNull() escape hatch every other row would
+            // vanish the moment a single subSource exclusion is active.
+            specs.add((root, query, cb) -> cb.or(
+                    cb.isNull(root.get("subSource")),
+                    cb.not(root.get("subSource").in(selectedSubSources))));
         }
 
         if (selectedActions != null) {
@@ -159,20 +170,20 @@ public class VacancySpecService {
 
             if (!includedSkills.isEmpty()) {
                 List<String> lowered = includedSkills.stream().map(String::toLowerCase).toList();
-                specs.add((root, query, cb) -> cb.exists(existsSkillIn(root, query, cb, lowered)));
+                specs.add((root, query, cb) -> existsSkillOrRoleIn(root, query, cb, lowered));
             }
 
             if (!excludedSkills.isEmpty()) {
                 List<String> lowered = excludedSkills.stream().map(String::toLowerCase).toList();
-                specs.add((root, query, cb) -> cb.not(cb.exists(existsSkillIn(root, query, cb, lowered))));
+                specs.add((root, query, cb) -> cb.not(existsSkillOrRoleIn(root, query, cb, lowered)));
             }
         }
 
-        log.debug("Built spec: keyword={}, locations={}, companies={}, titles={}, skills={}, sources={}, actions={}",
+        log.debug("Built spec: keyword={}, locations={}, companies={}, titles={}, skills={}, sources={}, subSources={}, actions={}",
                 keyword,
                 size(selectedLocations), size(selectedCompanies),
                 size(selectedTitleFilters), size(selectedSkills),
-                size(selectedSources), size(selectedActions));
+                size(selectedSources), size(selectedSubSources), size(selectedActions));
 
         return specs.stream().reduce(Specification.where(null), Specification::and);
     }
@@ -202,14 +213,39 @@ public class VacancySpecService {
         return result;
     }
 
-    // A single EXISTS(... skill IN (:values)) correlated subquery, shared so that N filtered
-    // values cost one subquery instead of N separately-OR'd EXISTS clauses.
-    private static Subquery<String> existsSkillIn(Root<JobPosting> root, CriteriaQuery<?> query,
-                                                   CriteriaBuilder cb, Collection<String> lowerCaseValues) {
+    // A single EXISTS(... value IN (:values)) correlated subquery on the given @ElementCollection
+    // field, shared so that N filtered values cost one subquery instead of N separately-OR'd
+    // EXISTS clauses.
+    private static Subquery<String> existsInCollection(Root<JobPosting> root, CriteriaQuery<?> query,
+                                                        CriteriaBuilder cb, String collectionField,
+                                                        Collection<String> lowerCaseValues) {
         Subquery<String> sq = query.subquery(String.class);
         var subRoot = sq.correlate(root);
-        ListJoin<JobPosting, String> skillJoin = subRoot.joinList("skillList");
-        sq.select(skillJoin).where(cb.lower(skillJoin).in(lowerCaseValues));
+        ListJoin<JobPosting, String> join = subRoot.joinList(collectionField);
+        sq.select(join).where(cb.lower(join).in(lowerCaseValues));
+        return sq;
+    }
+
+    /**
+     * The "skills" filter is user-facing and also covers {@code roleList} (source-side job
+     * categories like InHire's "non_it_sales", surfaced to the UI as skill-shaped badges) — so
+     * a value typed/clicked as a "skill" filter matches either collection. {@code skills} is now a
+     * many-to-one join to {@link Skill}, so it needs its own subquery (join on the entity, filter on
+     * its {@code name}) rather than the plain-string {@link #existsInCollection}.
+     */
+    private static Predicate existsSkillOrRoleIn(Root<JobPosting> root, CriteriaQuery<?> query,
+                                                  CriteriaBuilder cb, Collection<String> lowerCaseValues) {
+        return cb.or(
+                cb.exists(existsSkillEntityIn(root, query, cb, lowerCaseValues)),
+                cb.exists(existsInCollection(root, query, cb, "roleList", lowerCaseValues)));
+    }
+
+    private static Subquery<Long> existsSkillEntityIn(Root<JobPosting> root, CriteriaQuery<?> query,
+                                                       CriteriaBuilder cb, Collection<String> lowerCaseValues) {
+        Subquery<Long> sq = query.subquery(Long.class);
+        var subRoot = sq.correlate(root);
+        ListJoin<JobPosting, Skill> join = subRoot.joinList("skills");
+        sq.select(join.get("id")).where(cb.lower(join.get("name")).in(lowerCaseValues));
         return sq;
     }
 
@@ -231,12 +267,14 @@ public class VacancySpecService {
             List<String> preferredTitles,
             List<String> preferredCompanies,
             List<String> preferredLocations,
+            List<String> preferredSubSources,
             boolean anyMarked) {
 
         boolean hasAny = (preferredSkills != null && !preferredSkills.isEmpty())
                 || (preferredTitles != null && !preferredTitles.isEmpty())
                 || (preferredCompanies != null && !preferredCompanies.isEmpty())
-                || (preferredLocations != null && !preferredLocations.isEmpty());
+                || (preferredLocations != null && !preferredLocations.isEmpty())
+                || (preferredSubSources != null && !preferredSubSources.isEmpty());
         if (!hasAny && !anyMarked) return Specification.where(null);
 
         return (root, query, cb) -> {
@@ -246,7 +284,7 @@ public class VacancySpecService {
 
             if (preferredSkills != null && !preferredSkills.isEmpty()) {
                 List<String> lowered = preferredSkills.stream().map(String::toLowerCase).toList();
-                boostPreds.add(cb.exists(existsSkillIn(root, query, cb, lowered)));
+                boostPreds.add(existsSkillOrRoleIn(root, query, cb, lowered));
             }
             if (preferredTitles != null) {
                 preferredTitles.forEach(t -> boostPreds.add(cb.like(
@@ -258,6 +296,9 @@ public class VacancySpecService {
             }
             if (preferredLocations != null && !preferredLocations.isEmpty()) {
                 boostPreds.add(cb.exists(existsLocationIn(root, query, cb, preferredLocations)));
+            }
+            if (preferredSubSources != null && !preferredSubSources.isEmpty()) {
+                boostPreds.add(root.get("subSource").in(preferredSubSources));
             }
 
             Predicate notApplied = cb.isNull(root.get("appliedAt"));
@@ -300,7 +341,7 @@ public class VacancySpecService {
     }
 
     public Specification<JobPosting> buildWithSince(String keyword, long sinceEpochMs) {
-        return buildWithSince(keyword, sinceEpochMs, null, null, null, null, null, null);
+        return buildWithSince(keyword, sinceEpochMs, null, null, null, null, null, null, null);
     }
 
     public Specification<JobPosting> buildWithSince(String keyword,
@@ -310,9 +351,10 @@ public class VacancySpecService {
                                                     Collection<String> selectedTitleFilters,
                                                     Collection<String> selectedSkills,
                                                     Collection<String> selectedSources,
+                                                    Collection<String> selectedSubSources,
                                                     Collection<String> selectedActions) {
         LocalDateTime since = LocalDateTime.ofInstant(Instant.ofEpochMilli(sinceEpochMs), ZoneId.systemDefault());
-        return build(keyword, selectedLocations, selectedCompanies, selectedTitleFilters, selectedSkills, selectedSources, selectedActions)
+        return build(keyword, selectedLocations, selectedCompanies, selectedTitleFilters, selectedSkills, selectedSources, selectedSubSources, selectedActions)
                 .and((root, query, cb) -> cb.greaterThanOrEqualTo(root.get("discoveredAt"), since));
     }
 

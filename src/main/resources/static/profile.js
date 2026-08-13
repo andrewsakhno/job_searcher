@@ -99,28 +99,53 @@ async function loadProfile() {
 // preview modal doesn't need another round trip.
 let gapSkillPostings = {};
 
+// Full missing-skills list from the last /api/skills/gap load, kept around so the search box can
+// re-filter and re-render without another round trip.
+let gapMissingSkills = [];
+
+function renderGapTable(missing) {
+    const tbody = document.getElementById('gapTableBody');
+    if (missing.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="3" class="text-muted small">No matching skills</td></tr>';
+        return;
+    }
+    tbody.innerHTML = missing.map(item => {
+        const skillCell = item.jobTitle
+            ? '<a href="#" class="gap-skill-link" data-skill="' + escapeAttr(item.skill)
+                + '" title="Show a posting that asks for this skill">' + escapeHtml(item.skill) + '</a>'
+            : escapeHtml(item.skill);
+        return '<tr><td>' + skillCell + '</td><td class="text-end">' + item.count + '</td>'
+            + '<td><button type="button" class="btn btn-sm btn-outline-primary add-skill-btn" data-skill="'
+            + escapeAttr(item.skill) + '"><i class="bi bi-chat-left-question"></i> Add skill</button></td></tr>';
+    }).join('');
+}
+
+function applyGapSearchFilter() {
+    const query = document.getElementById('gapSearchInput').value.trim().toLowerCase();
+    const filtered = query
+        ? gapMissingSkills.filter(item => item.skill.toLowerCase().includes(query))
+        : gapMissingSkills;
+    renderGapTable(filtered);
+}
+
+document.getElementById('gapSearchInput').addEventListener('input', applyGapSearchFilter);
+
 async function loadSkillGap() {
     const tbody = document.getElementById('gapTableBody');
     try {
         const resp = await apiFetch('/api/skills/gap');
         if (!resp.ok) throw new Error('Status ' + resp.status);
         const data = await resp.json();
-        const missing = data.missing || [];
+        gapMissingSkills = data.missing || [];
         gapSkillPostings = {};
-        if (missing.length === 0) {
+        gapMissingSkills.forEach(item => {
+            gapSkillPostings[item.skill] = {title: item.jobTitle, description: item.jobDescription};
+        });
+        if (gapMissingSkills.length === 0) {
             tbody.innerHTML = '<tr><td colspan="3" class="text-muted small">No gap — nice!</td></tr>';
             return;
         }
-        tbody.innerHTML = missing.map(item => {
-            gapSkillPostings[item.skill] = {title: item.jobTitle, description: item.jobDescription};
-            const skillCell = item.jobTitle
-                ? '<a href="#" class="gap-skill-link" data-skill="' + escapeAttr(item.skill)
-                    + '" title="Show a posting that asks for this skill">' + escapeHtml(item.skill) + '</a>'
-                : escapeHtml(item.skill);
-            return '<tr><td>' + skillCell + '</td><td class="text-end">' + item.count + '</td>'
-                + '<td><button type="button" class="btn btn-sm btn-outline-primary add-skill-btn" data-skill="'
-                + escapeAttr(item.skill) + '"><i class="bi bi-chat-left-question"></i> Add skill</button></td></tr>';
-        }).join('');
+        applyGapSearchFilter();
     } catch (err) {
         tbody.innerHTML = '<tr><td colspan="3" class="text-danger small">Failed to load: ' + escapeHtml(err.message) + '</td></tr>';
     }
