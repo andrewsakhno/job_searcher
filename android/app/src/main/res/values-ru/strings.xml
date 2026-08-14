@@ -11,14 +11,29 @@
     <string name="notification_new_vacancies_plural">Найдено новых вакансий: %1$d</string>
     <string name="notification_channel_name">Новые вакансии</string>
     <string name="notification_channel_description">Оповещения, когда синхронизация находит новые вакансии</string>
+    <string name="notification_channel_linkedin_name">Ответы LinkedIn готовы</string>
+    <string name="notification_channel_linkedin_description">Оповещение сразу после того, как AI-ассистент составил ответ в LinkedIn — до отправки</string>
 
     <string name="nav_vacancies">Вакансии</string>
     <string name="nav_filters">Фильтры</string>
     <string name="nav_notes">Заметки</string>
     <string name="nav_applications">Отклики</string>
+    <string name="nav_notifications">Уведомления</string>
+    <string name="nav_linkedin_notifications">Уведомления LinkedIn</string>
     <string name="nav_ai_assistant">AI-ассистент</string>
     <string name="nav_settings">Настройки</string>
     <string name="nav_menu_desc">Меню</string>
+
+    <string name="notifications_empty">Сейчас нет ответов LinkedIn, ожидающих отправки.</string>
+    <string name="notification_unknown_contact">Черновик LinkedIn</string>
+    <string name="notification_send">Отправить</string>
+    <string name="notification_sending">Отправка…</string>
+    <string name="notification_low_confidence">Модель не уверена в ответе — проверьте перед отправкой</string>
+    <string name="notification_send_failed">Не удалось связаться с веб-приложением — попробуйте снова</string>
+
+    <string name="linkedin_notifications_empty">Пока нет сообщений от LinkedIn-ассистента.</string>
+    <string name="linkedin_notification_sent">Отправлено</string>
+    <string name="linkedin_notification_pending">Ожидает</string>
 
     <string name="kb_queue_empty">Пока нет черновиков для опроса.</string>
     <string name="kb_queue_pick_skill">С какого скилла начнём?</string>

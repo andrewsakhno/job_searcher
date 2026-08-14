@@ -17,12 +17,17 @@
 // The preview modal also carries a second "Cover letter" tab: an on-demand cover letter for the
 // same pasted description, generated in the CV's already-selected language (no separate picker) via
 // POST /api/cover-letter/manual, polled the same way, and downloadable through its own stateless
-// /api/cover-letter/manual/pdf render.
+// /api/cover-letter/manual/pdf render. Just like the CV, each generated cover letter is cached
+// server-side by (description, language) — see ManualCoverLetterGenerationManager — and the tab
+// auto-restores it from that cache whenever the preview modal opens, so nothing is lost by closing
+// the modal or re-generating the CV; only the explicit "Clear" button (which also clears this cache)
+// wipes it.
 
 import {
     requestCvGenerateManual, pollCvGenerate, downloadManualCvPdf,
     getCachedManualCv, clearCachedManualCv,
     requestCoverLetterManual, pollCoverLetter, downloadManualCoverLetterPdf,
+    getCachedManualCoverLetter, clearCachedManualCoverLetter,
     requestCvMatchManual, pollCvMatchManual, upsertKnowledgeBankEntry
 } from './api.js';
 import { escapeHtml, escapeAttr } from './utils.js';
@@ -101,6 +106,7 @@ function openInputModal() {
         textarea.focus();
         if (previousText.trim()) {
             clearCachedManualCv(previousText.trim(), language).catch(() => {});
+            clearCachedManualCoverLetter(previousText.trim(), language).catch(() => {});
         }
     });
     el.querySelector('#cvGenManualSkillsPills').addEventListener('click', (e) => {
@@ -298,6 +304,16 @@ function openPreviewModal(contentJson, html, description, language) {
         }
     });
 
+    // Shared by a fresh "Generate cover letter" click and the cache-restore below — swaps the tab
+    // pane's placeholder button for the rendered iframe and unlocks the Download button.
+    const applyCoverLetterResult = (result) => {
+        coverLetterContentJson = result.contentJson;
+        const pane = el.querySelector('#cvGenManualTabCl');
+        pane.innerHTML = '<iframe style="width:100%;height:100%;border:0" title="Cover letter preview"></iframe>';
+        pane.querySelector('iframe').srcdoc = result.html;
+        syncDownloadBtn();
+    };
+
     const clStartBtn = el.querySelector('#cvGenManualClStartBtn');
     clStartBtn.addEventListener('click', async () => {
         const errorBox = el.querySelector('#cvGenManualClError');
@@ -311,11 +327,7 @@ function openPreviewModal(contentJson, html, description, language) {
             if (!resp.ok) throw new Error(data.error || 'Status ' + resp.status);
             const result = await pollCoverLetter(data.id);
             if (result.status !== 'DONE') throw new Error(result.error || 'Generation failed');
-            coverLetterContentJson = result.contentJson;
-            const pane = el.querySelector('#cvGenManualTabCl');
-            pane.innerHTML = '<iframe style="width:100%;height:100%;border:0" title="Cover letter preview"></iframe>';
-            pane.querySelector('iframe').srcdoc = result.html;
-            syncDownloadBtn();
+            applyCoverLetterResult(result);
         } catch (err) {
             errorBox.textContent = err.message;
             errorBox.classList.remove('d-none');
@@ -323,6 +335,17 @@ function openPreviewModal(contentJson, html, description, language) {
             pending.classList.add('d-none');
         }
     });
+
+    // Restores a cover letter previously generated for this exact pasted text (same modal reopened,
+    // or the CV itself came back from cache) so nothing is lost until the candidate explicitly hits
+    // "Clear" — see ManualCoverLetterGenerationManager. Best-effort: a miss just leaves the
+    // "Generate cover letter" button in place.
+    (async () => {
+        try {
+            const cachedResp = await getCachedManualCoverLetter(description, language);
+            if (cachedResp.ok) applyCoverLetterResult(await cachedResp.json());
+        } catch { /* ignore — fall back to the manual "Generate cover letter" button */ }
+    })();
 
     syncDownloadBtn();
     el.addEventListener('hidden.bs.modal', () => el.remove());

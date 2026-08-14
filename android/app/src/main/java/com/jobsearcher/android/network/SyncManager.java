@@ -7,6 +7,8 @@ import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.EmailMatchEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
+import com.jobsearcher.android.db.entity.LinkedinNotificationEntity;
+import com.jobsearcher.android.db.entity.LinkedinReadyDraftEntity;
 import com.jobsearcher.android.db.entity.NoteEntity;
 import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
@@ -15,6 +17,7 @@ import com.jobsearcher.android.network.model.FilterEntryDto;
 import com.jobsearcher.android.network.model.KnowledgeBankEntryDto;
 import com.jobsearcher.android.network.model.KnowledgeBankInterviewDto;
 import com.jobsearcher.android.network.model.KnowledgeBankResolutionDto;
+import com.jobsearcher.android.network.model.LinkedinReadyDraftDto;
 import com.jobsearcher.android.network.model.MarkedUpdateDto;
 import com.jobsearcher.android.network.model.NoteDto;
 import com.jobsearcher.android.network.model.SyncRequest;
@@ -114,6 +117,7 @@ public class SyncManager {
             }
 
             applyResponse(response.body());
+            registerFcmTokenIfNeeded(api);
             // The webapp applied this request's knowledgeBankInterviews in the same round-trip that
             // just succeeded, so it's now safe to drop exactly the rows that were sent.
             if (!pendingInterviewIdsInRequest.isEmpty()) {
@@ -132,6 +136,27 @@ public class SyncManager {
             Log.e(TAG, "Sync error", e);
             notifyStatus(SyncStatus.ERROR_SYNC_FAILED, localized().getString(R.string.sync_status_sync_error, e.getMessage()));
             return false;
+        }
+    }
+
+    /**
+     * Piggybacks FCM token registration onto a sync round-trip that just proved the host reachable,
+     * rather than {@code FcmService#onNewToken} doing its own independent LAN/Tailscale resolution —
+     * best-effort, a failure here just leaves {@link SyncPreferences#isFcmTokenRegistered()} false so
+     * the next successful sync retries it.
+     */
+    private void registerFcmTokenIfNeeded(SyncApiService api) {
+        String token = prefs.getFcmToken();
+        if (token == null || prefs.isFcmTokenRegistered()) return;
+        try {
+            java.util.Map<String, String> body = new java.util.HashMap<>();
+            body.put("token", token);
+            Response<Void> response = api.registerPushToken(body).execute();
+            if (response.isSuccessful()) {
+                prefs.setFcmTokenRegistered(true);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "FCM token registration failed, will retry on next sync", e);
         }
     }
 
@@ -522,6 +547,56 @@ public class SyncManager {
         prefs.setGeminiConfig(resp.geminiApiKey, resp.geminiModels, resp.geminiFreeApiKey, resp.geminiFreeModels,
                 resp.kbDialoguePrompt, resp.kbQuizPrompt);
         applyKnowledgeBankDrafts(db, resp.knowledgeBankDrafts);
+        applyLinkedinReadyDrafts(db, resp.linkedinReadyDrafts);
+        applyLinkedinNotifications(db, resp.linkedinNotifications);
+    }
+
+    /** Full webapp-authoritative snapshot, same deleteAll+insertAll shape as email matches — a sent draft simply stops being included and disappears locally on the next sync. */
+    private void applyLinkedinReadyDrafts(AppDatabase db, List<LinkedinReadyDraftDto> drafts) {
+        if (drafts == null) return;
+        List<LinkedinReadyDraftEntity> entities = new ArrayList<>();
+        for (LinkedinReadyDraftDto dto : drafts) {
+            LinkedinReadyDraftEntity e = new LinkedinReadyDraftEntity();
+            e.id = dto.id;
+            e.threadId = dto.threadId;
+            e.threadUrl = dto.threadUrl;
+            e.contactName = dto.contactName;
+            e.folder = dto.folder;
+            e.replyText = dto.replyText;
+            e.confident = dto.confident;
+            e.insertedAt = dto.insertedAt;
+            e.approvedForSend = dto.approvedForSend;
+            entities.add(e);
+        }
+        db.runInTransaction(() -> {
+            db.linkedinReadyDraftDao().deleteAll();
+            db.linkedinReadyDraftDao().insertAll(entities);
+        });
+    }
+
+    /** Full webapp-authoritative history, same deleteAll+insertAll shape as {@link #applyLinkedinReadyDrafts} — backs the read-only LinkedIn Notifications tab, which (unlike the Notification tab) keeps a row after it's sent. */
+    private void applyLinkedinNotifications(AppDatabase db, List<LinkedinReadyDraftDto> notifications) {
+        if (notifications == null) return;
+        List<LinkedinNotificationEntity> entities = new ArrayList<>();
+        for (LinkedinReadyDraftDto dto : notifications) {
+            LinkedinNotificationEntity e = new LinkedinNotificationEntity();
+            e.id = dto.id;
+            e.threadId = dto.threadId;
+            e.threadUrl = dto.threadUrl;
+            e.contactName = dto.contactName;
+            e.folder = dto.folder;
+            e.replyText = dto.replyText;
+            e.confident = dto.confident;
+            e.insertedAt = dto.insertedAt;
+            e.approvedForSend = dto.approvedForSend;
+            e.sent = dto.sent;
+            e.sentAt = dto.sentAt;
+            entities.add(e);
+        }
+        db.runInTransaction(() -> {
+            db.linkedinNotificationDao().deleteAll();
+            db.linkedinNotificationDao().insertAll(entities);
+        });
     }
 
     /**

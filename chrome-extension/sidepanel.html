@@ -25,7 +25,7 @@
     </label>
     <label class="agent-mode-option">
       <input type="radio" name="agentMode" id="agentModeCurrentUser" value="currentUser">
-      <span>Current user — reply only to the conversation currently open</span>
+      <span>Current user — reply only to the conversation currently open, auto-send after 1 minute</span>
     </label>
     <label class="agent-mode-option">
       <input type="radio" name="agentMode" id="agentModeManual" value="manual" checked>
@@ -45,6 +45,12 @@
       <div class="row">
         <button id="agentApproveBtn">Approve</button>
         <button id="agentRejectBtn">Decline</button>
+      </div>
+    </div>
+    <div id="agentAutoSendWrap" class="agent-confirm" style="display:none">
+      <div id="agentAutoSendText"></div>
+      <div class="row">
+        <button id="agentCancelSendBtn">Cancel</button>
       </div>
     </div>
     <div id="agentProposedWrap" class="agent-proposed" style="display:none">

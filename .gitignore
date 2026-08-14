@@ -5,6 +5,9 @@
 /android/.gradle/
 /android/build/
 /creds/client_secret_78915793066-ultp83o8dab0b5g5nuudu6nvrobg86kf.apps.googleusercontent.com.json
+# Firebase Admin SDK service-account private key (PushNotificationService) — pasted into the DB via
+# /prompts' "LinkedIn Chat Reply" tab instead, this file is just where it was downloaded to locally.
+/android/google/
 retrain-output/*
 !retrain-output/.gitkeep
 hf-cache/

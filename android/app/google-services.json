@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "330628985011",
+    "project_id": "job-searcher-e3520",
+    "storage_bucket": "job-searcher-e3520.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:330628985011:android:923b37c4445134db9c80c6",
+        "android_client_info": {
+          "package_name": "com.jobsearcher"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDJZOgr0xF5slrF8F4gVxf2yOUKaNy3iiw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

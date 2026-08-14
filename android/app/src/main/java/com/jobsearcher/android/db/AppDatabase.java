@@ -12,19 +12,23 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
 import com.jobsearcher.android.db.dao.EmailMatchDao;
 import com.jobsearcher.android.db.dao.FilterEntryDao;
 import com.jobsearcher.android.db.dao.KnowledgeBankEntryDao;
+import com.jobsearcher.android.db.dao.LinkedinNotificationDao;
+import com.jobsearcher.android.db.dao.LinkedinReadyDraftDao;
 import com.jobsearcher.android.db.dao.NoteDao;
 import com.jobsearcher.android.db.dao.PendingKbInterviewDao;
 import com.jobsearcher.android.db.dao.VacancyDao;
 import com.jobsearcher.android.db.entity.EmailMatchEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
+import com.jobsearcher.android.db.entity.LinkedinNotificationEntity;
+import com.jobsearcher.android.db.entity.LinkedinReadyDraftEntity;
 import com.jobsearcher.android.db.entity.NoteEntity;
 import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 
 @Database(
-    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class, PendingKbInterviewEntity.class},
-    version = 9,
+    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class, PendingKbInterviewEntity.class, LinkedinReadyDraftEntity.class, LinkedinNotificationEntity.class},
+    version = 11,
     exportSchema = false
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -116,12 +120,48 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    static final Migration MIGRATION_9_10 = new Migration(9, 10) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS linkedin_ready_drafts ("
+                + "id INTEGER PRIMARY KEY NOT NULL, "
+                + "thread_id TEXT, "
+                + "thread_url TEXT, "
+                + "contact_name TEXT, "
+                + "folder TEXT, "
+                + "reply_text TEXT, "
+                + "confident INTEGER NOT NULL DEFAULT 0, "
+                + "inserted_at TEXT, "
+                + "approved_for_send INTEGER NOT NULL DEFAULT 0)");
+        }
+    };
+
+    static final Migration MIGRATION_10_11 = new Migration(10, 11) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS linkedin_notifications ("
+                + "id INTEGER PRIMARY KEY NOT NULL, "
+                + "thread_id TEXT, "
+                + "thread_url TEXT, "
+                + "contact_name TEXT, "
+                + "folder TEXT, "
+                + "reply_text TEXT, "
+                + "confident INTEGER NOT NULL DEFAULT 0, "
+                + "inserted_at TEXT, "
+                + "approved_for_send INTEGER NOT NULL DEFAULT 0, "
+                + "sent INTEGER NOT NULL DEFAULT 0, "
+                + "sent_at TEXT)");
+        }
+    };
+
     public abstract VacancyDao vacancyDao();
     public abstract FilterEntryDao filterEntryDao();
     public abstract NoteDao noteDao();
     public abstract EmailMatchDao emailMatchDao();
     public abstract KnowledgeBankEntryDao knowledgeBankEntryDao();
     public abstract PendingKbInterviewDao pendingKbInterviewDao();
+    public abstract LinkedinReadyDraftDao linkedinReadyDraftDao();
+    public abstract LinkedinNotificationDao linkedinNotificationDao();
 
     public static AppDatabase get(Context context) {
         if (instance == null) {
@@ -131,7 +171,7 @@ public abstract class AppDatabase extends RoomDatabase {
                             context.getApplicationContext(),
                             AppDatabase.class,
                             "job_searcher.db")
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                         .build();
                 }
             }

@@ -31,6 +31,8 @@ public class SyncPreferences {
     private static final String KEY_KB_DIALOGUE_PROMPT = "kb_dialogue_prompt";
     private static final String KEY_KB_QUIZ_PROMPT = "kb_quiz_prompt";
     private static final String KEY_OPEN_KB_ENTRY_ID = "open_kb_entry_id";
+    private static final String KEY_FCM_TOKEN = "fcm_token";
+    private static final String KEY_FCM_TOKEN_REGISTERED = "fcm_token_registered";
     public static final long NO_OPEN_KB_ENTRY = -1L;
     private static final int DEFAULT_THRESHOLD_GREEN = 80;
     private static final int DEFAULT_THRESHOLD_YELLOW_LOW = 40;
@@ -211,6 +213,29 @@ public class SyncPreferences {
 
     public void setOpenKbEntryId(long entryId) {
         prefs.edit().putLong(KEY_OPEN_KB_ENTRY_ID, entryId).apply();
+    }
+
+    /**
+     * FCM registration token — saved instantly (no network needed) from {@code FcmService#onNewToken},
+     * then pushed to the webapp opportunistically once a sync round-trip proves the host is reachable
+     * (see {@code SyncManager#syncNow}), since {@code FcmService} running its own LAN/Tailscale
+     * resolution independently would just duplicate work {@code SyncManager} already does on its own
+     * schedule. {@link #isFcmTokenRegistered()} tracks whether that push has actually succeeded yet.
+     */
+    public String getFcmToken() {
+        return prefs.getString(KEY_FCM_TOKEN, null);
+    }
+
+    public void setFcmToken(String token) {
+        prefs.edit().putString(KEY_FCM_TOKEN, token).putBoolean(KEY_FCM_TOKEN_REGISTERED, false).apply();
+    }
+
+    public boolean isFcmTokenRegistered() {
+        return prefs.getBoolean(KEY_FCM_TOKEN_REGISTERED, false);
+    }
+
+    public void setFcmTokenRegistered(boolean registered) {
+        prefs.edit().putBoolean(KEY_FCM_TOKEN_REGISTERED, registered).apply();
     }
 
     public String buildBaseUrl(String host) {

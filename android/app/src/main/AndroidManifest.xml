@@ -54,5 +54,14 @@
             android:allowEmbedded="true"
             android:documentLaunchMode="always"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- FCM push for LinkedIn ready-draft notifications — see FcmService. -->
+        <service
+            android:name=".notifications.FcmService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

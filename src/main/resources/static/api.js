@@ -501,6 +501,27 @@ export async function downloadManualCoverLetterPdf(contentJson) {
     });
 }
 
+// Looks up a previously generated cover letter for this exact (description, language) pair — 200
+// {contentJson, html} if cached, 404 if not. Lets the manual-generate preview modal restore a
+// cover letter it already generated for the current pasted text on reopen.
+export async function getCachedManualCoverLetter(description, language) {
+    return apiFetch('/api/cover-letter/manual/cached', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({description, language})
+    });
+}
+
+// Deletes the cached cover letter for this (description, language) pair — called alongside clearing
+// the pasted text so a stale cached cover letter doesn't outlive the text it was generated from.
+export async function clearCachedManualCoverLetter(description, language) {
+    return apiFetch('/api/cover-letter/manual/cached', {
+        method: 'DELETE',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({description, language})
+    });
+}
+
 export async function getGeneratedCoverLetter(jobId) {
     return apiFetch('/api/cover-letter?jobId=' + encodeURIComponent(jobId));
 }

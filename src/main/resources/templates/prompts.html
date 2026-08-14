@@ -382,6 +382,33 @@
     </div>
     <div class="card shadow-sm mb-4">
         <div class="card-body">
+            <h5 class="card-title">LinkedIn Chat Reply — Android push notifications</h5>
+            <p class="text-muted small">
+                As soon as the model drafts a confident reply, the phone gets a push notification opening the
+                Android app's Notification tab, where the draft can be edited and sent immediately — the
+                extension picks up the approval and clicks Send in the browser.
+            </p>
+            <div class="mb-3">
+                <label for="linkedinFirebaseServiceAccount" class="form-label">Firebase service account JSON</label>
+                <textarea id="linkedinFirebaseServiceAccount" class="form-control font-monospace" rows="4"
+                          placeholder="Paste the JSON key downloaded from Firebase Console → Project settings → Service accounts → Generate new private key"></textarea>
+                <div class="form-text">
+                    Stored in the database (never shown back here once saved) — status:
+                    <span id="linkedinPushConfiguredStatus">—</span>.
+                    Leave blank when saving other fields on this tab to keep the current key.
+                </div>
+            </div>
+            <div class="mb-3">
+                <span class="form-text d-block">
+                    Android device: <span id="linkedinPushTokenStatus">—</span>
+                    (registered automatically the first time the app opens, once <code>google-services.json</code>
+                    is configured on the Android build).
+                </span>
+            </div>
+        </div>
+    </div>
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
             <h5 class="card-title">LinkedIn Chat Reply — known response policies</h5>
             <p class="text-muted small">
                 Recurring recruiter situations and how you actually want them handled — folded into every

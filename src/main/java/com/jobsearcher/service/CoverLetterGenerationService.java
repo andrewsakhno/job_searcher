@@ -8,9 +8,11 @@ import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.GeneratedCoverLetterManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.ManualCoverLetterGenerationManager;
 import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.model.ManualCoverLetterGeneration;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LlmProvider;
 import org.slf4j.Logger;
@@ -19,6 +21,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -57,6 +60,7 @@ public class CoverLetterGenerationService {
     private final JsPropertyManager jsPropertyManager;
     private final ModelOverrideManager modelOverrideManager;
     private final GeneratedCoverLetterManager coverLetterManager;
+    private final ManualCoverLetterGenerationManager manualCoverLetterGenerationManager;
     private final CoverLetterRenderService renderService;
     private final DefaultValuesConfig defaultValuesConfig;
     private final VacancyDescriptionRefresher descriptionRefresher;
@@ -67,6 +71,7 @@ public class CoverLetterGenerationService {
                                         JsPropertyManager jsPropertyManager,
                                         ModelOverrideManager modelOverrideManager,
                                         GeneratedCoverLetterManager coverLetterManager,
+                                        ManualCoverLetterGenerationManager manualCoverLetterGenerationManager,
                                         CoverLetterRenderService renderService,
                                         DefaultValuesConfig defaultValuesConfig,
                                         VacancyDescriptionRefresher descriptionRefresher) {
@@ -75,6 +80,7 @@ public class CoverLetterGenerationService {
         this.jsPropertyManager = jsPropertyManager;
         this.modelOverrideManager = modelOverrideManager;
         this.coverLetterManager = coverLetterManager;
+        this.manualCoverLetterGenerationManager = manualCoverLetterGenerationManager;
         this.renderService = renderService;
         this.defaultValuesConfig = defaultValuesConfig;
         this.descriptionRefresher = descriptionRefresher;
@@ -222,7 +228,23 @@ public class CoverLetterGenerationService {
         String normalized = objectMapper.writeValueAsString(doc);
         String html = renderService.renderHtml(doc);
         log.info("Cover letter generated (manual): {} chars JSON, provider={}", normalized.length(), engine.getProviderId());
+        manualCoverLetterGenerationManager.save(description, language, normalized, html);
         return Map.of("contentJson", normalized, "html", html);
+    }
+
+    /**
+     * A previously generated result for this exact (description, language) pair, if any — lets the
+     * "Generate CV from pasted vacancy text" preview modal restore a cover letter it already
+     * generated for the current pasted text instead of requiring a fresh "Generate cover letter"
+     * click (and LLM call) every time the modal reopens. See {@link ManualCoverLetterGenerationManager}.
+     */
+    public Optional<ManualCoverLetterGeneration> findCachedManual(String description, String language) {
+        return manualCoverLetterGenerationManager.findCached(description, language);
+    }
+
+    /** Deletes the cached result for this (description, language) pair — the pasted-text "Clear" button's DB counterpart. */
+    public void clearCachedManual(String description, String language) {
+        manualCoverLetterGenerationManager.clear(description, language);
     }
 
     /**

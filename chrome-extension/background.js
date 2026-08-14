@@ -270,7 +270,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Side panel's "check now" button — runs the same tick the alarm would have, without waiting for
   // it, then polls immediately so a draft that resolves quickly shows up without a extra minute's wait.
   if (msg.type === 'FORCE_LINKEDIN_CHECK') {
-    runLinkedinCheck().then(pollPendingLinkedinDrafts).then(pollPendingManualLinkedinDrafts).then(processLinkedinAutoSend).then(() => sendResponse({ done: true }));
+    runLinkedinCheck().then(pollPendingLinkedinDrafts).then(pollPendingManualLinkedinDrafts).then(processLinkedinAutoSend).then(pollApprovedSends).then(() => sendResponse({ done: true }));
     return true; // keep the message channel open for the async sendResponse above
   }
   // sidepanel.js#draftLinkedinReply gave up its own 180s poll loop for this id — hand it off to
@@ -283,6 +283,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await chrome.storage.local.set({ [LINKEDIN_STORAGE_KEYS.manualPending]: pending });
     })();
     return;
+  }
+  // sidepanel.js's fast (~3s) poll loop while the panel is open — see the port.onConnect handler
+  // below. Runs the same backend check the 1-minute linkedinDraftPoll alarm does (pollApprovedSends),
+  // just far more often, so a Send approved from the Android Notification tab lands in the browser
+  // within a few seconds instead of up to a minute later.
+  if (msg.type === 'POLL_LINKEDIN_APPROVED_SENDS') {
+    pollApprovedSends().then(() => sendResponse({ done: true }));
+    return true; // keep the message channel open for the async sendResponse above
   }
 });
 
@@ -399,10 +407,18 @@ async function runLinkedinCheck() {
         type: 'OPEN_LINKEDIN_CONVERSATION', id: conv.id, folder: conv.folder
       });
       const messages = openRes?.messages?.length ? openRes.messages : [{ sender: 'them', text: conv.snippet }];
+      // Re-read the tab's own URL after the click-through above navigated it onto this thread — the
+      // resulting /messaging/thread/<id>/ URL is what LinkedinReadyDraft.threadId is matched against
+      // later (see trySendApprovedDraft), same extraction as the manual/current-user flows below.
+      const openedTab = await chrome.tabs.get(tab.id).catch(() => null);
+      const threadUrl = openedTab?.url || '';
       const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages, name: conv.name })
+        body: JSON.stringify({
+          messages, name: conv.name,
+          threadId: linkedinThreadIdFromUrl(threadUrl), threadUrl, folder: conv.folder
+        })
       });
       if (!res.ok) continue;
       const { id } = await res.json();
@@ -623,6 +639,50 @@ async function processLinkedinAutoSend() {
   }
 }
 
+/**
+ * Backend-authoritative counterpart to processLinkedinAutoSend's local-storage-driven timeout above:
+ * the candidate hit "Send" on a LinkedinReadyDraft from the webapp or the Android Notification tab
+ * (PATCH .../ready-drafts/{id}/approve-send), so the backend already flagged it approved — this
+ * fetches whatever's still approved-but-not-sent and, for each one, finds an open LinkedIn tab
+ * already on that exact thread (matched by LinkedIn's own thread id, same idiom as
+ * tryInsertManualLinkedinReply) and clicks Send. v1 limitation, same as the rest of this file's
+ * LinkedIn automation: requires a messaging tab already open on that conversation — no inbox
+ * click-through fallback (unlike the Auto-Check flow's id/folder-based openLinkedInThread), since a
+ * ready draft's server-side identity is only ever a thread id/URL, not an inbox row id.
+ */
+async function trySendApprovedDraft(draft) {
+  if (!draft.threadId) return false;
+  const tabs = await chrome.tabs.query({ url: LINKEDIN_MESSAGING_URL_GLOB });
+  const tab = tabs.find((t) => linkedinThreadIdFromUrl(t.url) === draft.threadId);
+  if (!tab) return false;
+  try {
+    // Re-insert first: the candidate may have edited the text in the Android app, and the compose
+    // box's current content (if any) could be stale, empty, or something else entirely.
+    const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: draft.textToSend });
+    if (!insertRes?.ok) return false;
+    const sendRes = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY' });
+    return !!sendRes?.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+/** Polled every ~3s while the side panel is open (POLL_LINKEDIN_APPROVED_SENDS) and once per minute otherwise (the linkedinDraftPoll alarm tick) — see trySendApprovedDraft. Reports back to the backend so the webapp/Android UI reflects "sent" without needing its own poll loop. */
+async function pollApprovedSends() {
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/ready-drafts/pending-approval`);
+    if (!res.ok) return;
+    const drafts = await res.json();
+    for (const draft of drafts) {
+      if (await trySendApprovedDraft(draft)) {
+        fetch(`${API_BASE}/api/extension/linkedin-chat/ready-drafts/${draft.id}/mark-sent`, { method: 'PATCH' }).catch(() => {});
+      }
+    }
+  } catch (e) {
+    // best-effort — retried next tick
+  }
+}
+
 // ---- "Current user" mode watch --------------------------------------------------------------------
 // Counterpart to the inbox-wide scan above, scoped to whichever single LinkedIn conversation the
 // candidate currently has open. Fires only from real tab-focus/navigation events (not a timer), and
@@ -659,7 +719,7 @@ async function checkCurrentUserConversation(tab) {
     const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages, name: scrapeRes?.name || undefined })
+      body: JSON.stringify({ messages, name: scrapeRes?.name || undefined, threadId, threadUrl: tab.url })
     });
     if (!res.ok) return;
     const { id } = await res.json();
@@ -693,7 +753,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (!sidePanelOpen) return; // panel closed/hidden — stay fully inert until it reconnects
   if (alarm.name === LINKEDIN_CHECK_ALARM && agentMode === 'auto') runLinkedinCheck();
-  if (alarm.name === LINKEDIN_DRAFT_POLL_ALARM) pollPendingLinkedinDrafts().then(pollPendingManualLinkedinDrafts).then(processLinkedinAutoSend);
+  if (alarm.name === LINKEDIN_DRAFT_POLL_ALARM) pollPendingLinkedinDrafts().then(pollPendingManualLinkedinDrafts).then(processLinkedinAutoSend).then(pollApprovedSends);
 });
 
 chrome.alarms.get(LINKEDIN_DRAFT_POLL_ALARM).then((existing) => {

@@ -14,14 +14,29 @@
     <string name="notification_new_vacancies_plural">%1$d new vacancies found</string>
     <string name="notification_channel_name">New vacancies</string>
     <string name="notification_channel_description">Alerts when a sync finds new vacancies</string>
+    <string name="notification_channel_linkedin_name">LinkedIn replies ready</string>
+    <string name="notification_channel_linkedin_description">Alerts as soon as the AI Assistant drafts a LinkedIn reply, before it\'s sent</string>
 
     <string name="nav_vacancies">Vacancies</string>
     <string name="nav_filters">Filters</string>
     <string name="nav_notes">Notes</string>
     <string name="nav_applications">Applications</string>
+    <string name="nav_notifications">Notification</string>
+    <string name="nav_linkedin_notifications">LinkedIn Notifications</string>
     <string name="nav_ai_assistant">AI Assistant</string>
     <string name="nav_settings">Settings</string>
     <string name="nav_menu_desc">Menu</string>
+
+    <string name="notifications_empty">No LinkedIn replies waiting to be sent right now.</string>
+    <string name="notification_unknown_contact">LinkedIn draft</string>
+    <string name="notification_send">Send</string>
+    <string name="notification_sending">Sending…</string>
+    <string name="notification_low_confidence">Model was not fully confident — review before sending</string>
+    <string name="notification_send_failed">Could not reach the webapp — try again</string>
+
+    <string name="linkedin_notifications_empty">No LinkedIn assistant messages yet.</string>
+    <string name="linkedin_notification_sent">Sent</string>
+    <string name="linkedin_notification_pending">Pending</string>
 
     <string name="kb_queue_empty">No drafts to interview right now.</string>
     <string name="kb_queue_pick_skill">Which skill should we start with?</string>

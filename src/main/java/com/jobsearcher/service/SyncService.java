@@ -8,11 +8,13 @@ import com.jobsearcher.manager.JobApplicationEmailMatchManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.KnowledgeBankManager;
+import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.manager.NoteManager;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.model.KnowledgeBankSource;
+import com.jobsearcher.model.LinkedinReadyDraft;
 import com.jobsearcher.model.Note;
 import com.jobsearcher.service.llm.LLMGeminiEngine;
 import com.jobsearcher.web.sync.*;
@@ -51,6 +53,7 @@ public class SyncService {
     private final GeneratedCvManager generatedCvManager;
     private final JobApplicationEmailMatchManager matchManager;
     private final KnowledgeBankManager knowledgeBankManager;
+    private final LinkedinReadyDraftManager linkedinReadyDraftManager;
     private final LLMGeminiEngine geminiEngine;
     private final JsPropertyManager jsPropertyManager;
     private final DefaultValuesConfig defaultValuesConfig;
@@ -63,6 +66,7 @@ public class SyncService {
                        GeneratedCvManager generatedCvManager,
                        JobApplicationEmailMatchManager matchManager,
                        KnowledgeBankManager knowledgeBankManager,
+                       LinkedinReadyDraftManager linkedinReadyDraftManager,
                        LLMGeminiEngine geminiEngine,
                        JsPropertyManager jsPropertyManager,
                        DefaultValuesConfig defaultValuesConfig) {
@@ -74,6 +78,7 @@ public class SyncService {
         this.generatedCvManager = generatedCvManager;
         this.matchManager = matchManager;
         this.knowledgeBankManager = knowledgeBankManager;
+        this.linkedinReadyDraftManager = linkedinReadyDraftManager;
         this.geminiEngine = geminiEngine;
         this.jsPropertyManager = jsPropertyManager;
         this.defaultValuesConfig = defaultValuesConfig;
@@ -110,7 +115,9 @@ public class SyncService {
             geminiEngine.configuredFreeModels(),
             currentKbDialoguePrompt(),
             currentKbQuizPrompt(),
-            buildKnowledgeBankDrafts()
+            buildKnowledgeBankDrafts(),
+            buildLinkedinReadyDrafts(),
+            buildLinkedinNotifications()
         );
     }
 
@@ -371,6 +378,45 @@ public class SyncService {
      * to the wire DTO. Match volume is small (matches only attach to applied vacancies) and there's
      * no cheap timestamp cursor, so the whole set is sent each sync and Android replaces its mirror.
      */
+    private List<LinkedinReadyDraftDto> buildLinkedinReadyDrafts() {
+        return linkedinReadyDraftManager.findNotSent().stream().map(d -> {
+            LinkedinReadyDraftDto dto = new LinkedinReadyDraftDto();
+            dto.setId(d.getId());
+            dto.setThreadId(d.getThreadId());
+            dto.setThreadUrl(d.getThreadUrl());
+            dto.setContactName(d.getContactName());
+            dto.setFolder(d.getFolder());
+            dto.setReplyText(d.textToSend());
+            dto.setConfident(d.isConfident());
+            dto.setInsertedAt(formatDateTime(d.getInsertedAt()));
+            dto.setApprovedForSend(d.isApprovedForSend());
+            return dto;
+        }).collect(Collectors.toList());
+    }
+
+    /**
+     * Full history (not a delta) of every LinkedIn ready draft ever created, newest first — backs
+     * the Android app's LinkedIn Notifications tab, a read-only log distinct from the Notification
+     * tab's pending-action mirror above (which drops a row the moment it's sent).
+     */
+    private List<LinkedinReadyDraftDto> buildLinkedinNotifications() {
+        return linkedinReadyDraftManager.findHistory().stream().map(d -> {
+            LinkedinReadyDraftDto dto = new LinkedinReadyDraftDto();
+            dto.setId(d.getId());
+            dto.setThreadId(d.getThreadId());
+            dto.setThreadUrl(d.getThreadUrl());
+            dto.setContactName(d.getContactName());
+            dto.setFolder(d.getFolder());
+            dto.setReplyText(d.textToSend());
+            dto.setConfident(d.isConfident());
+            dto.setInsertedAt(formatDateTime(d.getInsertedAt()));
+            dto.setApprovedForSend(d.isApprovedForSend());
+            dto.setSent(d.isSent());
+            dto.setSentAt(formatDateTime(d.getSentAt()));
+            return dto;
+        }).collect(Collectors.toList());
+    }
+
     private List<EmailMatchDto> buildEmailMatches() {
         return matchManager.findAll().stream().map(m -> {
             EmailMatchDto dto = new EmailMatchDto();

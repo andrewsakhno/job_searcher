@@ -1,6 +1,9 @@
 package com.jobsearcher.web;
 
 import com.jobsearcher.manager.DeviceLogManager;
+import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.service.PushNotificationService;
 import com.jobsearcher.service.SyncService;
 import com.jobsearcher.web.sync.SyncRequest;
 import com.jobsearcher.web.sync.SyncResponse;
@@ -18,10 +21,12 @@ public class SyncController {
 
     private final SyncService syncService;
     private final DeviceLogManager deviceLogManager;
+    private final JsPropertyManager jsPropertyManager;
 
-    public SyncController(SyncService syncService, DeviceLogManager deviceLogManager) {
+    public SyncController(SyncService syncService, DeviceLogManager deviceLogManager, JsPropertyManager jsPropertyManager) {
         this.syncService = syncService;
         this.deviceLogManager = deviceLogManager;
+        this.jsPropertyManager = jsPropertyManager;
     }
 
     @GetMapping("/ping")
@@ -45,6 +50,21 @@ public class SyncController {
     @PostMapping("/log")
     public ResponseEntity<Void> uploadLog(@RequestParam("file") MultipartFile file) throws IOException {
         deviceLogManager.saveLatest(file.getOriginalFilename(), file.getBytes());
+        return ResponseEntity.ok().build();
+    }
+
+    /**
+     * Registers/refreshes the Android app's FCM token, called from {@code FcmService#onNewToken} (app
+     * install, token rotation, or reinstall) — same single-row-overwrite idiom as {@link #uploadLog},
+     * one candidate/one phone. Consumed by {@link PushNotificationService}.
+     */
+    @PostMapping("/push-token")
+    public ResponseEntity<Void> registerPushToken(@RequestBody Map<String, String> body) {
+        String token = body.get("token");
+        if (token == null || token.isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
+        jsPropertyManager.save(new JsProperty(PushNotificationService.DEVICE_TOKEN_KEY, token));
         return ResponseEntity.ok().build();
     }
 }

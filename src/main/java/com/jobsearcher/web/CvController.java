@@ -13,6 +13,7 @@ import com.jobsearcher.service.CvMatchService;
 import com.jobsearcher.service.KnowledgeBankCombineService;
 import com.jobsearcher.service.BrowserAgentService;
 import com.jobsearcher.service.LinkedinChatReplyService;
+import com.jobsearcher.service.PushNotificationService;
 import com.jobsearcher.service.VacancyDeviationService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
@@ -370,11 +371,17 @@ public class CvController {
                 .orElse(LinkedinChatReplyService.DEFAULT_AUTO_SEND_TIMEOUT_SECONDS);
         boolean autoAnswerEnabled = jsPropertyManager.findById(LinkedinChatReplyService.AUTO_ANSWER_ENABLED_KEY)
                 .map(JsProperty::getValue).map(Boolean::parseBoolean).orElse(false);
+        boolean pushConfigured = jsPropertyManager.findById(PushNotificationService.SERVICE_ACCOUNT_KEY)
+                .map(JsProperty::getValue).filter(v -> !v.isBlank()).isPresent();
+        boolean deviceTokenRegistered = jsPropertyManager.findById(PushNotificationService.DEVICE_TOKEN_KEY)
+                .map(JsProperty::getValue).filter(v -> !v.isBlank()).isPresent();
         return ResponseEntity.ok(Map.of(
                 "prompt", prompt,
                 "isDefault", prompt.equals(defaultPrompt),
                 "autoSendTimeoutSeconds", autoSendTimeoutSeconds,
-                "autoAnswerEnabled", autoAnswerEnabled
+                "autoAnswerEnabled", autoAnswerEnabled,
+                "pushConfigured", pushConfigured,
+                "deviceTokenRegistered", deviceTokenRegistered
         ));
     }
 
@@ -388,6 +395,12 @@ public class CvController {
                 String.valueOf(timeout.orElse(LinkedinChatReplyService.DEFAULT_AUTO_SEND_TIMEOUT_SECONDS))));
         jsPropertyManager.save(new JsProperty(LinkedinChatReplyService.AUTO_ANSWER_ENABLED_KEY,
                 String.valueOf(Boolean.parseBoolean(String.valueOf(body.get("autoAnswerEnabled"))))));
+        // Blank/absent means "leave whatever's already saved untouched" — the GET side never echoes
+        // the secret back for display, so there's nothing for the UI to resubmit unchanged.
+        Object serviceAccountJson = body.get("firebaseServiceAccountJson");
+        if (serviceAccountJson != null && !String.valueOf(serviceAccountJson).isBlank()) {
+            jsPropertyManager.save(new JsProperty(PushNotificationService.SERVICE_ACCOUNT_KEY, String.valueOf(serviceAccountJson)));
+        }
         return ResponseEntity.noContent().build();
     }
 

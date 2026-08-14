@@ -38,11 +38,14 @@ import com.google.android.material.navigation.NavigationBarView;
 import com.google.android.material.navigation.NavigationView;
 import com.jobsearcher.android.network.SyncManager;
 import com.jobsearcher.android.network.SyncScheduler;
+import com.jobsearcher.android.notifications.FcmService;
 import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.ui.aiassistant.AiAssistantFragment;
 import com.jobsearcher.android.ui.applications.ApplicationsFragment;
 import com.jobsearcher.android.ui.filters.FiltersFragment;
 import com.jobsearcher.android.ui.notes.NotesFragment;
+import com.jobsearcher.android.ui.notifications.LinkedinNotificationsFragment;
+import com.jobsearcher.android.ui.notifications.NotificationFragment;
 import com.jobsearcher.android.ui.settings.SettingsFragment;
 import com.jobsearcher.android.ui.vacancies.VacanciesFragment;
 import com.jobsearcher.android.util.LocaleHelper;
@@ -81,6 +84,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             int id = item.getItemId();
             if (id == R.id.nav_vacancies) fragment = new VacanciesFragment();
             else if (id == R.id.nav_ai_assistant) fragment = new AiAssistantFragment();
+            else if (id == R.id.nav_linkedin_notifications) fragment = new LinkedinNotificationsFragment();
             if (fragment != null) {
                 getSupportFragmentManager().beginTransaction()
                     .replace(R.id.fragment_container, fragment)
@@ -99,6 +103,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             if (id == R.id.nav_filters) fragment = new FiltersFragment();
             else if (id == R.id.nav_notes) fragment = new NotesFragment();
             else if (id == R.id.nav_applications) fragment = new ApplicationsFragment();
+            else if (id == R.id.nav_notifications) fragment = new NotificationFragment();
             else if (id == R.id.nav_settings) fragment = new SettingsFragment();
             if (fragment != null) {
                 getSupportFragmentManager().beginTransaction()
@@ -109,9 +114,14 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             return fragment != null;
         });
 
-        // Initial fragment
+        // Initial fragment — a tap on the LinkedIn ready-draft push notification (FcmService) opens
+        // straight to the Notification tab with that draft scrolled into view, bypassing Vacancies.
+        long openLinkedinDraftId = getIntent().getLongExtra(FcmService.EXTRA_OPEN_LINKEDIN_DRAFT_ID, -1);
+        Fragment initialFragment = openLinkedinDraftId >= 0
+            ? NotificationFragment.newInstance(openLinkedinDraftId)
+            : new VacanciesFragment();
         getSupportFragmentManager().beginTransaction()
-            .replace(R.id.fragment_container, new VacanciesFragment())
+            .replace(R.id.fragment_container, initialFragment)
             .commit();
 
         // Back always lands on Vacancies first (closing the drawer if it's open along the way);

@@ -44,6 +44,10 @@ public class SyncResponse {
     private String kbQuizPrompt;
     /** Draft/in-progress/gap/learnt knowledge-bank entries for the AI Assistant tab — full current queue (not a delta), mirrored into Android's Room so the dialogue (or, for LEARNT, the quiz) can run fully offline. */
     private List<KnowledgeBankEntryDto> knowledgeBankDrafts;
+    /** Not-yet-sent LinkedIn reply drafts for the Notification tab — full current queue (small volume, same "no delta/ack" idiom as {@link #emailMatches}), backs the Android app's "Send" action ({@code POST .../ready-drafts/{id}/approve-send}) even when it arrived via a normal sync rather than the FCM push that usually triggers it. */
+    private List<LinkedinReadyDraftDto> linkedinReadyDrafts;
+    /** Full history (not a delta) of every LinkedIn ready draft ever created, newest first — backs the Android app's LinkedIn Notifications tab, distinct from {@link #linkedinReadyDrafts}'s pending-only mirror. */
+    private List<LinkedinReadyDraftDto> linkedinNotifications;
 
     public SyncResponse(String syncedAt, List<VacancyDto> vacancies, List<String> removedJobIds,
                         List<FilterEntryDto> filterEntries, List<NoteDto> notes,
@@ -51,7 +55,9 @@ public class SyncResponse {
                         List<String> generatedCvJobIds, List<String> activeJobIds,
                         List<EmailMatchDto> emailMatches, String geminiApiKey, List<String> geminiModels,
                         String geminiFreeApiKey, List<String> geminiFreeModels,
-                        String kbDialoguePrompt, String kbQuizPrompt, List<KnowledgeBankEntryDto> knowledgeBankDrafts) {
+                        String kbDialoguePrompt, String kbQuizPrompt, List<KnowledgeBankEntryDto> knowledgeBankDrafts,
+                        List<LinkedinReadyDraftDto> linkedinReadyDrafts,
+                        List<LinkedinReadyDraftDto> linkedinNotifications) {
         this.syncedAt = syncedAt;
         this.vacancies = vacancies;
         this.removedJobIds = removedJobIds;
@@ -70,6 +76,8 @@ public class SyncResponse {
         this.kbDialoguePrompt = kbDialoguePrompt;
         this.kbQuizPrompt = kbQuizPrompt;
         this.knowledgeBankDrafts = knowledgeBankDrafts;
+        this.linkedinReadyDrafts = linkedinReadyDrafts;
+        this.linkedinNotifications = linkedinNotifications;
     }
 
     public String getSyncedAt() { return syncedAt; }
@@ -90,4 +98,6 @@ public class SyncResponse {
     public String getKbDialoguePrompt() { return kbDialoguePrompt; }
     public String getKbQuizPrompt() { return kbQuizPrompt; }
     public List<KnowledgeBankEntryDto> getKnowledgeBankDrafts() { return knowledgeBankDrafts; }
+    public List<LinkedinReadyDraftDto> getLinkedinReadyDrafts() { return linkedinReadyDrafts; }
+    public List<LinkedinReadyDraftDto> getLinkedinNotifications() { return linkedinNotifications; }
 }

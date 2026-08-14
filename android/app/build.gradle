@@ -1,5 +1,6 @@
 plugins {
     id 'com.android.application'
+    id 'com.google.gms.google-services'
 }
 
 android {
@@ -7,7 +8,10 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId "com.jobsearcher.android"
+        // Matches the Android app already registered in the Firebase project (job-searcher-e3520)
+        // under this package name — namespace/Java packages stay com.jobsearcher.android, only the
+        // Play Store/device-facing application id differs, a normal and independent AGP setting.
+        applicationId "com.jobsearcher"
         minSdk 26
         targetSdk 35
         versionCode 1
@@ -53,4 +57,7 @@ dependencies {
     implementation 'androidx.fragment:fragment:1.8.4'
 
     implementation 'androidx.work:work-runtime:2.10.0'
+
+    implementation platform('com.google.firebase:firebase-bom:33.7.0')
+    implementation 'com.google.firebase:firebase-messaging'
 }

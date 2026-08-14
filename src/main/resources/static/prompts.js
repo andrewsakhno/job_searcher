@@ -600,6 +600,8 @@ async function loadLinkedinChatSettings() {
     document.getElementById('linkedinChatPrompt').value = data.prompt || '';
     document.getElementById('linkedinAutoAnswerEnabled').checked = !!data.autoAnswerEnabled;
     document.getElementById('linkedinAutoSendTimeoutSeconds').value = data.autoSendTimeoutSeconds || 30;
+    document.getElementById('linkedinPushConfiguredStatus').textContent = data.pushConfigured ? 'configured' : 'not configured';
+    document.getElementById('linkedinPushTokenStatus').textContent = data.deviceTokenRegistered ? 'registered' : 'not registered yet';
 }
 
 async function saveLinkedinChatPrompt(prompt) {
@@ -608,6 +610,7 @@ async function saveLinkedinChatPrompt(prompt) {
     const msg = document.getElementById('saveLinkedinChatSettingsMsg');
     const autoAnswerEnabled = document.getElementById('linkedinAutoAnswerEnabled').checked;
     const autoSendTimeoutSeconds = parseInt(document.getElementById('linkedinAutoSendTimeoutSeconds').value, 10) || 30;
+    const firebaseServiceAccountJson = document.getElementById('linkedinFirebaseServiceAccount').value.trim();
     btn.disabled = true;
     spinner.classList.remove('d-none');
     msg.textContent = '';
@@ -616,9 +619,10 @@ async function saveLinkedinChatPrompt(prompt) {
         const resp = await apiFetch('/api/linkedin-chat-settings', {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({prompt, autoAnswerEnabled, autoSendTimeoutSeconds})
+            body: JSON.stringify({prompt, autoAnswerEnabled, autoSendTimeoutSeconds, firebaseServiceAccountJson})
         });
         if (!resp.ok) throw new Error('Status ' + resp.status);
+        document.getElementById('linkedinFirebaseServiceAccount').value = '';
         await loadLinkedinChatSettings();
         msg.className = 'small ms-2 text-success';
         msg.textContent = 'Saved';

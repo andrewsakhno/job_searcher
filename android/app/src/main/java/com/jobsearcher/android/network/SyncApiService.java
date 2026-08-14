@@ -11,6 +11,7 @@ import retrofit2.Call;
 import retrofit2.http.Body;
 import retrofit2.http.GET;
 import retrofit2.http.Multipart;
+import retrofit2.http.PATCH;
 import retrofit2.http.POST;
 import retrofit2.http.Part;
 import retrofit2.http.Path;
@@ -54,4 +55,12 @@ public interface SyncApiService {
     @Multipart
     @POST("api/sync/log")
     Call<Void> uploadLog(@Part MultipartBody.Part file);
+
+    /** Registers/refreshes this device's FCM token — see {@code FcmService#onNewToken} and {@code SyncManager#registerFcmTokenIfNeeded}. */
+    @POST("api/sync/push-token")
+    Call<Void> registerPushToken(@Body Map<String, String> body);
+
+    /** The Notification tab's "Send" action on a {@code LinkedinReadyDraft} — {@code text} is the candidate's edit, if any. The extension's own poll picks up the approval and actually clicks Send in the browser. */
+    @PATCH("api/extension/linkedin-chat/ready-drafts/{id}/approve-send")
+    Call<Map<String, Object>> approveLinkedinDraftSend(@Path("id") long id, @Body Map<String, String> body);
 }

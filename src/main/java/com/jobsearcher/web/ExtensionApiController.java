@@ -3,10 +3,12 @@ package com.jobsearcher.web;
 import com.jobsearcher.manager.ExtensionFieldSelectorManager;
 import com.jobsearcher.manager.ExtensionSiteManager;
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.manager.MarkupManager;
 import com.jobsearcher.model.ExtensionFieldSelector;
 import com.jobsearcher.model.ExtensionSite;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.model.LinkedinReadyDraft;
 import com.jobsearcher.model.Markup;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.service.BrowserAgentService;
@@ -50,6 +52,7 @@ public class ExtensionApiController {
     private final ExtensionSiteManager siteManager;
     private final MarkupManager markupManager;
     private final LinkedinChatReplyService linkedinChatReplyService;
+    private final LinkedinReadyDraftManager readyDraftManager;
     private final BrowserAgentService browserAgentService;
     private final RateLimiterService rateLimiterService;
     private final JsPropertyManager jsPropertyManager;
@@ -61,6 +64,7 @@ public class ExtensionApiController {
                                    ExtensionSiteManager siteManager,
                                    MarkupManager markupManager,
                                    LinkedinChatReplyService linkedinChatReplyService,
+                                   LinkedinReadyDraftManager readyDraftManager,
                                    BrowserAgentService browserAgentService,
                                    RateLimiterService rateLimiterService,
                                    JsPropertyManager jsPropertyManager,
@@ -70,6 +74,7 @@ public class ExtensionApiController {
         this.siteManager = siteManager;
         this.markupManager = markupManager;
         this.linkedinChatReplyService = linkedinChatReplyService;
+        this.readyDraftManager = readyDraftManager;
         this.browserAgentService = browserAgentService;
         this.rateLimiterService = rateLimiterService;
         this.jsPropertyManager = jsPropertyManager;
@@ -183,8 +188,56 @@ public class ExtensionApiController {
         String instructions = body.get("instructions") == null ? null : String.valueOf(body.get("instructions"));
         String candidateAnswer = body.get("candidateAnswer") == null ? null : String.valueOf(body.get("candidateAnswer"));
         String name = body.get("name") == null ? null : String.valueOf(body.get("name"));
-        String id = linkedinChatReplyService.enqueue(messages, instructions, candidateAnswer, name);
+        String threadId = body.get("threadId") == null ? null : String.valueOf(body.get("threadId"));
+        String threadUrl = body.get("threadUrl") == null ? null : String.valueOf(body.get("threadUrl"));
+        String folder = body.get("folder") == null ? null : String.valueOf(body.get("folder"));
+        String id = linkedinChatReplyService.enqueue(messages, instructions, candidateAnswer, name, threadId, threadUrl, folder);
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
+    }
+
+    public record ReadyDraftView(Long id, String threadId, String threadUrl, String contactName, String folder,
+                                  String replyText, boolean confident, String insertedAt,
+                                  boolean approvedForSend, String textToSend, boolean sent) {
+        static ReadyDraftView of(LinkedinReadyDraft d) {
+            return new ReadyDraftView(d.getId(), d.getThreadId(), d.getThreadUrl(), d.getContactName(), d.getFolder(),
+                    d.getReplyText(), d.isConfident(), d.getInsertedAt() == null ? null : d.getInsertedAt().toString(),
+                    d.isApprovedForSend(), d.textToSend(), d.isSent());
+        }
+    }
+
+    /** Every not-yet-sent LinkedIn draft — backs the webapp/Android "ready to send" views. Small volume, full snapshot every call (same idiom as {@link com.jobsearcher.web.sync.SyncResponse}'s {@code emailMatches}). */
+    @GetMapping("/api/extension/linkedin-chat/ready-drafts")
+    public ResponseEntity<List<ReadyDraftView>> readyDrafts() {
+        return ResponseEntity.ok(readyDraftManager.findNotSent().stream().map(ReadyDraftView::of).toList());
+    }
+
+    /**
+     * What {@code background.js}'s fast side-panel poll (and the 1-minute {@code linkedinDraftPoll}
+     * alarm fallback when no panel is open) is looking for: drafts approved for immediate send —
+     * from the webapp or the Android Notification tab — that the extension hasn't clicked Send on
+     * yet. Only the extension can actually click LinkedIn's Send button in the browser, so this is a
+     * poll rather than a push in that direction.
+     */
+    @GetMapping("/api/extension/linkedin-chat/ready-drafts/pending-approval")
+    public ResponseEntity<List<ReadyDraftView>> pendingApprovalDrafts() {
+        return ResponseEntity.ok(readyDraftManager.findPendingApproval().stream().map(ReadyDraftView::of).toList());
+    }
+
+    /** The candidate tapped Send — from the webapp or Android's Notification tab. Body {@code {text?}} carries an edit, if any. */
+    @PatchMapping("/api/extension/linkedin-chat/ready-drafts/{id}/approve-send")
+    public ResponseEntity<ReadyDraftView> approveSend(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body) {
+        String editedText = body == null ? null : body.get("text");
+        return readyDraftManager.approveSend(id, editedText)
+                .map(d -> ResponseEntity.ok(ReadyDraftView.of(d)))
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    /** The extension actually clicked LinkedIn's Send button for this draft — closes the loop back to the webapp/Android. */
+    @PatchMapping("/api/extension/linkedin-chat/ready-drafts/{id}/mark-sent")
+    public ResponseEntity<ReadyDraftView> markSent(@PathVariable Long id) {
+        return readyDraftManager.markSent(id)
+                .map(d -> ResponseEntity.ok(ReadyDraftView.of(d)))
+                .orElse(ResponseEntity.notFound().build());
     }
 
     @GetMapping("/api/extension/linkedin-chat/reply/poll/{id}")

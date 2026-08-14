@@ -421,14 +421,14 @@
   }
 
   /**
-   * Re-opens the given conversation and clicks its own Send button on whatever is currently sitting in
-   * the compose box — never types anything itself, so a candidate's own edit to an Auto-Check-inserted
-   * draft (or its deletion) is always respected. Backs the LinkedIn Auto-Check "allow auto answers"
-   * timeout (background.js#processLinkedinAutoSend): a confident draft that's sat untouched past the
-   * configured timeout gets sent as-is via this, not by re-running insertAndSendLinkedInReply.
+   * Clicks the currently-open conversation's own Send button on whatever is sitting in the compose box
+   * right now — never types anything itself, so a candidate's own edit (or clearing of the box) is
+   * always respected. Shared by sendCurrentDraftInConversation below (which re-opens a specific
+   * conversation first) and the side panel's own "current user" auto-send countdown
+   * (SEND_LINKEDIN_REPLY), which never needs to re-open anything since it only ever fires against the
+   * tab that's already showing the conversation it just drafted for.
    */
-  async function sendCurrentDraftInConversation(id, folder) {
-    if (!(await openLinkedInThread(id, folder))) return false;
+  async function sendLinkedInReply() {
     const box = await waitUntil(() =>
       document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]'));
     if (!box || !(box.textContent || '').trim()) return false; // no box, or candidate cleared it — nothing to send
@@ -439,6 +439,17 @@
     if (!btn) return false;
     btn.click();
     return true;
+  }
+
+  /**
+   * Re-opens the given conversation and clicks its own Send button on whatever is currently sitting in
+   * the compose box. Backs the LinkedIn Auto-Check "allow auto answers" timeout
+   * (background.js#processLinkedinAutoSend): a confident draft that's sat untouched past the configured
+   * timeout gets sent as-is via this, not by re-running insertAndSendLinkedInReply.
+   */
+  async function sendCurrentDraftInConversation(id, folder) {
+    if (!(await openLinkedInThread(id, folder))) return false;
+    return sendLinkedInReply();
   }
 
   // ---- Browser agent action layer -----------------------------------------------------------------
@@ -581,6 +592,10 @@
     }
     if (msg.type === 'SEND_CURRENT_DRAFT_IN_CONVERSATION') {
       sendCurrentDraftInConversation(msg.id, msg.folder).then((ok) => sendResponse({ ok }));
+      return true; // async — keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'SEND_LINKEDIN_REPLY') {
+      sendLinkedInReply().then((ok) => sendResponse({ ok }));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'AGENT_READ_PAGE') {

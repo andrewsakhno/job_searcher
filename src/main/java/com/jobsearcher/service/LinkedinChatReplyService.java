@@ -5,9 +5,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.manager.LinkedinReplyRuleManager;
 import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.model.LinkedinReadyDraft;
 import com.jobsearcher.model.LinkedinReplyRule;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LLMGeminiEngine;
@@ -80,18 +82,24 @@ public class LinkedinChatReplyService {
     private final ModelOverrideManager modelOverrideManager;
     private final DefaultValuesConfig defaultValuesConfig;
     private final LinkedinReplyRuleManager replyRuleManager;
+    private final LinkedinReadyDraftManager readyDraftManager;
+    private final PushNotificationService pushNotificationService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public LinkedinChatReplyService(RateLimiterService rateLimiterService,
                                      JsPropertyManager jsPropertyManager,
                                      ModelOverrideManager modelOverrideManager,
                                      DefaultValuesConfig defaultValuesConfig,
-                                     LinkedinReplyRuleManager replyRuleManager) {
+                                     LinkedinReplyRuleManager replyRuleManager,
+                                     LinkedinReadyDraftManager readyDraftManager,
+                                     PushNotificationService pushNotificationService) {
         this.rateLimiterService = rateLimiterService;
         this.jsPropertyManager = jsPropertyManager;
         this.modelOverrideManager = modelOverrideManager;
         this.defaultValuesConfig = defaultValuesConfig;
         this.replyRuleManager = replyRuleManager;
+        this.readyDraftManager = readyDraftManager;
+        this.pushNotificationService = pushNotificationService;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.LINKEDIN_CHAT_REPLY, this::runGenerate);
     }
 
@@ -126,6 +134,19 @@ public class LinkedinChatReplyService {
      * entry reads as e.g. "Jane Recruiter" instead of anonymous while it's in flight.
      */
     public String enqueue(List<Map<String, String>> messages, String instructions, String candidateAnswer, String name) {
+        return enqueue(messages, instructions, candidateAnswer, name, null, null, null);
+    }
+
+    /**
+     * Same as {@link #enqueue(List, String, String, String)}, plus the LinkedIn thread identity
+     * ({@code threadId} parsed by the extension from the conversation URL, {@code threadUrl}, and
+     * which inbox {@code folder} it was found in) — not used for drafting either, but needed so a
+     * confident result can be persisted as a {@link LinkedinReadyDraft} (see {@link #runGenerate})
+     * that the Android app's Notification tab and a later extension "approve send" poll can both
+     * identify back to the right open conversation.
+     */
+    public String enqueue(List<Map<String, String>> messages, String instructions, String candidateAnswer, String name,
+                           String threadId, String threadUrl, String folder) {
         Map<String, String> payload = new HashMap<>();
         try {
             payload.put("messages", objectMapper.writeValueAsString(messages));
@@ -140,6 +161,16 @@ public class LinkedinChatReplyService {
         }
         if (name != null && !name.isBlank()) {
             payload.put("jobId", name);
+            payload.put("contactName", name);
+        }
+        if (threadId != null && !threadId.isBlank()) {
+            payload.put("threadId", threadId);
+        }
+        if (threadUrl != null && !threadUrl.isBlank()) {
+            payload.put("threadUrl", threadUrl);
+        }
+        if (folder != null && !folder.isBlank()) {
+            payload.put("folder", folder);
         }
         String[] override = RateLimiterService.splitModelOverride(
                 modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
@@ -183,7 +214,32 @@ public class LinkedinChatReplyService {
         log.info("LinkedIn chat reply: LLM response ({} chars):\n{}", response.length(), response);
 
         Map<String, Object> parsed = parseReply(response, candidateAnswer != null && !candidateAnswer.isBlank());
+        recordReadyDraftAndNotify(payload, parsed);
         return parsed;
+    }
+
+    /**
+     * The model finished answering — the server-observable moment matching "as soon as the model
+     * answered" (the extension only inserts the text into the compose box a few seconds later, once
+     * its own poll picks this up). Only a confident, non-blank reply is worth surfacing on the phone:
+     * a {@code confident=false} result is just an {@code interpretation} for the side panel to show,
+     * not a sendable draft.
+     */
+    private void recordReadyDraftAndNotify(Map<String, String> payload, Map<String, Object> parsed) {
+        boolean confident = Boolean.TRUE.equals(parsed.get("confident"));
+        Object replyObj = parsed.get("reply");
+        String reply = replyObj == null ? "" : String.valueOf(replyObj);
+        if (!confident || reply.isBlank()) {
+            return;
+        }
+        try {
+            LinkedinReadyDraft draft = readyDraftManager.create(
+                    payload.get("threadId"), payload.get("threadUrl"), payload.get("contactName"),
+                    payload.get("folder"), reply, true);
+            pushNotificationService.notifyLinkedinDraftReady(draft);
+        } catch (Exception e) {
+            log.error("Failed to record ready LinkedIn draft / send push notification", e);
+        }
     }
 
     private String buildPrompt(String masterCv, List<Map<String, String>> messages, String instructions, String candidateAnswer) {

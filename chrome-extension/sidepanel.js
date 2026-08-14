@@ -20,6 +20,16 @@ const FlowState = Object.freeze({
 // alarm ticks, no current-user tab tracking) the moment it disconnects (panel closed/hidden).
 chrome.runtime.connect({ name: 'sidepanel' });
 
+// Fast poll for LinkedIn drafts approved for immediate send from the webapp or the Android
+// Notification tab (see PushNotificationService/LinkedinReadyDraft) — while this panel is open, check
+// every 3s instead of waiting for the 1-minute linkedinDraftPoll alarm, so "as soon as the model
+// answered" and "instant send once approved" both actually feel instant. The interval is scoped to
+// this document's lifetime, same as the port connect above — no explicit clearInterval needed, it's
+// torn down automatically when the panel closes.
+setInterval(() => {
+  chrome.runtime.sendMessage({ type: 'POLL_LINKEDIN_APPROVED_SENDS' }).catch(() => {});
+}, 3000);
+
 // Mirrors AGENT_MODE_STORAGE_KEY (declared further below, next to loadAgentMode/the radio handlers)
 // — read here too since the LinkedIn Auto-Check countdown needs it before that section runs.
 let currentAgentMode = 'manual';
@@ -82,6 +92,9 @@ const agentConfirmWrap = document.getElementById('agentConfirmWrap');
 const agentConfirmText = document.getElementById('agentConfirmText');
 const agentApproveBtn = document.getElementById('agentApproveBtn');
 const agentRejectBtn = document.getElementById('agentRejectBtn');
+const agentAutoSendWrap = document.getElementById('agentAutoSendWrap');
+const agentAutoSendText = document.getElementById('agentAutoSendText');
+const agentCancelSendBtn = document.getElementById('agentCancelSendBtn');
 const agentHistoryList = document.getElementById('agentHistoryList');
 const agentProposedWrap = document.getElementById('agentProposedWrap');
 const agentInterpretation = document.getElementById('agentInterpretation');
@@ -418,6 +431,9 @@ agentModeRadios.forEach((radio) => {
     // Switching away from 'auto' stops the countdown immediately (see refreshLinkedinCountdown) —
     // switching to it restarts the countdown right away instead of waiting for the next poll.
     refreshLinkedinCountdown();
+    // Only 'currentUser' promises auto-send (see sidepanel.html) — switching away from it mid-countdown
+    // must not send behind the candidate's back.
+    if (radio.value !== 'currentUser') cancelAutoSendCountdown();
   };
 });
 
@@ -530,6 +546,75 @@ async function checkLinkedinConversationChanged() {
   agentStatus.textContent = 'Conversation changed — click Start again to draft a reply for this person';
 }
 
+// ---- "Current user" mode auto-send countdown ---------------------------------------------------
+// Only the 'currentUser' mode label promises auto-send ("Manual" explicitly promises "review, hit Send
+// yourself" — see sidepanel.html). Once a confident reply lands in the compose box (see
+// applyLinkedinDraft below), this runs a visible 1-minute countdown in the panel and then clicks Send
+// on that same tab via content.js#sendLinkedInReply — which never re-types anything, so a candidate who
+// edits or clears the box in the meantime is always respected. Ticks off Date.now() against a fixed
+// deadline (not a decrementing counter) so it stays correct even if a tick is delayed.
+const AUTO_SEND_DELAY_MS = 60000;
+let autoSendTimer = null;
+let autoSendDeadline = null;
+let autoSendTabId = null;
+let autoSendThreadId = null;
+
+function cancelAutoSendCountdown() {
+  if (autoSendTimer) clearInterval(autoSendTimer);
+  autoSendTimer = null;
+  autoSendDeadline = null;
+  autoSendTabId = null;
+  autoSendThreadId = null;
+  agentAutoSendWrap.style.display = 'none';
+}
+
+/** Called from the same tab-change hooks as checkLinkedinConversationChanged: if a countdown is pending and the candidate has since navigated that tab to a different conversation (or away from LinkedIn), abort it — sendLinkedInReply always targets "whatever this tab is showing right now", so a stale countdown could otherwise send into the wrong person's chat. */
+async function checkAutoSendConversationChanged() {
+  if (autoSendThreadId == null) return;
+  let tab;
+  try {
+    tab = await chrome.tabs.get(autoSendTabId);
+  } catch (e) {
+    cancelAutoSendCountdown(); // tab closed
+    return;
+  }
+  const currentThreadId = tab?.url ? linkedinThreadId(tab.url) : null;
+  if (currentThreadId !== autoSendThreadId) {
+    cancelAutoSendCountdown();
+    agentStatus.textContent = 'Conversation changed — auto-send cancelled';
+  }
+}
+
+async function tickAutoSendCountdown() {
+  if (autoSendDeadline == null) return;
+  const remaining = autoSendDeadline - Date.now();
+  if (remaining > 0) {
+    agentAutoSendText.textContent = `Sending in ${Math.ceil(remaining / 1000)}s — review the compose box, or cancel below`;
+    return;
+  }
+  const tabId = autoSendTabId;
+  cancelAutoSendCountdown();
+  const result = await chrome.tabs.sendMessage(tabId, { type: 'SEND_LINKEDIN_REPLY' }).catch(() => ({ ok: false }));
+  agentStatus.textContent = result?.ok
+    ? 'Reply sent'
+    : 'Auto-send timer elapsed, but could not find the Send button — send it yourself';
+}
+
+function startAutoSendCountdown(tabId, threadId) {
+  cancelAutoSendCountdown();
+  autoSendTabId = tabId;
+  autoSendThreadId = threadId;
+  autoSendDeadline = Date.now() + AUTO_SEND_DELAY_MS;
+  agentAutoSendWrap.style.display = 'block';
+  tickAutoSendCountdown();
+  autoSendTimer = setInterval(tickAutoSendCountdown, 1000);
+}
+
+agentCancelSendBtn.onclick = () => {
+  cancelAutoSendCountdown();
+  agentStatus.textContent = 'Auto-send cancelled — review and hit Send yourself';
+};
+
 async function startLinkedinAutoReply() {
   const tab = await getActiveTab();
   if (!tab?.id || !isLinkedinConversationUrl(tab.url || '')) {
@@ -539,6 +624,7 @@ async function startLinkedinAutoReply() {
   agentStartBtn.disabled = true;
   agentProposedWrap.style.display = 'none';
   agentHistoryList.innerHTML = '';
+  cancelAutoSendCountdown();
   agentStatus.textContent = 'Reading conversation…';
   try {
     const scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_LINKEDIN_CHAT' });
@@ -552,7 +638,7 @@ async function startLinkedinAutoReply() {
     agentPendingName = scrapeRes?.name || '';
     agentStatus.textContent = 'Drafting a reply…';
     const draft = await draftLinkedinReply(messages, undefined, agentPendingName, tab.url);
-    await applyLinkedinDraft(tab.id, draft);
+    await applyLinkedinDraft(tab.id, draft, agentPendingThreadId);
   } catch (e) {
     agentStatus.textContent = 'Failed: ' + e.message;
   } finally {
@@ -578,7 +664,10 @@ async function draftLinkedinReply(messages, candidateAnswer, name, threadUrl) {
   const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messages, candidateAnswer: candidateAnswer || undefined, name: name || undefined })
+    body: JSON.stringify({
+      messages, candidateAnswer: candidateAnswer || undefined, name: name || undefined,
+      threadId: threadUrl ? linkedinThreadId(threadUrl) : undefined, threadUrl: threadUrl || undefined
+    })
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const { id } = await res.json();
@@ -613,10 +702,15 @@ async function saveLinkedinReplyRule(situation, guidance) {
 }
 
 /** Confident: inserts straight into the compose box (never sends — same convention as every other LinkedIn insert in this extension). Not confident: shows the model's interpretation of what's being asked plus the "type your own answer" box instead of guessing. */
-async function applyLinkedinDraft(tabId, draft) {
+async function applyLinkedinDraft(tabId, draft, threadId) {
   if (draft.confident && draft.reply) {
     const insertRes = await chrome.tabs.sendMessage(tabId, { type: 'INSERT_LINKEDIN_REPLY', text: draft.reply });
-    agentStatus.textContent = insertRes?.ok ? 'Reply drafted and inserted — review and hit Send yourself' : 'Drafted, but could not find the compose box';
+    if (insertRes?.ok && currentAgentMode === 'currentUser') {
+      startAutoSendCountdown(tabId, threadId);
+      agentStatus.textContent = 'Reply drafted and inserted';
+    } else {
+      agentStatus.textContent = insertRes?.ok ? 'Reply drafted and inserted — review and hit Send yourself' : 'Drafted, but could not find the compose box';
+    }
     const row = document.createElement('div');
     row.className = 'agent-history-row';
     row.textContent = draft.reply;
@@ -659,7 +753,12 @@ agentProposedSubmitBtn.onclick = async () => {
     const draft = await draftLinkedinReply(agentPendingMessages, answer, agentPendingName, tab.url);
     // The candidate supplied the content this time — always insert, don't loop back into "not confident".
     const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: draft.reply });
-    agentStatus.textContent = insertRes?.ok ? 'Reply inserted — review and hit Send yourself' : 'Drafted, but could not find the compose box';
+    if (insertRes?.ok && currentAgentMode === 'currentUser') {
+      startAutoSendCountdown(tab.id, agentPendingThreadId);
+      agentStatus.textContent = 'Reply inserted';
+    } else {
+      agentStatus.textContent = insertRes?.ok ? 'Reply inserted — review and hit Send yourself' : 'Drafted, but could not find the compose box';
+    }
     if (saveAsRule && situation) {
       await saveLinkedinReplyRule(situation, answer);
     }
@@ -1130,7 +1229,9 @@ pageMarkupsApplyBtn.onclick = applyPageMarkups;
 
 // Re-check for Markup-mapped fields whenever the panel's view of the active tab could have changed —
 // switching tabs, navigating, or first opening the panel.
-chrome.tabs.onActivated.addListener(() => { loadPageMarkups(); loadAgentState(); checkLinkedinConversationChanged(); });
+chrome.tabs.onActivated.addListener(() => {
+  loadPageMarkups(); loadAgentState(); checkLinkedinConversationChanged(); checkAutoSendConversationChanged();
+});
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete' && tab.active) {
     loadPageMarkups();
@@ -1142,6 +1243,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   // is gated on a fresh page load.
   if (changeInfo.url && tab.active) {
     checkLinkedinConversationChanged();
+    checkAutoSendConversationChanged();
   }
 });
 loadPageMarkups();
