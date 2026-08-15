@@ -5,10 +5,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.LinkedinBotLogManager;
+import com.jobsearcher.manager.LinkedinManagedContactManager;
 import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.manager.LinkedinReplyRuleManager;
 import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.model.LinkedinBotLog;
 import com.jobsearcher.model.LinkedinReadyDraft;
 import com.jobsearcher.model.LinkedinReplyRule;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
@@ -75,6 +78,16 @@ public class LinkedinChatReplyService {
     /** Off by default: Auto-Check only inserts drafts, never sends. When on, a confident draft left untouched for {@link #AUTO_SEND_TIMEOUT_KEY} seconds is sent automatically. */
     public static final String AUTO_ANSWER_ENABLED_KEY = "linkedin_auto_answer_enabled";
 
+    /**
+     * How many hours a {@link com.jobsearcher.model.LinkedinManagedContact} stays "live" (auto-continuation
+     * armed, Start button hidden) after the last message either side sent in that thread — see
+     * {@link com.jobsearcher.manager.LinkedinManagedContactManager#isManaged}. The row itself is never
+     * removed from {@code linkedin_managed_contacts} once past this window; only the automation gate flips
+     * back off, so the candidate has to hit Start again to re-arm it (which also resets the clock).
+     */
+    public static final String MANAGED_STALE_HOURS_KEY = "linkedin_managed_stale_hours";
+    public static final int DEFAULT_MANAGED_STALE_HOURS = 24;
+
     private static final Pattern CODE_FENCE = Pattern.compile("```(?:json)?\\s*([\\s\\S]*?)\\s*```");
 
     private final RateLimiterService rateLimiterService;
@@ -83,7 +96,10 @@ public class LinkedinChatReplyService {
     private final DefaultValuesConfig defaultValuesConfig;
     private final LinkedinReplyRuleManager replyRuleManager;
     private final LinkedinReadyDraftManager readyDraftManager;
+    private final LinkedinBotLogManager botLogManager;
+    private final LinkedinManagedContactManager managedContactManager;
     private final PushNotificationService pushNotificationService;
+    private final LinkedinAgentStatusService agentStatusService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public LinkedinChatReplyService(RateLimiterService rateLimiterService,
@@ -92,14 +108,20 @@ public class LinkedinChatReplyService {
                                      DefaultValuesConfig defaultValuesConfig,
                                      LinkedinReplyRuleManager replyRuleManager,
                                      LinkedinReadyDraftManager readyDraftManager,
-                                     PushNotificationService pushNotificationService) {
+                                     LinkedinBotLogManager botLogManager,
+                                     LinkedinManagedContactManager managedContactManager,
+                                     PushNotificationService pushNotificationService,
+                                     LinkedinAgentStatusService agentStatusService) {
         this.rateLimiterService = rateLimiterService;
         this.jsPropertyManager = jsPropertyManager;
         this.modelOverrideManager = modelOverrideManager;
         this.defaultValuesConfig = defaultValuesConfig;
         this.replyRuleManager = replyRuleManager;
         this.readyDraftManager = readyDraftManager;
+        this.botLogManager = botLogManager;
+        this.managedContactManager = managedContactManager;
         this.pushNotificationService = pushNotificationService;
+        this.agentStatusService = agentStatusService;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.LINKEDIN_CHAT_REPLY, this::runGenerate);
     }
 
@@ -142,11 +164,33 @@ public class LinkedinChatReplyService {
      * ({@code threadId} parsed by the extension from the conversation URL, {@code threadUrl}, and
      * which inbox {@code folder} it was found in) — not used for drafting either, but needed so a
      * confident result can be persisted as a {@link LinkedinReadyDraft} (see {@link #runGenerate})
-     * that the Android app's Notification tab and a later extension "approve send" poll can both
+     * that the Android app's LinkedIn Notifications tab and a later extension "approve send" poll can both
      * identify back to the right open conversation.
      */
     public String enqueue(List<Map<String, String>> messages, String instructions, String candidateAnswer, String name,
                            String threadId, String threadUrl, String folder) {
+        return enqueue(messages, instructions, candidateAnswer, name, threadId, threadUrl, folder, false, null);
+    }
+
+    /**
+     * Same as {@link #enqueue(List, String, String, String, String, String, String)}, plus two flags
+     * only the backend itself sets (never the extension's own {@code /reply} body beyond {@code
+     * unattended}):
+     * <ul>
+     * <li>{@code unattended} — true only for the Chrome extension's Auto-Check inbox scan
+     * ({@code background.js#runLinkedinCheck}), run while the candidate isn't expected to be at the
+     * laptop to resolve a low-confidence result live in the side panel's proposed-answer box. When
+     * this comes back {@code confident=false}, {@link #doRunGenerate} records a {@link LinkedinReadyDraft}
+     * question (see {@link LinkedinReadyDraft#isNeedsAnswer()}) and pushes to Android instead of just
+     * dropping the result, which is what happens for every other, attended, caller.</li>
+     * <li>{@code resolvesDraftId} — set only by the Android/webapp "answer a question" endpoint
+     * (see {@link com.jobsearcher.web.ExtensionApiController}), re-drafting with the candidate's own
+     * answer as {@code candidateAnswer} (always confident). Tells {@link #recordReadyDraftAndNotify}
+     * to resolve that existing question row in place instead of creating a new draft row.</li>
+     * </ul>
+     */
+    public String enqueue(List<Map<String, String>> messages, String instructions, String candidateAnswer, String name,
+                           String threadId, String threadUrl, String folder, boolean unattended, Long resolvesDraftId) {
         Map<String, String> payload = new HashMap<>();
         try {
             payload.put("messages", objectMapper.writeValueAsString(messages));
@@ -172,6 +216,13 @@ public class LinkedinChatReplyService {
         if (folder != null && !folder.isBlank()) {
             payload.put("folder", folder);
         }
+        if (unattended) {
+            payload.put("unattended", "true");
+        }
+        if (resolvesDraftId != null) {
+            payload.put("resolvesDraftId", String.valueOf(resolvesDraftId));
+        }
+        agentStatusService.publish("started", threadId, name, "New message — drafting reply");
         String[] override = RateLimiterService.splitModelOverride(
                 modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
         if (!override[0].isEmpty()) {
@@ -185,6 +236,15 @@ public class LinkedinChatReplyService {
     }
 
     private Map<String, Object> runGenerate(Map<String, String> payload) throws Exception {
+        try {
+            return doRunGenerate(payload);
+        } catch (Exception e) {
+            agentStatusService.publish("error", payload.get("threadId"), payload.get("contactName"), e.getMessage());
+            throw e;
+        }
+    }
+
+    private Map<String, Object> doRunGenerate(Map<String, String> payload) throws Exception {
         String masterCv = jsPropertyManager.findById(CoverLetterGenerationService.PROFILE_TEXT_KEY)
                 .map(JsProperty::getValue).orElse("");
         if (masterCv.isBlank()) {
@@ -194,6 +254,13 @@ public class LinkedinChatReplyService {
                 new TypeReference<List<Map<String, String>>>() {});
         if (messages.isEmpty()) {
             throw new IllegalStateException("Conversation is empty — nothing to reply to");
+        }
+        // The extension's best-effort DOM scrape (activeLinkedInConversationName()) can legitimately come
+        // back blank on a managed-continuation check — fall back to the name captured at the thread's
+        // first Start click so the webapp's LinkedIn Agent log doesn't lose the contact's identity.
+        String scrapedContactName = payload.get("contactName");
+        if (scrapedContactName == null || scrapedContactName.isBlank()) {
+            managedContactManager.findContactName(payload.get("threadId")).ifPresent(name -> payload.put("contactName", name));
         }
 
         LLMAbstractEngine engine = payload.containsKey("llmProvider")
@@ -214,7 +281,17 @@ public class LinkedinChatReplyService {
         log.info("LinkedIn chat reply: LLM response ({} chars):\n{}", response.length(), response);
 
         Map<String, Object> parsed = parseReply(response, candidateAnswer != null && !candidateAnswer.isBlank());
-        recordReadyDraftAndNotify(payload, parsed);
+        LinkedinBotLog botLog = botLogManager.create(payload, fullPrompt, response,
+                String.valueOf(parsed.getOrDefault("reply", "")), Boolean.TRUE.equals(parsed.get("confident")),
+                parsed.get("interpretation") == null ? null : String.valueOf(parsed.get("interpretation")));
+        boolean confident = Boolean.TRUE.equals(parsed.get("confident"));
+        agentStatusService.publish(confident ? "drafted" : "needs-input", payload.get("threadId"), payload.get("contactName"),
+                confident ? String.valueOf(parsed.getOrDefault("reply", "")) : String.valueOf(parsed.getOrDefault("interpretation", "")));
+        if (!confident && "true".equals(payload.get("unattended"))) {
+            recordPendingQuestion(payload, parsed, botLog.getId());
+        } else {
+            recordReadyDraftAndNotify(payload, parsed, botLog.getId());
+        }
         return parsed;
     }
 
@@ -225,7 +302,7 @@ public class LinkedinChatReplyService {
      * a {@code confident=false} result is just an {@code interpretation} for the side panel to show,
      * not a sendable draft.
      */
-    private void recordReadyDraftAndNotify(Map<String, String> payload, Map<String, Object> parsed) {
+    private void recordReadyDraftAndNotify(Map<String, String> payload, Map<String, Object> parsed, Long botLogId) {
         boolean confident = Boolean.TRUE.equals(parsed.get("confident"));
         Object replyObj = parsed.get("reply");
         String reply = replyObj == null ? "" : String.valueOf(replyObj);
@@ -233,12 +310,46 @@ public class LinkedinChatReplyService {
             return;
         }
         try {
-            LinkedinReadyDraft draft = readyDraftManager.create(
-                    payload.get("threadId"), payload.get("threadUrl"), payload.get("contactName"),
-                    payload.get("folder"), reply, true);
+            String resolvesDraftId = payload.get("resolvesDraftId");
+            // The candidate-answer path (see #answer on ExtensionApiController) resolves the original
+            // question row in place — "changes shape" like every other state transition on this row —
+            // rather than leaving a stale question behind a brand-new draft.
+            LinkedinReadyDraft draft = resolvesDraftId != null
+                    ? readyDraftManager.resolveQuestion(Long.valueOf(resolvesDraftId), reply).orElse(null)
+                    : readyDraftManager.create(payload.get("threadId"), payload.get("threadUrl"),
+                            payload.get("contactName"), payload.get("folder"), reply, true);
+            if (draft == null) {
+                return; // question already resolved or gone — nothing left to notify about
+            }
+            parsed.put("readyDraftId", draft.getId());
+            botLogManager.linkReadyDraft(botLogId, draft.getId());
             pushNotificationService.notifyLinkedinDraftReady(draft);
         } catch (Exception e) {
             log.error("Failed to record ready LinkedIn draft / send push notification", e);
+        }
+    }
+
+    /**
+     * The unattended (Auto-Check) path came back {@code confident=false} — rather than silently
+     * dropping the result (every other, attended, caller relies on the side panel's own live
+     * proposed-answer box instead), persist a {@link LinkedinReadyDraft} question and push it to
+     * Android so the candidate can answer from their phone. A blank {@code interpretation} means the
+     * model gave nothing actionable to show, so there's nothing worth surfacing.
+     */
+    private void recordPendingQuestion(Map<String, String> payload, Map<String, Object> parsed, Long botLogId) {
+        Object interpretationObj = parsed.get("interpretation");
+        String interpretation = interpretationObj == null ? "" : String.valueOf(interpretationObj);
+        if (interpretation.isBlank()) {
+            return;
+        }
+        try {
+            LinkedinReadyDraft question = readyDraftManager.createQuestion(
+                    payload.get("threadId"), payload.get("threadUrl"), payload.get("contactName"),
+                    payload.get("folder"), interpretation, payload.get("messages"));
+            botLogManager.linkReadyDraft(botLogId, question.getId());
+            pushNotificationService.notifyLinkedinQuestionPending(question);
+        } catch (Exception e) {
+            log.error("Failed to record LinkedIn pending question / send push notification", e);
         }
     }
 

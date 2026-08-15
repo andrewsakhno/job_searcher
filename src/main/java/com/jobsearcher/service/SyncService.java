@@ -94,6 +94,7 @@ public class SyncService {
         applyMarkedChanges(request.getMarkedUpdates());
         applyKnowledgeBankResolutions(request.getKnowledgeBankResolutions());
         applyKnowledgeBankInterviews(request.getKnowledgeBankInterviews());
+        applyLinkedinNotificationDismissals(request.getLinkedinNotificationDismissals());
 
         LocalDateTime syncedAt = LocalDateTime.now().minusSeconds(SYNC_CURSOR_SAFETY_BUFFER_SECONDS);
         CvMatchService.Thresholds thresholds = cvMatchService.getThresholds();
@@ -116,7 +117,6 @@ public class SyncService {
             currentKbDialoguePrompt(),
             currentKbQuizPrompt(),
             buildKnowledgeBankDrafts(),
-            buildLinkedinReadyDrafts(),
             buildLinkedinNotifications()
         );
     }
@@ -374,30 +374,20 @@ public class SyncService {
     }
 
     /**
-     * Full current state (not a delta) of {@code job_application_email_matches} — every row, mapped
-     * to the wire DTO. Match volume is small (matches only attach to applied vacancies) and there's
-     * no cheap timestamp cursor, so the whole set is sent each sync and Android replaces its mirror.
+     * Applies a swipe-to-dismiss from Android's merged LinkedIn Notifications tab — monotonic, same
+     * "flag pushed up, never reset" idiom as {@link #applyVacancyStatusUpdates}'s dismissed handling.
      */
-    private List<LinkedinReadyDraftDto> buildLinkedinReadyDrafts() {
-        return linkedinReadyDraftManager.findNotSent().stream().map(d -> {
-            LinkedinReadyDraftDto dto = new LinkedinReadyDraftDto();
-            dto.setId(d.getId());
-            dto.setThreadId(d.getThreadId());
-            dto.setThreadUrl(d.getThreadUrl());
-            dto.setContactName(d.getContactName());
-            dto.setFolder(d.getFolder());
-            dto.setReplyText(d.textToSend());
-            dto.setConfident(d.isConfident());
-            dto.setInsertedAt(formatDateTime(d.getInsertedAt()));
-            dto.setApprovedForSend(d.isApprovedForSend());
-            return dto;
-        }).collect(Collectors.toList());
+    private void applyLinkedinNotificationDismissals(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        for (Long id : ids) {
+            linkedinReadyDraftManager.dismiss(id);
+        }
     }
 
     /**
-     * Full history (not a delta) of every LinkedIn ready draft ever created, newest first — backs
-     * the Android app's LinkedIn Notifications tab, a read-only log distinct from the Notification
-     * tab's pending-action mirror above (which drops a row the moment it's sent).
+     * Full history (not a delta) of every non-dismissed LinkedIn ready draft ever created, newest
+     * first — backs the Android app's single merged LinkedIn Notifications tab (still-pending rows
+     * get Send/edit controls, actioned/sent rows render read-only).
      */
     private List<LinkedinReadyDraftDto> buildLinkedinNotifications() {
         return linkedinReadyDraftManager.findHistory().stream().map(d -> {
@@ -413,6 +403,8 @@ public class SyncService {
             dto.setApprovedForSend(d.isApprovedForSend());
             dto.setSent(d.isSent());
             dto.setSentAt(formatDateTime(d.getSentAt()));
+            dto.setNeedsAnswer(d.isNeedsAnswer());
+            dto.setInterpretation(d.getInterpretation());
             return dto;
         }).collect(Collectors.toList());
     }
@@ -442,6 +434,7 @@ public class SyncService {
         dto.setLocations(j.getLocations());
         dto.setSalary(j.getSalary());
         dto.setSource(j.getSource());
+        dto.setSubSource(j.getSubSource());
         dto.setUrl(j.getUrl());
         dto.setSkills(j.getSkillListWithRoleSuffix());
         dto.setDiscoveredAt(formatDateTime(j.getDiscoveredAt()));

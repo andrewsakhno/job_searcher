@@ -19,6 +19,18 @@ public interface LinkedinNotificationDao {
     @Query("DELETE FROM linkedin_notifications")
     void deleteAll();
 
-    @Query("SELECT * FROM linkedin_notifications ORDER BY inserted_at DESC")
+    /** Excludes rows swiped away locally but not yet confirmed dismissed by the webapp — see {@link #dismiss}. */
+    @Query("SELECT * FROM linkedin_notifications WHERE pending_dismiss = 0 ORDER BY inserted_at DESC")
     LiveData<List<LinkedinNotificationEntity>> allLive();
+
+    /** A swipe on a pill row — hides it immediately; picked up by the next sync's push (see {@link #findPendingDismissIds}). */
+    @Query("UPDATE linkedin_notifications SET pending_dismiss = 1 WHERE id = :id")
+    void dismiss(long id);
+
+    @Query("SELECT id FROM linkedin_notifications WHERE pending_dismiss = 1")
+    List<Long> findPendingDismissIds();
+
+    /** Ids awaiting {@code sent} before this sync's full replace runs — used to detect which ones just resolved, see {@code SyncManager#applyLinkedinNotifications}. */
+    @Query("SELECT id FROM linkedin_notifications WHERE sent = 0")
+    List<Long> findNotSentIds();
 }

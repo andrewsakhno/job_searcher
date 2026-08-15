@@ -16,6 +16,8 @@ public class SyncRequest {
     private List<KnowledgeBankResolutionDto> knowledgeBankResolutions = new ArrayList<>();
     /** New "skill gap" captures queued offline from the CV-match Differences pills since the last sync. */
     private List<KnowledgeBankInterviewDto> knowledgeBankInterviews = new ArrayList<>();
+    /** Ids of LinkedIn notification-history rows swiped away on Android — same monotonic "flag pushed up, never cleared" idiom as {@link #vacancyStatusUpdates}' dismissed. */
+    private List<Long> linkedinNotificationDismissals = new ArrayList<>();
 
     public String getLastSyncAt() { return lastSyncAt; }
     public void setLastSyncAt(String lastSyncAt) { this.lastSyncAt = lastSyncAt; }
@@ -37,4 +39,6 @@ public class SyncRequest {
     public void setKnowledgeBankResolutions(List<KnowledgeBankResolutionDto> knowledgeBankResolutions) { this.knowledgeBankResolutions = knowledgeBankResolutions; }
     public List<KnowledgeBankInterviewDto> getKnowledgeBankInterviews() { return knowledgeBankInterviews; }
     public void setKnowledgeBankInterviews(List<KnowledgeBankInterviewDto> knowledgeBankInterviews) { this.knowledgeBankInterviews = knowledgeBankInterviews; }
+    public List<Long> getLinkedinNotificationDismissals() { return linkedinNotificationDismissals; }
+    public void setLinkedinNotificationDismissals(List<Long> linkedinNotificationDismissals) { this.linkedinNotificationDismissals = linkedinNotificationDismissals; }
 }

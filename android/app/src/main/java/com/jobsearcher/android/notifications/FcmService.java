@@ -33,9 +33,23 @@ public class FcmService extends FirebaseMessagingService {
     private static final String TAG = "FcmService";
     private static final String CHANNEL_ID = "linkedin_ready_draft";
     private static final String DATA_TYPE_LINKEDIN_READY_DRAFT = "linkedin_ready_draft";
+    /** {@code PushNotificationService#notifyLinkedinQuestionPending} — same tap target (the draft/question id opens the same LinkedIn Notifications tab row, just rendered in its question shape), only the title/body copy differs, already carried in the FCM notification payload itself. */
+    private static final String DATA_TYPE_LINKEDIN_PENDING_QUESTION = "linkedin_pending_question";
 
-    /** MainActivity intent extra: presence alone is the signal to switch to the Notification tab; the value is the draft id to open, or -1 if the push carried none. */
+    /** MainActivity intent extra: presence alone is the signal to switch to the LinkedIn Notifications tab; the value is the draft id to open, or -1 if the push carried none. */
     public static final String EXTRA_OPEN_LINKEDIN_DRAFT_ID = "open_linkedin_draft_id";
+
+    /**
+     * Dismisses a previously-posted {@link #showNotification} for this draft id — called from
+     * {@code SyncManager#applyLinkedinNotifications} once a draft resolves (sent, whether via the
+     * app's approve-send flow or the extension auto-sending it directly) or drops out of the
+     * backend's mirror, so a resolved draft's system-tray notification doesn't linger forever
+     * alongside whatever still genuinely needs the candidate's attention.
+     */
+    public static void cancelNotification(Context context, long draftId) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager != null) manager.cancel((int) draftId);
+    }
 
     @Override
     public void onNewToken(String token) {
@@ -51,7 +65,8 @@ public class FcmService extends FirebaseMessagingService {
     public void onMessageReceived(RemoteMessage message) {
         super.onMessageReceived(message);
         Map<String, String> data = message.getData();
-        if (!DATA_TYPE_LINKEDIN_READY_DRAFT.equals(data.get("type"))) {
+        String type = data.get("type");
+        if (!DATA_TYPE_LINKEDIN_READY_DRAFT.equals(type) && !DATA_TYPE_LINKEDIN_PENDING_QUESTION.equals(type)) {
             return;
         }
         long draftId = parseDraftId(data.get("draftId"));

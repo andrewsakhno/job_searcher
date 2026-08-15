@@ -18,18 +18,18 @@
     <string name="nav_filters">Фильтры</string>
     <string name="nav_notes">Заметки</string>
     <string name="nav_applications">Отклики</string>
-    <string name="nav_notifications">Уведомления</string>
     <string name="nav_linkedin_notifications">Уведомления LinkedIn</string>
     <string name="nav_ai_assistant">AI-ассистент</string>
     <string name="nav_settings">Настройки</string>
     <string name="nav_menu_desc">Меню</string>
 
-    <string name="notifications_empty">Сейчас нет ответов LinkedIn, ожидающих отправки.</string>
     <string name="notification_unknown_contact">Черновик LinkedIn</string>
     <string name="notification_send">Отправить</string>
     <string name="notification_sending">Отправка…</string>
     <string name="notification_low_confidence">Модель не уверена в ответе — проверьте перед отправкой</string>
     <string name="notification_send_failed">Не удалось связаться с веб-приложением — попробуйте снова</string>
+    <string name="notification_answer">Ответить</string>
+    <string name="notification_answer_hint">Введите ваш ответ…</string>
 
     <string name="linkedin_notifications_empty">Пока нет сообщений от LinkedIn-ассистента.</string>
     <string name="linkedin_notification_sent">Отправлено</string>

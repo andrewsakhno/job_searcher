@@ -2,7 +2,8 @@
 
 import { apiFetch, upsertKnowledgeBankEntry, previewCombineKnowledgeBankEntries, confirmCombineKnowledgeBankEntries, revertKnowledgeBankEntry, renameKnowledgeBankSkill, pollGeminiRequest,
     getExtensionSites, getExtensionSelectors, renameExtensionSelector, deleteExtensionSelector,
-    getMarkups, updateMarkup, deleteMarkup, getMarkupMacros } from './api.js';
+    getMarkups, updateMarkup, deleteMarkup, getMarkupMacros,
+    getLinkedinManagedContacts, getLinkedinChatHistory, deleteLinkedinManagedContact } from './api.js';
 import { escapeAttr } from './utils.js';
 import { openKnowledgeBankInterviewDialog } from './knowledge-bank-dialog.js';
 
@@ -930,3 +931,134 @@ async function loadFmSelectors(domain) {
 }
 
 loadFmSites();
+
+// --- LinkedIn Agent tab: live status (SSE) + recent activity history ---
+
+const LINKEDIN_STAGE_LABELS = {
+    started: 'Drafting…',
+    drafted: 'Draft ready',
+    'needs-input': 'Needs your input',
+    sent: 'Sent',
+    error: 'Error',
+};
+const LINKEDIN_STAGE_DOT_CLASS = {
+    started: 'bg-warning',
+    drafted: 'bg-success',
+    'needs-input': 'bg-info',
+    sent: 'bg-success',
+    error: 'bg-danger',
+};
+
+function renderLinkedinAgentStatus(event) {
+    const dot = document.getElementById('linkedinAgentStatusDot');
+    const text = document.getElementById('linkedinAgentStatusText');
+    const meta = document.getElementById('linkedinAgentStatusMeta');
+    const detail = document.getElementById('linkedinAgentStatusDetail');
+    dot.className = 'rounded-circle d-inline-block ' + (LINKEDIN_STAGE_DOT_CLASS[event.stage] || 'bg-secondary');
+    text.textContent = LINKEDIN_STAGE_LABELS[event.stage] || event.stage;
+    meta.textContent = event.contactName ? ('— ' + event.contactName) : '';
+    detail.textContent = event.detail || '';
+}
+
+let linkedinSelectedThreadId = null;
+
+async function loadLinkedinContacts() {
+    const list = document.getElementById('linkedinContactsList');
+    try {
+        const contacts = await getLinkedinManagedContacts();
+        if (contacts.length === 0) {
+            list.innerHTML = '<div class="p-3 text-muted small">No managed contacts yet.</div>';
+            return;
+        }
+        list.innerHTML = contacts.map(c => {
+            const active = c.threadId === linkedinSelectedThreadId;
+            const when = (c.lastMessageAt || c.createdAt || '').replace('T', ' ').slice(0, 16);
+            return `<div class="list-group-item la-contact-item d-flex justify-content-between align-items-start${active ? ' active' : ''}" data-thread-id="${escapeAttr(c.threadId)}">
+                <div class="flex-grow-1 min-w-0" data-thread-id="${escapeAttr(c.threadId)}">
+                    <div class="fw-semibold text-truncate">${escapeHtml(c.contactName || c.threadId)}</div>
+                    <div class="small ${active ? '' : 'text-muted'}">${escapeHtml(when)}${c.inService ? ' • online' : ''}</div>
+                </div>
+                <button type="button" class="btn btn-sm btn-link text-danger la-contact-delete p-0 ms-2" data-thread-id="${escapeAttr(c.threadId)}" title="Delete contact and chat history">
+                    <i class="bi bi-trash"></i>
+                </button>
+            </div>`;
+        }).join('');
+        list.querySelectorAll('.la-contact-item > div[data-thread-id]').forEach(el => {
+            el.addEventListener('click', () => selectLinkedinContact(el.dataset.threadId));
+        });
+        list.querySelectorAll('.la-contact-delete').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                deleteLinkedinContact(btn.dataset.threadId);
+            });
+        });
+    } catch (err) {
+        list.innerHTML = '<div class="p-3 text-danger small">Failed to load: ' + escapeHtml(err.message) + '</div>';
+    }
+}
+
+async function selectLinkedinContact(threadId) {
+    linkedinSelectedThreadId = threadId;
+    document.querySelectorAll('#linkedinContactsList .la-contact-item').forEach(el => {
+        el.classList.toggle('active', el.dataset.threadId === threadId);
+    });
+    const header = document.getElementById('linkedinChatHeader');
+    const messages = document.getElementById('linkedinChatMessages');
+    header.textContent = threadId;
+    messages.innerHTML = '<div class="text-muted small">Loading...</div>';
+    try {
+        const history = await getLinkedinChatHistory(threadId);
+        if (history.length === 0) {
+            messages.innerHTML = '<div class="text-muted small">No messages yet.</div>';
+            return;
+        }
+        messages.innerHTML = history.map(m => {
+            const mine = m.sender === 'me';
+            return `<div class="la-msg-row${mine ? ' la-msg-row-me' : ''}">
+                <div class="la-msg-bubble ${mine ? 'la-msg-me' : 'la-msg-them'}">${escapeHtml(m.text || '')}</div>
+            </div>`;
+        }).join('');
+        messages.scrollTop = messages.scrollHeight;
+    } catch (err) {
+        messages.innerHTML = '<div class="text-danger small">Failed to load: ' + escapeHtml(err.message) + '</div>';
+    }
+}
+
+async function deleteLinkedinContact(threadId) {
+    if (!confirm('Delete this contact and its entire chat history? This cannot be undone.')) return;
+    try {
+        const resp = await deleteLinkedinManagedContact(threadId);
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        if (linkedinSelectedThreadId === threadId) {
+            linkedinSelectedThreadId = null;
+            document.getElementById('linkedinChatHeader').textContent = 'Select a contact';
+            document.getElementById('linkedinChatMessages').innerHTML = '';
+        }
+        await loadLinkedinContacts();
+    } catch (err) {
+        alert('Failed to delete contact: ' + err.message);
+    }
+}
+
+function subscribeLinkedinAgentStream() {
+    const source = new EventSource('/api/extension/linkedin-chat/agent-stream');
+    source.addEventListener('agent-status', (e) => {
+        let event = null;
+        try {
+            event = JSON.parse(e.data);
+            renderLinkedinAgentStatus(event);
+        } catch (err) {
+            console.error('Failed to parse agent-status event', err);
+        }
+        loadLinkedinContacts();
+        if (event && event.threadId && event.threadId === linkedinSelectedThreadId) {
+            selectLinkedinContact(linkedinSelectedThreadId);
+        }
+    });
+    source.onerror = () => {
+        // EventSource auto-reconnects; nothing to do here besides letting the status go stale.
+    };
+}
+
+loadLinkedinContacts();
+subscribeLinkedinAgentStream();

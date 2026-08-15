@@ -12,4 +12,6 @@ public class LinkedinReadyDraftDto {
     public boolean approvedForSend;
     public boolean sent;
     public String sentAt;
+    public boolean needsAnswer;
+    public String interpretation;
 }

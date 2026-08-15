@@ -100,6 +100,11 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         final List<String> prefTitles   = new ArrayList<>(); // lowercase patterns
         final List<String> excTitles    = new ArrayList<>(); // lowercase patterns
         final Set<String> includeSources = new HashSet<>();  // include-only filter
+        // subSources has no management UI on Android (unlike the other filter types above) — its
+        // entries only ever arrive via sync from the webapp's "Sub-sources" filter, but the exclude/
+        // preferred-boost logic still applies (mirrors VacancySpecService's subSource handling).
+        final Set<String> prefSubSources = new HashSet<>();
+        final Set<String> excSubSources  = new HashSet<>();
         final List<String> actionValues = new ArrayList<>(); // "apply"/"delete"/"none"
 
         static FilterContext from(List<FilterEntryEntity> entries) {
@@ -124,6 +129,9 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                         break;
                     case "sources":
                         c.includeSources.add(e.value);
+                        break;
+                    case "subSources":
+                        (e.preferred ? c.prefSubSources : c.excSubSources).add(e.value);
                         break;
                     case "actions":
                         c.actionValues.add(e.value);

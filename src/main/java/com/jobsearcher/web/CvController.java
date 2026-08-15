@@ -371,6 +371,10 @@ public class CvController {
                 .orElse(LinkedinChatReplyService.DEFAULT_AUTO_SEND_TIMEOUT_SECONDS);
         boolean autoAnswerEnabled = jsPropertyManager.findById(LinkedinChatReplyService.AUTO_ANSWER_ENABLED_KEY)
                 .map(JsProperty::getValue).map(Boolean::parseBoolean).orElse(false);
+        int managedStaleHours = jsPropertyManager.findById(LinkedinChatReplyService.MANAGED_STALE_HOURS_KEY)
+                .map(JsProperty::getValue)
+                .flatMap(this::parsePositiveInt)
+                .orElse(LinkedinChatReplyService.DEFAULT_MANAGED_STALE_HOURS);
         boolean pushConfigured = jsPropertyManager.findById(PushNotificationService.SERVICE_ACCOUNT_KEY)
                 .map(JsProperty::getValue).filter(v -> !v.isBlank()).isPresent();
         boolean deviceTokenRegistered = jsPropertyManager.findById(PushNotificationService.DEVICE_TOKEN_KEY)
@@ -380,6 +384,7 @@ public class CvController {
                 "isDefault", prompt.equals(defaultPrompt),
                 "autoSendTimeoutSeconds", autoSendTimeoutSeconds,
                 "autoAnswerEnabled", autoAnswerEnabled,
+                "managedStaleHours", managedStaleHours,
                 "pushConfigured", pushConfigured,
                 "deviceTokenRegistered", deviceTokenRegistered
         ));
@@ -395,6 +400,9 @@ public class CvController {
                 String.valueOf(timeout.orElse(LinkedinChatReplyService.DEFAULT_AUTO_SEND_TIMEOUT_SECONDS))));
         jsPropertyManager.save(new JsProperty(LinkedinChatReplyService.AUTO_ANSWER_ENABLED_KEY,
                 String.valueOf(Boolean.parseBoolean(String.valueOf(body.get("autoAnswerEnabled"))))));
+        Optional<Integer> staleHours = parsePositiveInt(String.valueOf(body.get("managedStaleHours")));
+        jsPropertyManager.save(new JsProperty(LinkedinChatReplyService.MANAGED_STALE_HOURS_KEY,
+                String.valueOf(staleHours.orElse(LinkedinChatReplyService.DEFAULT_MANAGED_STALE_HOURS))));
         // Blank/absent means "leave whatever's already saved untouched" — the GET side never echoes
         // the secret back for display, so there's nothing for the UI to resubmit unchanged.
         Object serviceAccountJson = body.get("firebaseServiceAccountJson");
@@ -439,6 +447,18 @@ public class CvController {
             return ResponseEntity.badRequest().build();
         }
         LinkedinReplyRule rule = linkedinReplyRuleManager.create(situation, guidance);
+        return ResponseEntity.ok(Map.of("id", rule.getId(), "situation", rule.getSituation(), "guidance", rule.getGuidance()));
+    }
+
+    @PutMapping("/api/linkedin-reply-rules/{id}")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> updateLinkedinReplyRule(@PathVariable Long id, @RequestBody Map<String, String> body) {
+        String situation = String.valueOf(body.getOrDefault("situation", "")).trim();
+        String guidance = String.valueOf(body.getOrDefault("guidance", "")).trim();
+        if (situation.isEmpty() || guidance.isEmpty()) {
+            return ResponseEntity.badRequest().build();
+        }
+        LinkedinReplyRule rule = linkedinReplyRuleManager.update(id, situation, guidance);
         return ResponseEntity.ok(Map.of("id", rule.getId(), "situation", rule.getSituation(), "guidance", rule.getGuidance()));
     }
 

@@ -845,6 +845,32 @@ export async function deleteExtensionSelector(id) {
     return apiFetch('/api/extension/selectors/' + encodeURIComponent(id), {method: 'DELETE'});
 }
 
+/** Recent LinkedIn agent activity (LinkedinBotLog) — backs the Profile page's "LinkedIn Agent" tab. */
+export async function getLinkedinBotLogs(limit = 50) {
+    const resp = await apiFetch('/api/extension/linkedin-chat/bot-logs?limit=' + encodeURIComponent(limit));
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
+/** Every managed LinkedIn contact, most recently active first — left-hand list of the Profile page's chat view. */
+export async function getLinkedinManagedContacts() {
+    const resp = await apiFetch('/api/extension/linkedin-chat/managed-contacts');
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
+/** Full durable transcript for one managed contact's thread, oldest first. */
+export async function getLinkedinChatHistory(threadId) {
+    const resp = await apiFetch('/api/extension/linkedin-chat/history?threadId=' + encodeURIComponent(threadId));
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
+/** Removes a managed contact AND its full chat history — irreversible. */
+export async function deleteLinkedinManagedContact(threadId) {
+    return apiFetch('/api/extension/linkedin-chat/managed-contacts/' + encodeURIComponent(threadId), {method: 'DELETE'});
+}
+
 // Candidate-authored free-text snippets (MarkupApiController) — backs the Profile page's "Markup" tab.
 export async function getMarkups() {
     const resp = await apiFetch('/api/markup');

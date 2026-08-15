@@ -3,20 +3,28 @@ package com.jobsearcher.web;
 import com.jobsearcher.manager.ExtensionFieldSelectorManager;
 import com.jobsearcher.manager.ExtensionSiteManager;
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.manager.LinkedinBotLogManager;
+import com.jobsearcher.manager.LinkedinChatMessageManager;
+import com.jobsearcher.manager.LinkedinManagedContactManager;
 import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.manager.MarkupManager;
 import com.jobsearcher.model.ExtensionFieldSelector;
 import com.jobsearcher.model.ExtensionSite;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.model.LinkedinBotLog;
+import com.jobsearcher.model.LinkedinChatMessage;
+import com.jobsearcher.model.LinkedinManagedContact;
 import com.jobsearcher.model.LinkedinReadyDraft;
 import com.jobsearcher.model.Markup;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.service.BrowserAgentService;
 import com.jobsearcher.service.ExtensionDataService;
 import com.jobsearcher.service.ExtensionDebugCommandService;
+import com.jobsearcher.service.LinkedinAgentStatusService;
 import com.jobsearcher.service.LinkedinChatReplyService;
 import com.jobsearcher.service.RateLimiterService;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,6 +35,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -53,6 +62,10 @@ public class ExtensionApiController {
     private final MarkupManager markupManager;
     private final LinkedinChatReplyService linkedinChatReplyService;
     private final LinkedinReadyDraftManager readyDraftManager;
+    private final LinkedinBotLogManager botLogManager;
+    private final LinkedinManagedContactManager managedContactManager;
+    private final LinkedinChatMessageManager chatMessageManager;
+    private final LinkedinAgentStatusService agentStatusService;
     private final BrowserAgentService browserAgentService;
     private final RateLimiterService rateLimiterService;
     private final JsPropertyManager jsPropertyManager;
@@ -65,6 +78,10 @@ public class ExtensionApiController {
                                    MarkupManager markupManager,
                                    LinkedinChatReplyService linkedinChatReplyService,
                                    LinkedinReadyDraftManager readyDraftManager,
+                                   LinkedinBotLogManager botLogManager,
+                                   LinkedinManagedContactManager managedContactManager,
+                                   LinkedinChatMessageManager chatMessageManager,
+                                   LinkedinAgentStatusService agentStatusService,
                                    BrowserAgentService browserAgentService,
                                    RateLimiterService rateLimiterService,
                                    JsPropertyManager jsPropertyManager,
@@ -75,6 +92,10 @@ public class ExtensionApiController {
         this.markupManager = markupManager;
         this.linkedinChatReplyService = linkedinChatReplyService;
         this.readyDraftManager = readyDraftManager;
+        this.botLogManager = botLogManager;
+        this.managedContactManager = managedContactManager;
+        this.chatMessageManager = chatMessageManager;
+        this.agentStatusService = agentStatusService;
         this.browserAgentService = browserAgentService;
         this.rateLimiterService = rateLimiterService;
         this.jsPropertyManager = jsPropertyManager;
@@ -191,17 +212,122 @@ public class ExtensionApiController {
         String threadId = body.get("threadId") == null ? null : String.valueOf(body.get("threadId"));
         String threadUrl = body.get("threadUrl") == null ? null : String.valueOf(body.get("threadUrl"));
         String folder = body.get("folder") == null ? null : String.valueOf(body.get("folder"));
-        String id = linkedinChatReplyService.enqueue(messages, instructions, candidateAnswer, name, threadId, threadUrl, folder);
+        boolean unattended = Boolean.TRUE.equals(body.get("unattended"));
+        String id = linkedinChatReplyService.enqueue(messages, instructions, candidateAnswer, name, threadId, threadUrl, folder, unattended, null);
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
+    }
+
+    /**
+     * First Start click for a contact adds it here — from then on {@code chrome-extension/background.js}'s
+     * {@code checkManagedContinuation} keeps drafting (and, unless Agent mode is Manual, sending) replies
+     * for this thread without the Start button, see {@link LinkedinManagedContactManager}. Idempotent —
+     * a later call for an already-managed thread only backfills a still-blank {@code contactName}/{@code threadUrl}.
+     */
+    @PostMapping("/api/extension/linkedin-chat/managed")
+    public ResponseEntity<Map<String, Object>> markLinkedinManaged(@RequestBody Map<String, String> body) {
+        String threadId = body.get("threadId");
+        if (threadId == null || threadId.isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
+        managedContactManager.markManaged(threadId, body.get("threadUrl"), body.get("contactName"));
+        return ResponseEntity.ok(Map.of("managed", true));
+    }
+
+    /** Whether this thread is already on the managed list — background.js/sidepanel.js check this on every LinkedIn conversation tab change to decide whether the Start button shows. */
+    @GetMapping("/api/extension/linkedin-chat/managed")
+    public ResponseEntity<Map<String, Object>> isLinkedinManaged(@RequestParam String threadId) {
+        return ResponseEntity.ok(Map.of("managed", managedContactManager.isManaged(threadId)));
+    }
+
+    /** Presence heartbeat: background.js posts this whenever the focused browser window enters/leaves a given managed thread — tracked purely for webapp-side history/monitoring, see {@link com.jobsearcher.model.LinkedinManagedContact#isInService()}. */
+    @PostMapping("/api/extension/linkedin-chat/presence")
+    public ResponseEntity<Void> updateLinkedinPresence(@RequestBody Map<String, Object> body) {
+        Object threadIdObj = body.get("threadId");
+        String threadId = threadIdObj == null ? null : String.valueOf(threadIdObj);
+        boolean inService = Boolean.TRUE.equals(body.get("inService"));
+        if (threadId != null && !threadId.isBlank()) {
+            managedContactManager.setInService(threadId, inService);
+        }
+        return ResponseEntity.ok().build();
+    }
+
+    /**
+     * Appends whatever's new since the last scrape of this thread — see
+     * {@link LinkedinChatMessageManager#appendNew}. Called by the extension (fire-and-forget) on every
+     * successful LinkedIn chat scrape for a managed contact: the Start-click scrape in sidepanel.js and
+     * background.js's {@code checkManagedContinuation} both post here, independent of whether that scrape
+     * actually needed a new draft — this is a durable transcript, not a draft trigger.
+     */
+    @PostMapping("/api/extension/linkedin-chat/history")
+    public ResponseEntity<Map<String, Object>> appendLinkedinChatHistory(@RequestBody Map<String, Object> body) {
+        String threadId = body.get("threadId") == null ? null : String.valueOf(body.get("threadId"));
+        Object rawMessages = body.get("messages");
+        if (threadId == null || threadId.isBlank() || !(rawMessages instanceof List<?> rawList)) {
+            return ResponseEntity.badRequest().build();
+        }
+        List<Map<String, String>> messages = new ArrayList<>();
+        for (Object o : rawList) {
+            if (!(o instanceof Map<?, ?> m)) continue;
+            Object sender = m.get("sender");
+            Object text = m.get("text");
+            messages.add(Map.of(
+                    "sender", sender == null ? "" : String.valueOf(sender),
+                    "text", text == null ? "" : String.valueOf(text)));
+        }
+        int appended = chatMessageManager.appendNew(threadId, messages);
+        // A genuinely new message (either side) is fresh engagement — resets the staleness clock that
+        // gates LinkedinManagedContactManager#isManaged, so this thread doesn't go stale between now and
+        // whenever the candidate actually reads/replies to it.
+        if (appended > 0) {
+            managedContactManager.touchLastMessage(threadId);
+        }
+        return ResponseEntity.ok(Map.of("appended", appended));
+    }
+
+    public record ChatMessageView(String sender, String text, String createdAt) {
+        static ChatMessageView of(LinkedinChatMessage m) {
+            return new ChatMessageView(m.getSender(), m.getText(), m.getCreatedAt() == null ? null : m.getCreatedAt().toString());
+        }
+    }
+
+    /** Full durable transcript for one managed thread, oldest first — webapp-side monitoring view backing {@link LinkedinChatMessageManager}. */
+    @GetMapping("/api/extension/linkedin-chat/history")
+    public ResponseEntity<List<ChatMessageView>> linkedinChatHistory(@RequestParam String threadId) {
+        return ResponseEntity.ok(chatMessageManager.findHistory(threadId).stream().map(ChatMessageView::of).toList());
+    }
+
+    public record ManagedContactView(Long id, String threadId, String threadUrl, String contactName,
+                                      boolean inService, String lastSeenAt, String lastMessageAt, String createdAt) {
+        static ManagedContactView of(LinkedinManagedContact c) {
+            return new ManagedContactView(c.getId(), c.getThreadId(), c.getThreadUrl(), c.getContactName(),
+                    c.isInService(), c.getLastSeenAt() == null ? null : c.getLastSeenAt().toString(),
+                    c.getLastMessageAt() == null ? null : c.getLastMessageAt().toString(),
+                    c.getCreatedAt() == null ? null : c.getCreatedAt().toString());
+        }
+    }
+
+    /** Every managed contact, most recently active first — backs the Profile page's LinkedIn Agent "Recent activity" chat view (left-hand contact list). */
+    @GetMapping("/api/extension/linkedin-chat/managed-contacts")
+    public ResponseEntity<List<ManagedContactView>> managedContacts() {
+        return ResponseEntity.ok(managedContactManager.findAll().stream().map(ManagedContactView::of).toList());
+    }
+
+    /** Candidate-initiated removal from the Profile page's chat view — deletes the contact AND its full {@link LinkedinChatMessage} history, unlike every other write in this class which never hard-deletes a managed contact. */
+    @DeleteMapping("/api/extension/linkedin-chat/managed-contacts/{threadId}")
+    public ResponseEntity<Void> deleteManagedContact(@PathVariable String threadId) {
+        chatMessageManager.deleteHistory(threadId);
+        managedContactManager.delete(threadId);
+        return ResponseEntity.noContent().build();
     }
 
     public record ReadyDraftView(Long id, String threadId, String threadUrl, String contactName, String folder,
                                   String replyText, boolean confident, String insertedAt,
-                                  boolean approvedForSend, String textToSend, boolean sent) {
+                                  boolean approvedForSend, String textToSend, boolean sent,
+                                  boolean needsAnswer, String interpretation) {
         static ReadyDraftView of(LinkedinReadyDraft d) {
             return new ReadyDraftView(d.getId(), d.getThreadId(), d.getThreadUrl(), d.getContactName(), d.getFolder(),
                     d.getReplyText(), d.isConfident(), d.getInsertedAt() == null ? null : d.getInsertedAt().toString(),
-                    d.isApprovedForSend(), d.textToSend(), d.isSent());
+                    d.isApprovedForSend(), d.textToSend(), d.isSent(), d.isNeedsAnswer(), d.getInterpretation());
         }
     }
 
@@ -214,7 +340,7 @@ public class ExtensionApiController {
     /**
      * What {@code background.js}'s fast side-panel poll (and the 1-minute {@code linkedinDraftPoll}
      * alarm fallback when no panel is open) is looking for: drafts approved for immediate send —
-     * from the webapp or the Android Notification tab — that the extension hasn't clicked Send on
+     * from the webapp or the Android LinkedIn Notifications tab — that the extension hasn't clicked Send on
      * yet. Only the extension can actually click LinkedIn's Send button in the browser, so this is a
      * poll rather than a push in that direction.
      */
@@ -223,7 +349,7 @@ public class ExtensionApiController {
         return ResponseEntity.ok(readyDraftManager.findPendingApproval().stream().map(ReadyDraftView::of).toList());
     }
 
-    /** The candidate tapped Send — from the webapp or Android's Notification tab. Body {@code {text?}} carries an edit, if any. */
+    /** The candidate tapped Send — from the webapp or Android's LinkedIn Notifications tab. Body {@code {text?}} carries an edit, if any. */
     @PatchMapping("/api/extension/linkedin-chat/ready-drafts/{id}/approve-send")
     public ResponseEntity<ReadyDraftView> approveSend(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body) {
         String editedText = body == null ? null : body.get("text");
@@ -232,12 +358,80 @@ public class ExtensionApiController {
                 .orElse(ResponseEntity.notFound().build());
     }
 
+    /**
+     * The candidate answered a {@link LinkedinReadyDraft#isNeedsAnswer()} question from the Android
+     * LinkedIn Notifications tab (or the webapp) — body {@code {answer: "..."}}. Re-enqueues the
+     * original scraped transcript through the normal drafting pipeline with the candidate's answer as
+     * {@code candidateAnswer} (always confident, same phrasing-only path the side panel's own
+     * proposed-answer box uses), which resolves this same row into a normal ready-to-send draft once
+     * the LLM call finishes — durable/async like every other LLM call here, nothing to poll from this
+     * endpoint's response.
+     */
+    @PatchMapping("/api/extension/linkedin-chat/ready-drafts/{id}/answer")
+    public ResponseEntity<Map<String, String>> answerLinkedinQuestion(@PathVariable Long id, @RequestBody Map<String, String> body) {
+        String answer = body.get("answer");
+        if (answer == null || answer.isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
+        LinkedinReadyDraft question = readyDraftManager.findById(id).filter(LinkedinReadyDraft::isNeedsAnswer).orElse(null);
+        if (question == null || question.getMessagesJson() == null) {
+            return ResponseEntity.notFound().build();
+        }
+        List<Map<String, String>> messages;
+        try {
+            messages = objectMapper.readValue(question.getMessagesJson(), new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, String>>>() {});
+        } catch (Exception e) {
+            return ResponseEntity.unprocessableEntity().build();
+        }
+        String requestId = linkedinChatReplyService.enqueue(messages, null, answer, question.getContactName(),
+                question.getThreadId(), question.getThreadUrl(), question.getFolder(), false, id);
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", requestId));
+    }
+
     /** The extension actually clicked LinkedIn's Send button for this draft — closes the loop back to the webapp/Android. */
     @PatchMapping("/api/extension/linkedin-chat/ready-drafts/{id}/mark-sent")
     public ResponseEntity<ReadyDraftView> markSent(@PathVariable Long id) {
         return readyDraftManager.markSent(id)
-                .map(d -> ResponseEntity.ok(ReadyDraftView.of(d)))
+                .map(d -> {
+                    botLogManager.markSentByReadyDraftId(d.getId(), d.textToSend());
+                    agentStatusService.publish("sent", d.getThreadId(), d.getContactName(), d.textToSend());
+                    return ResponseEntity.ok(ReadyDraftView.of(d));
+                })
                 .orElse(ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Live feed for the {@code /profile} page's LinkedIn Agent tab — one {@code agent-status} SSE
+     * event per {@link LinkedinChatReplyService#runGenerate} stage (started/drafted/needs-input/
+     * sent/error), see {@link LinkedinAgentStatusService}. Transient only; on load the panel backfills
+     * with {@link #botLogs} for anything that happened before the tab was open.
+     */
+    @GetMapping(path = "/api/extension/linkedin-chat/agent-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter agentStream() {
+        return agentStatusService.subscribe();
+    }
+
+    public record BotLogView(Long id, String threadId, String threadUrl, String contactName, String folder,
+                              String instructions, String candidateAnswer, String requestTranscript, String prompt,
+                              String llmResponse, String reply, boolean confident, String interpretation,
+                              String insertedAt, Long readyDraftId, boolean sent, String sentAt, String sentText) {
+        static BotLogView of(LinkedinBotLog l) {
+            return new BotLogView(l.getId(), l.getThreadId(), l.getThreadUrl(), l.getContactName(), l.getFolder(),
+                    l.getInstructions(), l.getCandidateAnswer(), l.getRequestTranscript(), l.getPrompt(),
+                    l.getLlmResponse(), l.getReply(), l.isConfident(), l.getInterpretation(),
+                    l.getInsertedAt() == null ? null : l.getInsertedAt().toString(), l.getReadyDraftId(), l.isSent(),
+                    l.getSentAt() == null ? null : l.getSentAt().toString(), l.getSentText());
+        }
+    }
+
+    /**
+     * Debug/audit view of every reply the LinkedIn AI assistant has drafted — prompt, raw LLM
+     * response, confident/interpretation verdict, and (once closed) what was actually sent. Newest
+     * first, capped at {@code limit} (default 100, max 500). Not surfaced in any UI; queried directly.
+     */
+    @GetMapping("/api/extension/linkedin-chat/bot-logs")
+    public ResponseEntity<List<BotLogView>> botLogs(@RequestParam(defaultValue = "100") int limit) {
+        return ResponseEntity.ok(botLogManager.findRecent(limit).stream().map(BotLogView::of).toList());
     }
 
     @GetMapping("/api/extension/linkedin-chat/reply/poll/{id}")
@@ -249,6 +443,9 @@ public class ExtensionApiController {
                     if ("DONE".equals(r.status())) {
                         resp.put("reply", r.result().get("reply"));
                         resp.put("confident", r.result().get("confident"));
+                        if (r.result().containsKey("readyDraftId")) {
+                            resp.put("draftId", r.result().get("readyDraftId"));
+                        }
                         if (r.result().containsKey("interpretation")) {
                             resp.put("interpretation", r.result().get("interpretation"));
                         }

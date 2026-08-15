@@ -39,6 +39,29 @@
         .kb-scroll-area { max-height: 55vh; }
         .kb-skill-pill { cursor: pointer; }
         .gap-scroll-area { max-height: 62vh; }
+
+        /* LinkedIn Agent "Recent activity" chat view */
+        .la-chat-wrap { height: 62vh; }
+        .la-chat-contacts { overflow-y: auto; height: 100%; }
+        .la-contact-item { cursor: pointer; }
+        .la-contact-item.active { background-color: #e7f1ff; }
+        .la-contact-delete { opacity: 0.5; }
+        .la-contact-delete:hover { opacity: 1; }
+        .la-chat-messages { height: 100%; background: #f0f2f5; }
+        .la-chat-log { overflow-y: auto; }
+        .la-msg-row { display: flex; }
+        .la-msg-row.la-msg-row-me { justify-content: flex-end; }
+        .la-msg-bubble {
+            max-width: 75%;
+            padding: 0.5rem 0.75rem;
+            border-radius: 1rem;
+            margin-bottom: 0.5rem;
+            font-size: 0.9rem;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+        }
+        .la-msg-them { background: #fff; border: 1px solid #dee2e6; border-bottom-left-radius: 0.25rem; }
+        .la-msg-me { background: #0b5ed7; color: #fff; border-bottom-right-radius: 0.25rem; }
     </style>
 </head>
 <body>
@@ -66,6 +89,11 @@
         </li>
         <li class="nav-item">
             <button class="nav-link" id="tab-btn-fields-mapping" data-tab="fields-mapping">Fields mapping</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-linkedin-agent" data-tab="linkedin-agent">
+                LinkedIn Agent <span id="linkedinAgentStatusDot" class="rounded-circle d-inline-block bg-secondary" style="width:8px;height:8px;"></span>
+            </button>
         </li>
     </ul>
 
@@ -210,6 +238,36 @@
                                 <tbody id="fmSelectorsTableBody"><tr><td colspan="5" class="text-muted small">Select a site</td></tr></tbody>
                             </table>
                         </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="tab-pane d-none" id="tab-pane-linkedin-agent">
+        <div class="card shadow-sm mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Agent status</h5>
+                <p class="mb-1">
+                    <span id="linkedinAgentStatusText" class="fw-semibold">Idle</span>
+                    <span id="linkedinAgentStatusMeta" class="text-muted small"></span>
+                </p>
+                <p id="linkedinAgentStatusDetail" class="text-muted small mb-0"></p>
+            </div>
+        </div>
+        <div class="card shadow-sm mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Recent activity</h5>
+                <p class="text-muted small mb-2">Managed contacts on the left, full chat history on the right. Deleting a contact removes it and its entire chat history.</p>
+                <div class="row g-0 la-chat-wrap border rounded">
+                    <div class="col-4 border-end la-chat-contacts">
+                        <div id="linkedinContactsList" class="list-group list-group-flush">
+                            <div class="p-3 text-muted small">Loading...</div>
+                        </div>
+                    </div>
+                    <div class="col-8 d-flex flex-column la-chat-messages">
+                        <div id="linkedinChatHeader" class="border-bottom p-2 small text-muted bg-white">Select a contact</div>
+                        <div id="linkedinChatMessages" class="flex-grow-1 p-3 la-chat-log d-flex flex-column"></div>
                     </div>
                 </div>
             </div>

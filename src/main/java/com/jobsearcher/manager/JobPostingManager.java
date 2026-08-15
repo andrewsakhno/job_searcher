@@ -77,6 +77,39 @@ public class JobPostingManager {
         return repository.save(existing);
     }
 
+    /**
+     * Unions an origin scraper's richer skill/must-have list (see {@code VacancyDescriptionRefresher})
+     * into an aggregator-sourced job's existing tags, adding only names not already present (case-
+     * insensitively) so the aggregator's own broader tags are never dropped. No-op (no save) if
+     * nothing new is added.
+     */
+    public JobPosting mergeOriginSkills(JobPosting existing, String incomingSkillsCsv) {
+        if (incomingSkillsCsv == null || incomingSkillsCsv.isBlank()) return existing;
+
+        java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>();
+        java.util.Set<String> seenLower = new java.util.HashSet<>();
+        String currentCsv = existing.getSkills();
+        if (currentCsv != null) {
+            for (String t : currentCsv.split(",")) {
+                String v = t.trim();
+                if (!v.isBlank() && seenLower.add(v.toLowerCase())) merged.add(v);
+            }
+        }
+        boolean added = false;
+        for (String t : incomingSkillsCsv.split(",")) {
+            String v = t.trim();
+            if (!v.isBlank() && seenLower.add(v.toLowerCase())) {
+                merged.add(v);
+                added = true;
+            }
+        }
+        if (!added) return existing;
+
+        existing.setSkillEntities(skillCanonicalizationService.resolveSkills(
+                String.join(", ", merged), skillCanonicalizationService.loadSkillCache()));
+        return repository.save(existing);
+    }
+
     public Page<JobPosting> findAll(Specification<JobPosting> spec, Pageable pageable) {
         return repository.findAll(spec, pageable);
     }

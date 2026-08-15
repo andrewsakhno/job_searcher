@@ -45,7 +45,6 @@ import com.jobsearcher.android.ui.applications.ApplicationsFragment;
 import com.jobsearcher.android.ui.filters.FiltersFragment;
 import com.jobsearcher.android.ui.notes.NotesFragment;
 import com.jobsearcher.android.ui.notifications.LinkedinNotificationsFragment;
-import com.jobsearcher.android.ui.notifications.NotificationFragment;
 import com.jobsearcher.android.ui.settings.SettingsFragment;
 import com.jobsearcher.android.ui.vacancies.VacanciesFragment;
 import com.jobsearcher.android.util.LocaleHelper;
@@ -103,7 +102,6 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             if (id == R.id.nav_filters) fragment = new FiltersFragment();
             else if (id == R.id.nav_notes) fragment = new NotesFragment();
             else if (id == R.id.nav_applications) fragment = new ApplicationsFragment();
-            else if (id == R.id.nav_notifications) fragment = new NotificationFragment();
             else if (id == R.id.nav_settings) fragment = new SettingsFragment();
             if (fragment != null) {
                 getSupportFragmentManager().beginTransaction()
@@ -115,11 +113,17 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
         });
 
         // Initial fragment — a tap on the LinkedIn ready-draft push notification (FcmService) opens
-        // straight to the Notification tab with that draft scrolled into view, bypassing Vacancies.
+        // straight to the LinkedIn Notifications tab with that draft scrolled into view, bypassing Vacancies.
         long openLinkedinDraftId = getIntent().getLongExtra(FcmService.EXTRA_OPEN_LINKEDIN_DRAFT_ID, -1);
         Fragment initialFragment = openLinkedinDraftId >= 0
-            ? NotificationFragment.newInstance(openLinkedinDraftId)
+            ? LinkedinNotificationsFragment.newInstance(openLinkedinDraftId)
             : new VacanciesFragment();
+        // Reflects the tab in the bottom nav's own highlight without re-triggering its
+        // OnItemSelectedListener (which would replace fragment_container with a fresh instance,
+        // losing the deep-linked draft id set above).
+        if (openLinkedinDraftId >= 0) {
+            bottomNav.getMenu().findItem(R.id.nav_linkedin_notifications).setChecked(true);
+        }
         getSupportFragmentManager().beginTransaction()
             .replace(R.id.fragment_container, initialFragment)
             .commit();

@@ -13,6 +13,6 @@ public interface LinkedinReadyDraftRepository extends JpaRepository<LinkedinRead
     /** What the extension's poll (fast side-panel loop + the 1-min fallback alarm) is looking for: approved but not yet actually clicked Send. */
     List<LinkedinReadyDraft> findByApprovedForSendTrueAndSentFalse();
 
-    /** Every ready draft ever created (confident=true only — the only kind of row this table has), newest first — backs the Android app's LinkedIn Notifications history tab. */
-    List<LinkedinReadyDraft> findAllByOrderByInsertedAtDesc();
+    /** Every non-dismissed ready draft ever created (confident=true only — the only kind of row this table has), newest first — backs the Android app's merged LinkedIn Notifications tab. */
+    List<LinkedinReadyDraft> findByDismissedFalseOrderByInsertedAtDesc();
 }

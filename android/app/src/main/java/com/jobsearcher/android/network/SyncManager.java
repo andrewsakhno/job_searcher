@@ -8,7 +8,6 @@ import com.jobsearcher.android.db.entity.EmailMatchEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
 import com.jobsearcher.android.db.entity.LinkedinNotificationEntity;
-import com.jobsearcher.android.db.entity.LinkedinReadyDraftEntity;
 import com.jobsearcher.android.db.entity.NoteEntity;
 import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
@@ -25,6 +24,7 @@ import com.jobsearcher.android.network.model.SyncResponse;
 import com.jobsearcher.android.network.model.VacancyDto;
 import com.jobsearcher.android.network.model.VacancyStatusUpdateDto;
 import com.jobsearcher.android.R;
+import com.jobsearcher.android.notifications.FcmService;
 import com.jobsearcher.android.notifications.NotificationHelper;
 import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.ui.vacancies.VacancyFilter;
@@ -232,6 +232,7 @@ public class SyncManager {
             existing.locations = dto.locations != null ? String.join(", ", dto.locations) : null;
             existing.url = dto.url;
             existing.source = dto.source;
+            existing.subSource = dto.subSource;
             existing.salary = dto.salary;
             existing.skills = dto.skills != null ? String.join(", ", dto.skills) : null;
             existing.discoveredAt = dto.discoveredAt;
@@ -357,6 +358,12 @@ public class SyncManager {
             pendingInterviewIdsInRequest.add(e.id);
         }
 
+        // Ids swiped away on the LinkedIn Notifications tab since the last sync — resent every
+        // attempt (same "resend until it stops coming back" idiom as the lists above) until the
+        // webapp starts excluding them from linkedinNotifications, at which point this table's own
+        // next full replace drops the local pending_dismiss row along with everything else.
+        req.linkedinNotificationDismissals = db.linkedinNotificationDao().findPendingDismissIds();
+
         return req;
     }
 
@@ -386,6 +393,7 @@ public class SyncManager {
                 e.locations = dto.locations != null ? String.join(", ", dto.locations) : null;
                 e.url = dto.url;
                 e.source = dto.source;
+                e.subSource = dto.subSource;
                 e.salary = dto.salary;
                 e.skills = dto.skills != null ? String.join(", ", dto.skills) : null;
                 e.discoveredAt = dto.discoveredAt;
@@ -547,37 +555,21 @@ public class SyncManager {
         prefs.setGeminiConfig(resp.geminiApiKey, resp.geminiModels, resp.geminiFreeApiKey, resp.geminiFreeModels,
                 resp.kbDialoguePrompt, resp.kbQuizPrompt);
         applyKnowledgeBankDrafts(db, resp.knowledgeBankDrafts);
-        applyLinkedinReadyDrafts(db, resp.linkedinReadyDrafts);
         applyLinkedinNotifications(db, resp.linkedinNotifications);
     }
 
-    /** Full webapp-authoritative snapshot, same deleteAll+insertAll shape as email matches — a sent draft simply stops being included and disappears locally on the next sync. */
-    private void applyLinkedinReadyDrafts(AppDatabase db, List<LinkedinReadyDraftDto> drafts) {
-        if (drafts == null) return;
-        List<LinkedinReadyDraftEntity> entities = new ArrayList<>();
-        for (LinkedinReadyDraftDto dto : drafts) {
-            LinkedinReadyDraftEntity e = new LinkedinReadyDraftEntity();
-            e.id = dto.id;
-            e.threadId = dto.threadId;
-            e.threadUrl = dto.threadUrl;
-            e.contactName = dto.contactName;
-            e.folder = dto.folder;
-            e.replyText = dto.replyText;
-            e.confident = dto.confident;
-            e.insertedAt = dto.insertedAt;
-            e.approvedForSend = dto.approvedForSend;
-            entities.add(e);
-        }
-        db.runInTransaction(() -> {
-            db.linkedinReadyDraftDao().deleteAll();
-            db.linkedinReadyDraftDao().insertAll(entities);
-        });
-    }
-
-    /** Full webapp-authoritative history, same deleteAll+insertAll shape as {@link #applyLinkedinReadyDrafts} — backs the read-only LinkedIn Notifications tab, which (unlike the Notification tab) keeps a row after it's sent. */
+    /**
+     * Full webapp-authoritative snapshot, deleteAll+insertAll like email matches — backs the single
+     * merged LinkedIn Notifications tab (still-pending rows render with Send/edit controls, actioned/
+     * sent/dismissed rows render as read-only pills or drop out entirely). A row present locally
+     * before this sync but absent now, or that just flipped {@code sent}, has been resolved (sent) or
+     * dismissed on the backend since the last sync — cancel its system-tray notification, if any, so
+     * it doesn't sit there forever once handled.
+     */
     private void applyLinkedinNotifications(AppDatabase db, List<LinkedinReadyDraftDto> notifications) {
         if (notifications == null) return;
         List<LinkedinNotificationEntity> entities = new ArrayList<>();
+        Set<Long> nowSentOrGoneCheck = new HashSet<>();
         for (LinkedinReadyDraftDto dto : notifications) {
             LinkedinNotificationEntity e = new LinkedinNotificationEntity();
             e.id = dto.id;
@@ -591,12 +583,23 @@ public class SyncManager {
             e.approvedForSend = dto.approvedForSend;
             e.sent = dto.sent;
             e.sentAt = dto.sentAt;
+            e.needsAnswer = dto.needsAnswer;
+            e.interpretation = dto.interpretation;
             entities.add(e);
+            if (!dto.sent) nowSentOrGoneCheck.add(dto.id);
         }
+        // Rows that were still-not-sent locally before this sync — read before the transaction wipes
+        // the old rows, then diffed against nowSentOrGoneCheck below to find which of them resolved.
+        List<Long> previouslyNotSentIds = db.linkedinNotificationDao().findNotSentIds();
         db.runInTransaction(() -> {
             db.linkedinNotificationDao().deleteAll();
             db.linkedinNotificationDao().insertAll(entities);
         });
+        for (Long previousId : previouslyNotSentIds) {
+            if (!nowSentOrGoneCheck.contains(previousId)) {
+                FcmService.cancelNotification(context, previousId);
+            }
+        }
     }
 
     /**

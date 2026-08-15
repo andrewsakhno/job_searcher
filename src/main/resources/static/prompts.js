@@ -600,6 +600,7 @@ async function loadLinkedinChatSettings() {
     document.getElementById('linkedinChatPrompt').value = data.prompt || '';
     document.getElementById('linkedinAutoAnswerEnabled').checked = !!data.autoAnswerEnabled;
     document.getElementById('linkedinAutoSendTimeoutSeconds').value = data.autoSendTimeoutSeconds || 30;
+    document.getElementById('linkedinManagedStaleHours').value = data.managedStaleHours || 24;
     document.getElementById('linkedinPushConfiguredStatus').textContent = data.pushConfigured ? 'configured' : 'not configured';
     document.getElementById('linkedinPushTokenStatus').textContent = data.deviceTokenRegistered ? 'registered' : 'not registered yet';
 }
@@ -610,6 +611,7 @@ async function saveLinkedinChatPrompt(prompt) {
     const msg = document.getElementById('saveLinkedinChatSettingsMsg');
     const autoAnswerEnabled = document.getElementById('linkedinAutoAnswerEnabled').checked;
     const autoSendTimeoutSeconds = parseInt(document.getElementById('linkedinAutoSendTimeoutSeconds').value, 10) || 30;
+    const managedStaleHours = parseInt(document.getElementById('linkedinManagedStaleHours').value, 10) || 24;
     const firebaseServiceAccountJson = document.getElementById('linkedinFirebaseServiceAccount').value.trim();
     btn.disabled = true;
     spinner.classList.remove('d-none');
@@ -619,7 +621,7 @@ async function saveLinkedinChatPrompt(prompt) {
         const resp = await apiFetch('/api/linkedin-chat-settings', {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({prompt, autoAnswerEnabled, autoSendTimeoutSeconds, firebaseServiceAccountJson})
+            body: JSON.stringify({prompt, autoAnswerEnabled, autoSendTimeoutSeconds, managedStaleHours, firebaseServiceAccountJson})
         });
         if (!resp.ok) throw new Error('Status ' + resp.status);
         document.getElementById('linkedinFirebaseServiceAccount').value = '';
@@ -652,10 +654,51 @@ document.getElementById('resetLinkedinChatPromptBtn').addEventListener('click', 
 
 loadLinkedinChatSettings();
 
-function escapeHtml(str) {
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
+function renderLinkedinReplyRuleRow(rule) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+        <td>${escapeHtml(rule.situation)}</td>
+        <td>${escapeHtml(rule.guidance)}</td>
+        <td class="text-nowrap">
+            <button class="btn btn-sm btn-outline-secondary" data-action="edit">Изменить</button>
+            <button class="btn btn-sm btn-outline-danger" data-action="delete">Удалить</button>
+        </td>
+    `;
+    tr.querySelector('[data-action="edit"]').addEventListener('click', () => startEditLinkedinReplyRule(tr, rule));
+    tr.querySelector('[data-action="delete"]').addEventListener('click', () => deleteLinkedinReplyRule(rule.id));
+    return tr;
+}
+
+function startEditLinkedinReplyRule(tr, rule) {
+    tr.innerHTML = `
+        <td><textarea class="form-control form-control-sm" rows="2">${escapeHtml(rule.situation)}</textarea></td>
+        <td><textarea class="form-control form-control-sm" rows="2">${escapeHtml(rule.guidance)}</textarea></td>
+        <td class="text-nowrap">
+            <button class="btn btn-sm btn-success" data-action="save">Сохранить</button>
+            <button class="btn btn-sm btn-outline-secondary" data-action="cancel">Отмена</button>
+        </td>
+    `;
+    const [situationEl, guidanceEl] = tr.querySelectorAll('textarea');
+    tr.querySelector('[data-action="save"]').addEventListener('click', () => saveLinkedinReplyRule(rule.id, situationEl.value.trim(), guidanceEl.value.trim()));
+    tr.querySelector('[data-action="cancel"]').addEventListener('click', () => tr.replaceWith(renderLinkedinReplyRuleRow(rule)));
+}
+
+async function saveLinkedinReplyRule(id, situation, guidance) {
+    if (!situation || !guidance) {
+        alert('Both fields are required');
+        return;
+    }
+    try {
+        const resp = await apiFetch('/api/linkedin-reply-rules/' + id, {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({situation, guidance})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadLinkedinReplyRules();
+    } catch (err) {
+        alert('Failed to save: ' + err.message);
+    }
 }
 
 async function loadLinkedinReplyRules() {
@@ -664,14 +707,7 @@ async function loadLinkedinReplyRules() {
     const body = document.getElementById('linkedinReplyRulesBody');
     body.innerHTML = '';
     for (const rule of rules) {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td>${escapeHtml(rule.situation)}</td>
-            <td>${escapeHtml(rule.guidance)}</td>
-            <td><button class="btn btn-sm btn-outline-danger" data-id="${rule.id}">Удалить</button></td>
-        `;
-        tr.querySelector('button').addEventListener('click', () => deleteLinkedinReplyRule(rule.id));
-        body.appendChild(tr);
+        body.appendChild(renderLinkedinReplyRuleRow(rule));
     }
 }
 

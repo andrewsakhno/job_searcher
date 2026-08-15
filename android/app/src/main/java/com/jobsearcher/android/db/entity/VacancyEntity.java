@@ -20,6 +20,13 @@ public class VacancyEntity {
     public String locations;  // comma-separated
     public String url;
     public String source;
+
+    /** Real origin host of the posting's URL for aggregator scrapers (e.g. FreeHire); null otherwise.
+     *  Not shown anywhere in the UI — only used to apply the "subSources" smart-filter entries
+     *  synced from the webapp (see VacancyFilter, VacancyAdapter.FilterContext). */
+    @ColumnInfo(name = "sub_source")
+    public String subSource;
+
     public String salary;
     public String skills;     // comma-separated
 
@@ -93,6 +100,7 @@ public class VacancyEntity {
             && Objects.equals(locations, that.locations)
             && Objects.equals(url, that.url)
             && Objects.equals(source, that.source)
+            && Objects.equals(subSource, that.subSource)
             && Objects.equals(salary, that.salary)
             && Objects.equals(skills, that.skills)
             && Objects.equals(discoveredAt, that.discoveredAt)
@@ -117,7 +125,7 @@ public class VacancyEntity {
 
     @Override
     public int hashCode() {
-        return Objects.hash(jobId, title, company, locations, url, source, salary, skills,
+        return Objects.hash(jobId, title, company, locations, url, source, subSource, salary, skills,
             discoveredAt, appliedAt, dismissed, recruiter, lastModifiedAt, duplicateOf,
             postedAtLabel, pendingAppliedAt, pendingDismiss, pendingRecruiter, cvMatchScore,
             cvMatchMatches, cvMatchDifferences, cvMatchComputedAt, marked, markedAt,

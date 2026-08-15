@@ -34,6 +34,15 @@ public class LinkedinReplyRuleManager {
     }
 
     @Transactional
+    public LinkedinReplyRule update(Long id, String situation, String guidance) {
+        LinkedinReplyRule rule = repository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("No LinkedinReplyRule with id " + id));
+        rule.setSituation(situation);
+        rule.setGuidance(guidance);
+        return rule;
+    }
+
+    @Transactional
     public void delete(Long id) {
         repository.deleteById(id);
     }

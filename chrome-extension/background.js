@@ -244,8 +244,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     agentMode = msg.mode || 'manual';
     return;
   }
-  // Side panel's "LinkedIn Auto-Check" section reads its list from here rather than from
-  // chrome.storage.local directly, so background.js stays the single owner of that state.
+  // Sent by content.js's MutationObserver when a new message lands in an already-open, already-active
+  // LinkedIn thread — the managed-continuation/current-user watches below only otherwise fire from a
+  // real tab-focus/navigation event (chrome.tabs.onActivated/onUpdated), so a message that arrives while
+  // the candidate is just sitting on the conversation (no tab switch, no LinkedIn SPA navigation) would
+  // never be seen without this. Reuses the exact same handlers the tab-change listeners call — same
+  // sidePanelOpen/agentMode/managed gates, same message-count dedup — so a mutation notification can
+  // never cause an extra draft beyond what a genuine re-focus of this tab would have caused anyway.
+  if (msg.type === 'LINKEDIN_THREAD_MUTATED') {
+    const tab = sender.tab;
+    if (tab?.id && tab.url) {
+      handleManagedTabChange(tab);
+      handleCurrentUserModeTabChange(tab);
+    }
+    return;
+  }
+  // The full auto-draft review list moved to the webapp's LinkedIn Agent tab (backed by LinkedinBotLog);
+  // sidepanel.js now only reads this to find any outstanding managedAutoSend entry for its countdown+
+  // cancel widget (see refreshManagedAutoSendCountdown) — debug tooling also still wants the raw state.
   if (msg.type === 'GET_LINKEDIN_AUTO_DRAFTS') {
     storageGet(LINKEDIN_STORAGE_KEYS.ready, []).then((ready) => sendResponse({ drafts: ready }));
     return true; // keep the message channel open for the async sendResponse above
@@ -255,6 +271,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const ready = (await storageGet(LINKEDIN_STORAGE_KEYS.ready, [])).filter((d) => d.id !== msg.id);
       await chrome.storage.local.set({ [LINKEDIN_STORAGE_KEYS.ready]: ready });
       chrome.action.setBadgeText({ text: ready.length ? String(ready.length) : '' }).catch(() => {});
+    })();
+    return;
+  }
+  // sidepanel.js's countdown+cancel widget for a background-driven (managedAutoSend) reply — see
+  // processLinkedinAutoSend's sendAt guard below, which this simply flips off before the deadline hits.
+  if (msg.type === 'CANCEL_MANAGED_AUTO_SEND') {
+    (async () => {
+      const ready = await storageGet(LINKEDIN_STORAGE_KEYS.ready, []);
+      const draft = ready.find((d) => d.id === msg.id);
+      if (draft && !draft.sent) {
+        draft.cancelled = true;
+        await chrome.storage.local.set({ [LINKEDIN_STORAGE_KEYS.ready]: ready });
+        chrome.runtime.sendMessage({ type: 'LINKEDIN_DRAFTS_UPDATED' }).catch(() => {});
+      }
     })();
     return;
   }
@@ -308,13 +338,16 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 // (never opens one itself — a candidate not looking at LinkedIn gets nothing this tick). Scrapes that
 // tab's conversation list (content.js#scrapeUnreadLinkedInConversations — the sidebar preview, not a
 // full per-thread transcript, so this never navigates a tab the candidate might be looking at) for
-// unread conversations and drafts a reply for each one not seen before, via the same
-// LinkedinChatReplyService pipeline the manual "Suggest reply" button rides
+// unread conversations not seen before, opens each one to read its real transcript and thread id, then
+// — same managed-only gate as checkManagedContinuation below (isLinkedinThreadManaged) — drafts a reply
+// only if that thread is already on the linkedin_managed_contacts list (Start was clicked for it at
+// some point); everyone else in the inbox is opened/read but silently skipped, never auto-replied to,
+// via the same LinkedinChatReplyService pipeline the manual "Suggest reply" button rides
 // (POST /api/extension/linkedin-chat/reply). Drafts are async (the LLM lane), so they're tracked as
-// "pending" in chrome.storage.local until LINKEDIN_DRAFT_POLL_ALARM's poll resolves them into "ready" —
-// which the side panel's "LinkedIn Auto-Check" section renders. This file has no UI of its own; state
-// only exists in chrome.storage.local (survives service-worker suspension, unlike the activeFlows Map
-// above) and is read on demand via the GET_LINKEDIN_AUTO_DRAFTS message.
+// "pending" in chrome.storage.local until LINKEDIN_DRAFT_POLL_ALARM's poll resolves them into "ready",
+// which is what drives insertion/auto-send below — the human-facing review list for these now lives in
+// the webapp's LinkedIn Agent tab (LinkedinBotLog), not this extension. State only exists in
+// chrome.storage.local (survives service-worker suspension, unlike the activeFlows Map above).
 const LINKEDIN_MESSAGING_URL_GLOB = 'https://www.linkedin.com/messaging/*';
 const LINKEDIN_CHECK_ALARM = 'linkedinCheck';
 const LINKEDIN_DRAFT_POLL_ALARM = 'linkedinDraftPoll';
@@ -407,17 +440,33 @@ async function runLinkedinCheck() {
         type: 'OPEN_LINKEDIN_CONVERSATION', id: conv.id, folder: conv.folder
       });
       const messages = openRes?.messages?.length ? openRes.messages : [{ sender: 'them', text: conv.snippet }];
+      // The inbox row's `isUnread` flag (what put this conversation in `conversations` at all) can be
+      // stale or self-triggered right after our own auto-sent reply — same trade-off content.js's
+      // sendLinkedInReply and checkCurrentUserConversation below already guard against. Trust the real
+      // opened transcript's last message over the sidebar flag: if we already have the last word, there
+      // is nothing new from the contact to draft a reply to, so skip instead of replying to ourselves.
+      if (messages[messages.length - 1]?.sender !== 'them') continue;
       // Re-read the tab's own URL after the click-through above navigated it onto this thread — the
       // resulting /messaging/thread/<id>/ URL is what LinkedinReadyDraft.threadId is matched against
       // later (see trySendApprovedDraft), same extraction as the manual/current-user flows below.
       const openedTab = await chrome.tabs.get(tab.id).catch(() => null);
       const threadUrl = openedTab?.url || '';
+      const threadId = linkedinThreadIdFromUrl(threadUrl);
+      // 'auto' mode must never draft/reply to someone the candidate hasn't explicitly Started —
+      // only contacts already on the managed list (linkedin_managed_contacts) are fair game here;
+      // everyone else in the inbox is silently skipped instead of getting an unsolicited auto-reply.
+      if (!(await isLinkedinThreadManaged(threadId))) continue;
       const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           messages, name: conv.name,
-          threadId: linkedinThreadIdFromUrl(threadUrl), threadUrl, folder: conv.folder
+          threadId, threadUrl, folder: conv.folder,
+          // Nobody's expected at the laptop to resolve a low-confidence result in the side panel's own
+          // proposed-answer box for this path (unlike Start/current-user/managed-continuation) — tells
+          // the backend to surface it as a question on the Android LinkedIn Notifications tab instead of
+          // silently dropping it. See LinkedinChatReplyService#enqueue's `unattended` param.
+          unattended: true
         })
       });
       if (!res.ok) continue;
@@ -480,6 +529,11 @@ async function pollPendingLinkedinDrafts() {
         ready.push({
           id, ...pending[id], reply, inserted,
           confident: !!data.confident,
+          // Backend LinkedinReadyDraft row id (see LinkedinChatReplyService#recordReadyDraftAndNotify) —
+          // null for non-confident results, which never get a backing row. Needed so processLinkedinAutoSend
+          // can report an auto-send back to the backend (PATCH .../mark-sent), otherwise the row would sit
+          // forever as sent=false even though the message actually went out, and pile up in the Android app.
+          draftId: data.draftId ?? null,
           // Only a confident, actually-inserted draft is ever a candidate for auto-send (see
           // processLinkedinAutoSend) — insertedAt anchors its timeout, sent tracks whether it fired yet.
           insertedAt: inserted ? Date.now() : null,
@@ -554,9 +608,18 @@ async function pollPendingManualLinkedinDrafts() {
           name: pending[id].name || 'LinkedIn draft',
           reply, inserted,
           confident: !!data.confident,
+          draftId: data.draftId ?? null,
           insertedAt: inserted ? Date.now() : null,
           sent: false,
-          recovered: true
+          recovered: true,
+          // Set by checkManagedContinuation/checkCurrentUserConversation whenever Agent mode isn't
+          // 'manual' — see processLinkedinAutoSend, which sends these once sendAt elapses instead of
+          // waiting on the separate "Allow auto answers" webapp toggle/timeout the other drafts use.
+          managedAutoSend: inserted && !!pending[id].autoSend,
+          // Deadline for the countdown+cancel widget in sidepanel.js (refreshManagedAutoSendCountdown) —
+          // null when this isn't a managedAutoSend entry, since those have no such delay/UI at all.
+          sendAt: inserted && pending[id].autoSend ? Date.now() + MANAGED_AUTO_SEND_DELAY_MS : null,
+          cancelled: false
         });
         delete pending[id];
         changed = true;
@@ -578,7 +641,20 @@ async function pollPendingManualLinkedinDrafts() {
   }
 }
 
+/** Backend counterpart of `draft.sent = true` above — see processLinkedinAutoSend's call sites. Best-effort, same fire-and-forget idiom as pollApprovedSends' own mark-sent call. */
+function reportLinkedinDraftSent(draftId) {
+  if (!draftId) return;
+  fetch(`${API_BASE}/api/extension/linkedin-chat/ready-drafts/${draftId}/mark-sent`, { method: 'PATCH' }).catch(() => {});
+}
+
 const LINKEDIN_DEFAULT_AUTO_SEND_TIMEOUT_SECONDS = 30;
+
+// Mirrors sidepanel.js's own AUTO_SEND_DELAY_MS (the Start-button flow's countdown) — a managedAutoSend
+// draft (checkManagedContinuation/checkCurrentUserConversation) used to be sent on the very next
+// linkedinDraftPoll tick with no delay and nothing for the candidate to cancel. Giving it the same 60s
+// window as the Start-button flow both matches sidepanel.html's "current user — auto-send after 1
+// minute" promise and gives refreshManagedAutoSendCountdown below something real to display/cancel.
+const MANAGED_AUTO_SEND_DELAY_MS = 60000;
 
 /** Read fresh on every draft-poll tick (see processLinkedinAutoSend) rather than cached — unlike the check interval, this is edited on the webapp's /prompts page, not the side panel, so there's no runtime message to push a change into this service worker the moment it's saved. */
 async function fetchLinkedinAutoSendSettings() {
@@ -594,14 +670,14 @@ async function fetchLinkedinAutoSendSettings() {
 /** Clicks Send on whatever's currently in the compose box for this conversation — see content.js#sendCurrentDraftInConversation, which never types anything itself. Same "best-effort, tab may be gone" shape as tryInsertLinkedinReply. */
 async function trySendLinkedinDraft(draft) {
   const [tab] = await chrome.tabs.query({ url: LINKEDIN_MESSAGING_URL_GLOB });
-  if (!tab) return false;
+  if (!tab) return { sent: false, alreadyAnswered: false };
   try {
     const res = await chrome.tabs.sendMessage(tab.id, {
       type: 'SEND_CURRENT_DRAFT_IN_CONVERSATION', id: draft.conversationId, folder: draft.folder
     });
-    return !!res?.ok;
+    return res && typeof res === 'object' ? res : { sent: false, alreadyAnswered: false };
   } catch (e) {
-    return false;
+    return { sent: false, alreadyAnswered: false };
   }
 }
 
@@ -616,19 +692,72 @@ async function trySendLinkedinDraft(draft) {
  */
 async function processLinkedinAutoSend() {
   const ready = await storageGet(LINKEDIN_STORAGE_KEYS.ready, []);
-  const candidates = ready.filter((d) => d.inserted && !d.sent && d.confident && d.insertedAt);
+  const settings = await fetchLinkedinAutoSendSettings();
+  // Two independent gates decide which inserted-but-unsent drafts are due: the webapp's "Allow auto
+  // answers" timeout (settings.autoAnswerEnabled) for ordinary Auto-Check/current-user drafts, and
+  // managedAutoSend (this thread is on the managed list and Agent mode isn't 'manual', see
+  // checkManagedContinuation) for the managed-continuation flow — sent on the very next tick, no
+  // separate timeout, since a managed contact's presence heartbeat already implies a human's browser
+  // was there when the draft was requested.
+  const candidates = ready.filter((d) => d.inserted && !d.sent && !d.cancelled && d.confident && d.insertedAt &&
+      (d.managedAutoSend || settings.autoAnswerEnabled));
   if (!candidates.length) return;
 
-  const settings = await fetchLinkedinAutoSendSettings();
-  if (!settings.autoAnswerEnabled) return;
   const timeoutMs = Math.max(1, settings.timeoutSeconds || LINKEDIN_DEFAULT_AUTO_SEND_TIMEOUT_SECONDS) * 1000;
   const now = Date.now();
   let changed = false;
 
+  // A duplicate draft for a conversation that already got a reply sent (e.g. two concurrent
+  // checkCurrentUserConversation calls both drafting for the same unanswered message) must never be
+  // auto-sent on a later tick just because it's still sitting in `ready` unsent — dedup by
+  // conversationId (the inbox-row id for auto-check drafts, the thread URL for manual/current-user
+  // ones — both flows set it) rather than draft id, since each duplicate has its own id.
+  //
+  // For managed/current-user drafts, conversationId is the thread's own URL — stable for the entire
+  // life of that ongoing back-and-forth, not per-message like the Auto-Check inbox scan's row id. Used
+  // to seed this set from *every* historically sent entry for that conversationId regardless of age,
+  // which meant the very first message this extension ever sent on a given thread permanently poisoned
+  // every later tick: any brand-new, genuinely-unsent candidate for that same thread would immediately
+  // hit the `continue` below and get marked `sent: true` without `trySendManagedLinkedinReply` (or
+  // `trySendLinkedinDraft`) ever being called — auto-send looked "silently broken" from then on, no
+  // error, just a false status. Scoping the seed to only recently-sent entries (this same drafting
+  // burst, not the thread's whole history) keeps the intended same-tick/adjacent-tick duplicate
+  // protection while letting a thread's Nth message auto-send exactly like its 1st.
+  const RECENT_SENT_WINDOW_MS = 5 * 60 * 1000;
+  const alreadySentConversationIds = new Set(
+    ready.filter((d) => d.sent && d.conversationId && d.insertedAt && now - d.insertedAt < RECENT_SENT_WINDOW_MS)
+        .map((d) => d.conversationId)
+  );
+
   for (const draft of candidates) {
-    if (now - draft.insertedAt < timeoutMs) continue;
-    if (await trySendLinkedinDraft(draft)) {
+    if (draft.conversationId && alreadySentConversationIds.has(draft.conversationId)) {
+      draft.sent = true; // stale duplicate — a reply already went out on this thread, skip it
+      reportLinkedinDraftSent(draft.draftId);
+      changed = true;
+      continue;
+    }
+    if (draft.managedAutoSend) {
+      // Give sidepanel.js's countdown+cancel widget its full window before actually sending — see
+      // MANAGED_AUTO_SEND_DELAY_MS above.
+      if (draft.sendAt && now < draft.sendAt) continue;
+    } else if (now - draft.insertedAt < timeoutMs) {
+      continue;
+    }
+    const result = draft.managedAutoSend
+        ? await trySendManagedLinkedinReply(draft.conversationId)
+        : await trySendLinkedinDraft(draft);
+    // Either we actually clicked Send, or the candidate already replied themselves on this thread before
+    // we got to it (see content.js#sendLinkedInReply) — both mean this candidate is resolved and must
+    // never be retried on a later tick, which would otherwise keep re-opening/switching this conversation
+    // forever. A plain "couldn't send" (no tab open yet, box not ready) is the only case left to retry.
+    if (result.sent || result.alreadyAnswered) {
       draft.sent = true;
+      if (draft.conversationId) alreadySentConversationIds.add(draft.conversationId);
+      // Tell the backend this LinkedinReadyDraft was resolved without going through the
+      // approve-send flow — otherwise it never leaves findBySentFalse(...) and keeps showing up
+      // (and re-notifying) in the Android app forever, alongside whatever actually still needs
+      // the candidate's attention.
+      reportLinkedinDraftSent(draft.draftId);
       changed = true;
     }
   }
@@ -661,7 +790,7 @@ async function trySendApprovedDraft(draft) {
     const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: draft.textToSend });
     if (!insertRes?.ok) return false;
     const sendRes = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY' });
-    return !!sendRes?.ok;
+    return !!sendRes?.sent;
   } catch (e) {
     return false;
   }
@@ -675,11 +804,188 @@ async function pollApprovedSends() {
     const drafts = await res.json();
     for (const draft of drafts) {
       if (await trySendApprovedDraft(draft)) {
-        fetch(`${API_BASE}/api/extension/linkedin-chat/ready-drafts/${draft.id}/mark-sent`, { method: 'PATCH' }).catch(() => {});
+        reportLinkedinDraftSent(draft.id);
       }
     }
   } catch (e) {
     // best-effort — retried next tick
+  }
+}
+
+// ---- LinkedIn presence heartbeat -------------------------------------------------------------------
+// Tracks whether the focused browser window's active tab is sitting on a specific LinkedIn messaging
+// thread, and reports that to the webapp (POST .../presence) so a managed contact's LinkedinManagedContact
+// row (see the entity javadoc) reflects, for history/monitoring, whether a human's browser is actually
+// there right now. Runs independent of sidePanelOpen/agentMode — it's a cheap heartbeat, not an action.
+let currentPresenceThreadId = null;
+
+function postLinkedinPresence(threadId, inService) {
+  if (!threadId) return;
+  fetch(`${API_BASE}/api/extension/linkedin-chat/presence`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ threadId, inService })
+  }).catch(() => {});
+}
+
+/** Re-derives "is the currently focused window's active tab on a LinkedIn messaging thread" and reports only the transition (leaving the old thread, entering the new one, if any). */
+async function refreshLinkedinPresence() {
+  let tab = null;
+  try {
+    const win = await chrome.windows.getLastFocused({ populate: false });
+    if (win && win.focused && win.id != null) {
+      [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
+    }
+  } catch (e) {
+    // no focused window (e.g. all browser windows minimized) — treat as "not on LinkedIn"
+  }
+  const threadId = linkedinThreadIdFromUrl(tab?.url || '');
+  if (threadId === currentPresenceThreadId) return;
+  if (currentPresenceThreadId) postLinkedinPresence(currentPresenceThreadId, false);
+  currentPresenceThreadId = threadId;
+  if (currentPresenceThreadId) postLinkedinPresence(currentPresenceThreadId, true);
+}
+
+chrome.windows.onFocusChanged.addListener(() => { refreshLinkedinPresence(); });
+chrome.tabs.onActivated.addListener(() => { refreshLinkedinPresence(); });
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (tab.active && (changeInfo.status === 'complete' || changeInfo.url)) refreshLinkedinPresence();
+});
+refreshLinkedinPresence();
+
+// ---- Managed-contact continuation ------------------------------------------------------------------
+// Counterpart to the "current user" watch below, but permanent and mode-independent: once a contact is
+// on the webapp's managed list (LinkedinManagedContact, added the first time the side panel's Start
+// button was clicked for them — see sidepanel.js#startLinkedinAutoReply), every later visit to that same
+// open conversation keeps drafting/inserting replies automatically, without Start ever needing to be
+// clicked again — and, unless Agent mode is 'manual', sends them too (see processLinkedinAutoSend's
+// managedAutoSend branch). Still gated on sidePanelOpen like every other unattended LinkedIn mechanism
+// in this file. Pushes LINKEDIN_MANAGED_STATUS so the side panel knows to hide/show its Start button.
+//
+// LINKEDIN_MANAGED_SEEN_KEY/inFlightManagedThreads are shared with checkCurrentUserConversation below
+// (not a separate pair per function) — the two watches independently re-check isLinkedinThreadManaged
+// via their own fetch calls (recheckActiveLinkedinTab now runs both handlers on every alarm tick, not
+// just tab-change events), and isLinkedinThreadManaged fails open to `false` on any network hiccup. If
+// they briefly disagreed on managed status with separate dedup state, both could pass their own guard
+// for the exact same unanswered message and each POST an independent LLM draft — one truly duplicate
+// reply queued behind the other, and whichever loses the race to auto-send gets its own text left
+// sitting unsent in the compose box while still getting marked `sent: true` (sendLinkedInReply's
+// "already answered" check only looks at whether the *last transcript message* is 'me', not whether
+// *this specific draft* is the one that produced it). Sharing both the "have I already drafted for this
+// message count" counter and the in-flight concurrency guard closes that race regardless of which
+// watch's isManaged check happens to run first or disagree.
+const LINKEDIN_MANAGED_SEEN_KEY = 'linkedinManagedSeenCounts';
+const inFlightManagedThreads = new Set();
+
+/** Fire-and-forget — appends whatever's new in this scrape to the webapp's durable per-thread transcript (LinkedinChatMessage), independent of whether this particular scrape also triggers a new draft below. */
+function postLinkedinChatHistory(threadId, messages) {
+  fetch(`${API_BASE}/api/extension/linkedin-chat/history`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ threadId, messages })
+  }).catch(() => {});
+}
+
+async function isLinkedinThreadManaged(threadId) {
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/managed?threadId=${encodeURIComponent(threadId)}`);
+    if (!res.ok) return false;
+    return !!(await res.json()).managed;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function checkManagedContinuation(tab) {
+  const threadId = linkedinThreadIdFromUrl(tab.url || '');
+  if (!threadId) return;
+  // Guard checked synchronously, before the first await (isLinkedinThreadManaged is itself a network
+  // call) — checking it after that await, as this used to, meant two calls arriving close together
+  // (e.g. the 1-minute recheckActiveLinkedinTab backstop and a LINKEDIN_THREAD_MUTATED notification)
+  // could both pass the await before either had registered itself here, both reach the dedup check
+  // below with the same stale `seen[threadId]`, and both POST an independent draft for the same
+  // unanswered message — the actual source of tonight's "drafted twice, one send silently swallows the
+  // other's sent status" bug, which the shared LINKEDIN_MANAGED_SEEN_KEY/inFlightManagedThreads alone
+  // couldn't close since this function's own guard placement was the leak.
+  if (inFlightManagedThreads.has(threadId)) return; // already being checked by a concurrent event
+  inFlightManagedThreads.add(threadId);
+  try {
+    const managed = await isLinkedinThreadManaged(threadId);
+    chrome.runtime.sendMessage({ type: 'LINKEDIN_MANAGED_STATUS', threadId, managed }).catch(() => {});
+    if (!managed) return;
+    let scrapeRes;
+    try {
+      scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_LINKEDIN_CHAT' });
+    } catch (e) {
+      return; // content script not ready yet — the next focus/navigation event retries
+    }
+    const messages = scrapeRes?.messages || [];
+    if (!messages.length) return;
+    postLinkedinChatHistory(threadId, messages);
+    if (messages[messages.length - 1].sender !== 'them') return;
+
+    const seen = await storageGet(LINKEDIN_MANAGED_SEEN_KEY, {});
+    if (seen[threadId] === messages.length) return; // already drafted for this exact conversation state
+
+    try {
+      const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages, name: scrapeRes?.name || undefined, threadId, threadUrl: tab.url })
+      });
+      if (!res.ok) return;
+      const { id } = await res.json();
+      // Only mark this message count "handled" once the draft request has actually been accepted —
+      // writing it before the fetch used to mean a failed/timed-out POST (network hiccup, backend
+      // error) left seen[threadId] permanently pointing at a message count nothing was ever drafted
+      // for, silently blocking every retry until a genuinely new message arrived. The real chat is the
+      // source of truth for "does this still need a reply", not this counter — it exists purely to
+      // avoid re-requesting an LLM draft on every tick while one's already in flight for this exact
+      // state, so it must only ever reflect a request that's actually in flight or done.
+      seen[threadId] = messages.length;
+      await chrome.storage.local.set({ [LINKEDIN_MANAGED_SEEN_KEY]: seen });
+      // Same manualPending lane the side panel's own draft requests use — LINKEDIN_DRAFT_POLL_ALARM's
+      // pollPendingManualLinkedinDrafts resolves it, inserts the reply, and — because autoSend is set
+      // here whenever Agent mode isn't 'manual' — tags the resulting ready entry managedAutoSend so
+      // processLinkedinAutoSend sends it on its very next tick instead of just leaving it inserted.
+      const pending = await storageGet(LINKEDIN_STORAGE_KEYS.manualPending, {});
+      pending[id] = { threadUrl: tab.url, name: scrapeRes?.name || '', startedAt: Date.now(), autoSend: agentMode !== 'manual' };
+      await chrome.storage.local.set({ [LINKEDIN_STORAGE_KEYS.manualPending]: pending });
+    } catch (e) {
+      // best-effort — seen[threadId] was never written above, so the next focus/tick/mutation event
+      // retries this exact message count instead of giving up on it silently
+    }
+  } finally {
+    inFlightManagedThreads.delete(threadId);
+  }
+}
+
+async function handleManagedTabChange(tab) {
+  if (!sidePanelOpen || !tab?.id || !tab.url) return;
+  if (!linkedinThreadIdFromUrl(tab.url)) return; // not a specific open conversation — stay inert
+  await checkManagedContinuation(tab);
+}
+
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  chrome.tabs.get(tabId).then(handleManagedTabChange).catch(() => {});
+});
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (!tab.active) return;
+  if (changeInfo.status === 'complete' || changeInfo.url) handleManagedTabChange(tab);
+});
+
+/** Send-only counterpart to tryInsertManualLinkedinReply, for a managedAutoSend ready entry — finds whichever open tab is still on the same thread and clicks its already-inserted draft's Send button (never re-types, same convention as every other auto-send path here). */
+async function trySendManagedLinkedinReply(threadUrl) {
+  const threadId = linkedinThreadIdFromUrl(threadUrl);
+  if (!threadId) return { sent: false, alreadyAnswered: false };
+  const tabs = await chrome.tabs.query({ url: LINKEDIN_MESSAGING_URL_GLOB });
+  const tab = tabs.find((t) => linkedinThreadIdFromUrl(t.url) === threadId);
+  if (!tab) return { sent: false, alreadyAnswered: false };
+  try {
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY' });
+    return res && typeof res === 'object' ? res : { sent: false, alreadyAnswered: false };
+  } catch (e) {
+    return { sent: false, alreadyAnswered: false };
   }
 }
 
@@ -688,9 +994,9 @@ async function pollApprovedSends() {
 // candidate currently has open. Fires only from real tab-focus/navigation events (not a timer), and
 // only while agentMode === 'currentUser' — switching to a bookmark, a LinkedIn profile, or any other
 // page is intentionally inert, and switching back to the same conversation re-checks it. Never touches
-// any conversation other than the one actually on screen.
-const LINKEDIN_CURRENT_USER_SEEN_KEY = 'linkedinCurrentUserSeenCounts';
-
+// any conversation other than the one actually on screen. Shares LINKEDIN_MANAGED_SEEN_KEY and
+// inFlightManagedThreads with checkManagedContinuation above — see that constant's comment for why a
+// separate pair here used to let the two watches double-draft the same message.
 /**
  * Drafts+inserts a reply for one already-open LinkedIn conversation tab if its last message is still
  * unanswered and hasn't already been drafted for at its current length — the "current user" mode's
@@ -701,44 +1007,60 @@ const LINKEDIN_CURRENT_USER_SEEN_KEY = 'linkedinCurrentUserSeenCounts';
 async function checkCurrentUserConversation(tab) {
   const threadId = linkedinThreadIdFromUrl(tab.url || '');
   if (!threadId) return;
-  let scrapeRes;
+  if (inFlightManagedThreads.has(threadId)) return; // already being checked by a concurrent event (this watch or the managed one)
+  inFlightManagedThreads.add(threadId);
   try {
-    scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_LINKEDIN_CHAT' });
-  } catch (e) {
-    return; // content script not ready yet — the next focus/navigation event retries
-  }
-  const messages = scrapeRes?.messages || [];
-  if (!messages.length || messages[messages.length - 1].sender !== 'them') return;
+    let scrapeRes;
+    try {
+      scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_LINKEDIN_CHAT' });
+    } catch (e) {
+      return; // content script not ready yet — the next focus/navigation event retries
+    }
+    const messages = scrapeRes?.messages || [];
+    if (!messages.length || messages[messages.length - 1].sender !== 'them') return;
 
-  const seen = await storageGet(LINKEDIN_CURRENT_USER_SEEN_KEY, {});
-  if (seen[threadId] === messages.length) return; // already drafted for this exact conversation state
-  seen[threadId] = messages.length;
-  await chrome.storage.local.set({ [LINKEDIN_CURRENT_USER_SEEN_KEY]: seen });
+    const seen = await storageGet(LINKEDIN_MANAGED_SEEN_KEY, {});
+    if (seen[threadId] === messages.length) return; // already drafted for this exact conversation state
 
-  try {
-    const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages, name: scrapeRes?.name || undefined, threadId, threadUrl: tab.url })
-    });
-    if (!res.ok) return;
-    const { id } = await res.json();
-    // Same manualPending lane the side panel's own draft requests use — LINKEDIN_DRAFT_POLL_ALARM's
-    // pollPendingManualLinkedinDrafts resolves it and inserts the reply into this thread's compose box
-    // (never sends it) once ready, exactly like a Start-button-initiated draft.
-    const pending = await storageGet(LINKEDIN_STORAGE_KEYS.manualPending, {});
-    pending[id] = { threadUrl: tab.url, name: scrapeRes?.name || '', startedAt: Date.now() };
-    await chrome.storage.local.set({ [LINKEDIN_STORAGE_KEYS.manualPending]: pending });
-  } catch (e) {
-    // best-effort — the next time this conversation is (re)focused, seen[threadId] is already set to
-    // this message count so it won't retry on its own; a genuinely new message will still trigger again
+    try {
+      const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages, name: scrapeRes?.name || undefined, threadId, threadUrl: tab.url })
+      });
+      if (!res.ok) return;
+      const { id } = await res.json();
+      // Only mark this message count "handled" once the draft request actually succeeded — see
+      // checkManagedContinuation's identical fix above for why writing it before the fetch is wrong.
+      seen[threadId] = messages.length;
+      await chrome.storage.local.set({ [LINKEDIN_MANAGED_SEEN_KEY]: seen });
+      // Same manualPending lane the side panel's own draft requests use — LINKEDIN_DRAFT_POLL_ALARM's
+      // pollPendingManualLinkedinDrafts resolves it and inserts the reply into this thread's compose box
+      // (never sends it) once ready, exactly like a Start-button-initiated draft.
+      const pending = await storageGet(LINKEDIN_STORAGE_KEYS.manualPending, {});
+      // Mirrors checkManagedContinuation's pending entry — without this, sidepanel.html's "Current
+      // user — ... auto-send after 1 minute" promise is broken: pollPendingManualLinkedinDrafts would
+      // never set managedAutoSend, so processLinkedinAutoSend would only send this draft if the
+      // separate webapp "Allow auto answers" toggle happens to be on, leaving it inserted but unsent.
+      pending[id] = { threadUrl: tab.url, name: scrapeRes?.name || '', startedAt: Date.now(), autoSend: agentMode !== 'manual' };
+      await chrome.storage.local.set({ [LINKEDIN_STORAGE_KEYS.manualPending]: pending });
+    } catch (e) {
+      // best-effort — seen[threadId] was never written above, so the next focus/tick/mutation event retries this exact message count
+    }
+  } finally {
+    inFlightManagedThreads.delete(threadId);
   }
 }
 
 /** Gate + entry point shared by the onActivated/onUpdated listeners below. */
 async function handleCurrentUserModeTabChange(tab) {
   if (!sidePanelOpen || agentMode !== 'currentUser' || !tab?.id || !tab.url) return;
-  if (!linkedinThreadIdFromUrl(tab.url)) return; // not a specific open conversation — stay inert
+  const threadId = linkedinThreadIdFromUrl(tab.url);
+  if (!threadId) return; // not a specific open conversation — stay inert
+  // A managed contact is already handled by checkManagedContinuation above regardless of Agent mode —
+  // without this check, 'currentUser' mode would additionally run checkCurrentUserConversation for the
+  // same tab-focus event, drafting (and inserting) two independent replies for the same message.
+  if (await isLinkedinThreadManaged(threadId)) return;
   await checkCurrentUserConversation(tab);
 }
 
@@ -750,10 +1072,40 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete' || changeInfo.url) handleCurrentUserModeTabChange(tab);
 });
 
+/**
+ * Backstop for the managed-continuation/current-user watches above: those otherwise only fire from a
+ * real tab-focus/navigation event or a content.js DOM-mutation notification (LINKEDIN_THREAD_MUTATED)
+ * — both can in principle be missed (e.g. the mutation notification racing a service-worker wake-up).
+ * Runs on the same 1-minute LINKEDIN_DRAFT_POLL_ALARM tick, re-checking whichever tab is active in the
+ * currently focused window exactly as if it had just been (re)focused — same handlers, same
+ * sidePanelOpen/agentMode/managed gates and message-count dedup as a genuine focus event, so this can
+ * never cause an extra draft beyond what was already about to happen anyway. Deliberately still scoped
+ * to "whatever's active in the focused window" rather than every open LinkedIn tab across every window —
+ * this is a safety net for a missed event on the conversation the candidate is actually looking at, not
+ * a background-wide inbox sweep (that's what Auto mode's runLinkedinCheck is for).
+ */
+async function recheckActiveLinkedinTab() {
+  let tab;
+  try {
+    const win = await chrome.windows.getLastFocused({ populate: false });
+    if (win?.id != null) {
+      [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
+    }
+  } catch (e) {
+    return;
+  }
+  if (!tab?.id || !tab.url) return;
+  handleManagedTabChange(tab);
+  handleCurrentUserModeTabChange(tab);
+}
+
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (!sidePanelOpen) return; // panel closed/hidden — stay fully inert until it reconnects
   if (alarm.name === LINKEDIN_CHECK_ALARM && agentMode === 'auto') runLinkedinCheck();
-  if (alarm.name === LINKEDIN_DRAFT_POLL_ALARM) pollPendingLinkedinDrafts().then(pollPendingManualLinkedinDrafts).then(processLinkedinAutoSend).then(pollApprovedSends);
+  if (alarm.name === LINKEDIN_DRAFT_POLL_ALARM) {
+    recheckActiveLinkedinTab();
+    pollPendingLinkedinDrafts().then(pollPendingManualLinkedinDrafts).then(processLinkedinAutoSend).then(pollApprovedSends);
+  }
 });
 
 chrome.alarms.get(LINKEDIN_DRAFT_POLL_ALARM).then((existing) => {

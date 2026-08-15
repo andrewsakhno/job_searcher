@@ -180,9 +180,16 @@
       const bodyEl = el.querySelector('.msg-s-event-listitem__body, [class*="event-listitem__body"]') || el;
       const text = (bodyEl.textContent || '').trim();
       if (!text) return;
+      // LinkedIn currently marks the other party's messages with a `--other` modifier directly on the
+      // event-listitem itself — confirmed live via linkedin_debug_scrape's ancestor dump, which showed
+      // no `.msg-s-message-group` ancestor exists any more at all (own vs. other used to be a modifier
+      // on that wrapping group), so the old `.closest(...)` lookup always came back null and every
+      // message was silently misreported as 'them', including the extension's own past replies —
+      // corrupting the transcript handed to the LLM. Also checking the nearest group ancestor (if any
+      // markup variant still has one) for resilience, but the item's own class is the confirmed signal.
       const group = el.closest('.msg-s-message-group, [class*="message-group"]');
-      const isOwn = !!(group && /--own\b/.test(group.className));
-      messages.push({ sender: isOwn ? 'me' : 'them', text });
+      const isOther = /--other\b/.test(el.className) || !!(group && /--other\b/.test(group.className));
+      messages.push({ sender: isOther ? 'them' : 'me', text });
     });
     return messages;
   }
@@ -190,9 +197,11 @@
   /**
    * Diagnostic twin of {@link scrapeLinkedInChat} for the MCP debug tool (`linkedin_debug_scrape`,
    * backend `com.jobsearcher.mcp.ExtensionMcpConfig`): instead of just the parsed messages, reports the
-   * real-vs-fallback selector match counts and a small sample of raw matched elements, so a scraping
-   * failure ("No messages found") can be told apart from a genuinely empty/old conversation without
-   * needing separate browser automation.
+   * real-vs-fallback selector match counts and a small sample of raw matched elements — including each
+   * sample's own class name and a short ancestor chain (tag/className/aria-label) — so a scraping
+   * failure ("No messages found") or a markup-drift misclassification (e.g. every message silently
+   * coming back 'them', as happened when LinkedIn dropped the `.msg-s-message-group` wrapper this
+   * ancestor dump was added to catch) can be diagnosed without needing separate browser automation.
    */
   function debugScrapeLinkedInChat() {
     const itemsReal = document.querySelectorAll('.msg-s-event-listitem');
@@ -203,12 +212,19 @@
     const sampleItems = [...items].slice(0, 5).map((el) => {
       const bodyEl = el.querySelector('.msg-s-event-listitem__body, [class*="event-listitem__body"]');
       const group = el.closest('.msg-s-message-group, [class*="message-group"]');
+      const ancestors = [];
+      let node = el;
+      for (let i = 0; i < 6 && node; i++) {
+        ancestors.push({ tag: node.tagName, className: node.className || null, ariaLabel: node.getAttribute?.('aria-label') || null });
+        node = node.parentElement;
+      }
       return {
         className: el.className,
         textPreview: (el.textContent || '').trim().slice(0, 120),
         hasBodyEl: !!bodyEl,
         bodyTextPreview: bodyEl ? (bodyEl.textContent || '').trim().slice(0, 120) : null,
-        groupClassName: group ? group.className : null
+        groupClassName: group ? group.className : null,
+        ancestors
       };
     });
     return {
@@ -332,7 +348,25 @@
     return null;
   }
 
-  /** Name of whichever inbox row LinkedIn currently marks as the open conversation — there's no separate, reliably-classed header on the thread panel itself to key off of, but the list keeps the open row visibly highlighted. Best-effort like every other LinkedIn selector here: returns '' (never throws) if no row is recognizably active, e.g. markup changed or the panel is showing something other than a single thread. Used to tag the manual "Suggest reply" draft with who it's for, so it's identifiable in the backend's LLM queue view (see LinkedinChatReplyService) instead of showing as an anonymous LINKEDIN_CHAT_REPLY entry. */
+  /** Name straight from the open thread panel's own header, independent of the inbox list's "active" highlight — the fallback below for when that highlight hasn't caught up yet (e.g. right after a background.js tab-change/navigation event fires, before LinkedIn's SPA re-renders the list) or the panel was reached without a list row ever existing. Same defensive real-selector-then-generic-fallback idiom as the rest of this file.
+   * Tries the narrow `entity-title` element first: `.msg-thread__link-to-profile` wraps the whole
+   * header lockup (name + a visually-hidden presence string like "Status is offline" + the headline
+   * subtitle below it), and reading its textContent directly pulls all three into one string — so it's
+   * only used as a fallback when the narrow title element can't be found at all. Querying the two
+   * selector groups separately (rather than one combined `querySelector` list) matters here: the wrapper
+   * is an ancestor of the title element, so a single combined selector always matches the wrapper first
+   * (document order, not selector preference) and the narrow one would never actually be picked.
+   * Stripping visually-hidden nodes from whichever element wins keeps the result to just the name. */
+  function activeLinkedInThreadHeaderName() {
+    const el = document.querySelector('.msg-entity-lockup__entity-title, [class*="entity-lockup__entity-title"]')
+      || document.querySelector('.msg-thread__link-to-profile, [class*="thread__link-to-profile"]');
+    if (!el) return '';
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll('.visually-hidden, [class*="visually-hidden"], [class*="a11y-text"]').forEach((n) => n.remove());
+    return (clone.textContent || '').trim();
+  }
+
+  /** Name of whichever inbox row LinkedIn currently marks as the open conversation, falling back to the thread panel's own header (activeLinkedInThreadHeaderName) when no row is recognizably active. Best-effort like every other LinkedIn selector here: returns '' (never throws) if neither resolves, e.g. markup changed or the panel is showing something other than a single thread. Used to tag the manual "Suggest reply" draft with who it's for, so it's identifiable in the backend's LLM queue view (see LinkedinChatReplyService) instead of showing as an anonymous LINKEDIN_CHAT_REPLY entry. */
   function activeLinkedInConversationName() {
     for (const row of findLinkedInConversationRows()) {
       const container = row.closest('li, [role="option"]') || row;
@@ -341,7 +375,7 @@
       ) || /--active\b/.test(container.className || '');
       if (isActive) return linkedInConversationRowInfo(row).name;
     }
-    return '';
+    return activeLinkedInThreadHeaderName();
   }
 
   /** Switches into the conversation's own folder if needed, then clicks its list entry — this is the "switch to the persona" step, so failing to find it (list re-rendered, snippet moved on to a newer message, account has no such item any more) is reported back as false rather than silently doing nothing. */
@@ -402,6 +436,32 @@
   }
 
   /**
+   * Read-only diagnostic twin of findLinkedInSendButton (MCP debug tool, messageType
+   * DEBUG_FIND_SEND_BUTTON): reports whether the compose box's `.closest('form, .msg-form')` scope
+   * lookup actually found a scoped ancestor or fell back to the whole `document` — the fallback matters
+   * because the inbox list on the left has its own per-row quick-reply forms/submit buttons (see
+   * scrapeAllUnreadLinkedInConversations), so a `document`-wide `querySelector('button[type="submit"]')`
+   * could silently pick one of *those* instead of the open thread's own Send button, letting
+   * sendLinkedInReply report `sent: true` off a click that never touched the intended message at all.
+   */
+  function debugFindLinkedInSendButton() {
+    const box = document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]');
+    const scopeEl = box && box.closest('form, .msg-form');
+    const scope = scopeEl || document;
+    const btn = findLinkedInSendButton();
+    return {
+      boxFound: !!box,
+      scopeFound: !!scopeEl,
+      scopeTag: scopeEl ? scopeEl.tagName : null,
+      scopeClassName: scopeEl ? scopeEl.className : null,
+      chosenButton: btn ? { text: (btn.textContent || '').trim().slice(0, 80), ariaLabel: btn.getAttribute('aria-label'), disabled: btn.disabled, outerHTMLPreview: btn.outerHTML.slice(0, 200) } : null,
+      allSubmitButtonsInDocument: [...document.querySelectorAll('button[type="submit"]')].map((el) => ({
+        text: (el.textContent || '').trim().slice(0, 60), ariaLabel: el.getAttribute('aria-label'), disabled: el.disabled
+      }))
+    };
+  }
+
+  /**
    * Inserts the reply into the open conversation's compose box and, once LinkedIn's own Send button
    * enables itself (it starts disabled until the box has content — the input event insertLinkedInReply
    * fires drives that, but its own React state update lands a beat later), clicks it. This is the one
@@ -429,16 +489,26 @@
    * tab that's already showing the conversation it just drafted for.
    */
   async function sendLinkedInReply() {
+    // The candidate may have already replied themselves (typed their own message and hit LinkedIn's own
+    // Send button) in the time between the draft being inserted and this auto-send firing — the compose
+    // box goes empty either way, so an empty-box check alone can't tell "already answered" apart from
+    // "just not ready yet", and a caller that treats both the same keeps retrying forever, repeatedly
+    // re-opening/switching this conversation. Checking the transcript's last message directly tells them
+    // apart: if it's already 'me', the candidate answered — stop, don't retry.
+    const messages = scrapeLinkedInChat();
+    if (messages.length && messages[messages.length - 1].sender === 'me') {
+      return { sent: false, alreadyAnswered: true };
+    }
     const box = await waitUntil(() =>
       document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]'));
-    if (!box || !(box.textContent || '').trim()) return false; // no box, or candidate cleared it — nothing to send
+    if (!box || !(box.textContent || '').trim()) return { sent: false, alreadyAnswered: false }; // no box, or candidate cleared it — nothing to send
     const btn = await waitUntil(() => {
       const candidate = findLinkedInSendButton();
       return candidate && !candidate.disabled ? candidate : null;
     }, 2000, 100);
-    if (!btn) return false;
+    if (!btn) return { sent: false, alreadyAnswered: false };
     btn.click();
-    return true;
+    return { sent: true, alreadyAnswered: false };
   }
 
   /**
@@ -448,7 +518,7 @@
    * timeout gets sent as-is via this, not by re-running insertAndSendLinkedInReply.
    */
   async function sendCurrentDraftInConversation(id, folder) {
-    if (!(await openLinkedInThread(id, folder))) return false;
+    if (!(await openLinkedInThread(id, folder))) return { sent: false, alreadyAnswered: false };
     return sendLinkedInReply();
   }
 
@@ -570,6 +640,10 @@
       sendResponse(debugScrapeLinkedInChat());
       return;
     }
+    if (msg.type === 'DEBUG_FIND_SEND_BUTTON') {
+      sendResponse(debugFindLinkedInSendButton());
+      return;
+    }
     if (msg.type === 'INSERT_LINKEDIN_REPLY') {
       sendResponse({ ok: insertLinkedInReply(msg.text) });
       return;
@@ -591,11 +665,11 @@
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'SEND_CURRENT_DRAFT_IN_CONVERSATION') {
-      sendCurrentDraftInConversation(msg.id, msg.folder).then((ok) => sendResponse({ ok }));
+      sendCurrentDraftInConversation(msg.id, msg.folder).then((res) => sendResponse(res));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'SEND_LINKEDIN_REPLY') {
-      sendLinkedInReply().then((ok) => sendResponse({ ok }));
+      sendLinkedInReply().then((res) => sendResponse(res));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'AGENT_READ_PAGE') {
@@ -649,4 +723,33 @@
   }
 
   document.addEventListener('change', onVacancyCheckboxChange, true);
+
+  // ---- Live message detection for an already-open, already-active LinkedIn thread ------------------
+  // background.js's managed-continuation/current-user watches (see checkManagedContinuation,
+  // checkCurrentUserConversation) only otherwise fire from a real tab-focus/navigation event
+  // (chrome.tabs.onActivated/onUpdated) — a message that arrives while the candidate is just sitting on
+  // an already-open, already-active conversation, with no tab switch and no LinkedIn SPA navigation in
+  // between, would never be seen. A MutationObserver on the page catches that case: any mutation batch
+  // that adds something matching the same event-listitem selector scrapeLinkedInChat itself uses is
+  // treated as "a new message might have landed" and reported to background.js, debounced so a burst of
+  // LinkedIn's own DOM churn (typing indicators, read receipts, etc.) collapses into one notification.
+  // Gated to linkedin.com so every other page this content script runs on (matches: <all_urls>) pays
+  // nothing for it; the location.pathname check inside the callback then narrows further to an actual
+  // messaging thread, since LinkedIn's SPA navigation doesn't reload this script between pages.
+  if (location.hostname.endsWith('linkedin.com')) {
+    let mutationDebounce = null;
+    const messageObserver = new MutationObserver((mutations) => {
+      if (!/\/messaging\/thread\//.test(location.pathname)) return;
+      const touchedMessage = mutations.some((m) => [...m.addedNodes].some((n) =>
+        n.nodeType === Node.ELEMENT_NODE &&
+        (n.matches?.('.msg-s-event-listitem, [class*="event-listitem"]') ||
+          n.querySelector?.('.msg-s-event-listitem, [class*="event-listitem"]'))));
+      if (!touchedMessage) return;
+      clearTimeout(mutationDebounce);
+      mutationDebounce = setTimeout(() => {
+        chrome.runtime.sendMessage({ type: 'LINKEDIN_THREAD_MUTATED' }).catch(() => {});
+      }, 800);
+    });
+    messageObserver.observe(document.body, { childList: true, subtree: true });
+  }
 })();

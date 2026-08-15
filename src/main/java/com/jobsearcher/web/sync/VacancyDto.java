@@ -9,6 +9,7 @@ public class VacancyDto {
     private List<String> locations;
     private String salary;
     private String source;
+    private String subSource;
     private String url;
     private List<String> skills;
     private String discoveredAt;
@@ -39,6 +40,8 @@ public class VacancyDto {
     public void setSalary(String salary) { this.salary = salary; }
     public String getSource() { return source; }
     public void setSource(String source) { this.source = source; }
+    public String getSubSource() { return subSource; }
+    public void setSubSource(String subSource) { this.subSource = subSource; }
     public String getUrl() { return url; }
     public void setUrl(String url) { this.url = url; }
     public List<String> getSkills() { return skills; }

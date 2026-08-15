@@ -54,7 +54,7 @@ public class LinkedinReadyDraft {
     @Column(name = "inserted_at", nullable = false)
     private LocalDateTime insertedAt;
 
-    /** Set true by the webapp or Android's Notification tab ("Send" tap) — the candidate's own instruction to send now, whatever the extension's own auto-send timeout is doing. */
+    /** Set true by the webapp or Android's LinkedIn Notifications tab ("Send" tap) — the candidate's own instruction to send now, whatever the extension's own auto-send timeout is doing. */
     @Column(name = "approved_for_send", nullable = false)
     private boolean approvedForSend;
 
@@ -71,6 +71,41 @@ public class LinkedinReadyDraft {
     @Column(name = "sent_at")
     private LocalDateTime sentAt;
 
+    /** Swiped away on Android's merged LinkedIn Notifications tab — hides it from that history mirror going forward without touching the actual send workflow above. */
+    @Column(name = "dismissed", nullable = false)
+    private boolean dismissed;
+
+    @Column(name = "dismissed_at")
+    private LocalDateTime dismissedAt;
+
+    /**
+     * True while this row is a question awaiting the candidate's own input, not yet a sendable
+     * draft — created by {@link com.jobsearcher.service.LinkedinChatReplyService} when an
+     * <em>unattended</em> request (the Chrome extension's Auto-Check inbox scan, run while nobody's
+     * expected to be at the laptop to answer live in the side panel) comes back {@code confident=false}.
+     * {@link #replyText} is blank and unused while this is true; {@link #interpretation} is what the
+     * Android LinkedIn Notifications tab shows instead, with a free-text answer box in place of the
+     * normal edit-the-draft box. Once the candidate answers ({@code .../ready-drafts/{id}/answer}),
+     * this same row is updated in place (not replaced) to {@code needsAnswer=false},
+     * {@code confident=true}, and a real {@link #replyText} — "changes shape" exactly like every other
+     * row-state transition here, it just starts from a question instead of straight from a draft.
+     */
+    @Column(name = "needs_answer", nullable = false)
+    private boolean needsAnswer;
+
+    /** Set only alongside {@link #needsAnswer}: the model's one-sentence, plain-language summary of what's actually being asked, so the candidate can answer without re-reading the whole conversation. */
+    @Column(name = "interpretation", columnDefinition = "TEXT")
+    private String interpretation;
+
+    /**
+     * The scraped conversation transcript (same shape {@code LinkedinChatReplyService} was originally
+     * given), stashed only for a {@link #needsAnswer} row — re-drafting once the candidate answers
+     * happens entirely server-side (Android has no access to the LinkedIn page to re-scrape), so the
+     * transcript has to be durable here rather than re-fetched.
+     */
+    @Column(name = "messages_json", columnDefinition = "TEXT")
+    private String messagesJson;
+
     protected LinkedinReadyDraft() {}
 
     public LinkedinReadyDraft(String threadId, String threadUrl, String contactName, String folder,
@@ -82,6 +117,16 @@ public class LinkedinReadyDraft {
         this.replyText = replyText;
         this.confident = confident;
         this.insertedAt = LocalDateTime.now();
+    }
+
+    /** Factory for a {@link #needsAnswer} row — see that field's Javadoc. {@code replyText} starts blank; {@link #confident} starts false since nothing sendable exists yet. */
+    public static LinkedinReadyDraft question(String threadId, String threadUrl, String contactName, String folder,
+                                               String interpretation, String messagesJson) {
+        LinkedinReadyDraft draft = new LinkedinReadyDraft(threadId, threadUrl, contactName, folder, "", false);
+        draft.needsAnswer = true;
+        draft.interpretation = interpretation;
+        draft.messagesJson = messagesJson;
+        return draft;
     }
 
     public Long getId() { return id; }
@@ -115,8 +160,29 @@ public class LinkedinReadyDraft {
     public LocalDateTime getSentAt() { return sentAt; }
     public void setSentAt(LocalDateTime sentAt) { this.sentAt = sentAt; }
 
+    public boolean isDismissed() { return dismissed; }
+    public void setDismissed(boolean dismissed) { this.dismissed = dismissed; }
+
+    public LocalDateTime getDismissedAt() { return dismissedAt; }
+    public void setDismissedAt(LocalDateTime dismissedAt) { this.dismissedAt = dismissedAt; }
+
+    public boolean isNeedsAnswer() { return needsAnswer; }
+
+    public String getInterpretation() { return interpretation; }
+
+    public String getMessagesJson() { return messagesJson; }
+
     /** Text to actually send: the candidate's edit if they made one, otherwise the model's original draft. */
     public String textToSend() {
         return (approvedText != null && !approvedText.isBlank()) ? approvedText : replyText;
+    }
+
+    /** The candidate answered a {@link #needsAnswer} question — the model's own rephrased reply resolves this same row in place, "changing shape" from a question to a normal ready-to-send draft rather than leaving a stale question row behind a brand-new one. */
+    public void resolveQuestion(String replyText) {
+        this.replyText = replyText;
+        this.confident = true;
+        this.needsAnswer = false;
+        this.interpretation = null;
+        this.insertedAt = LocalDateTime.now();
     }
 }

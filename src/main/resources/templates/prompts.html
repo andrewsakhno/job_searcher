@@ -372,6 +372,17 @@
                        id="linkedinAutoSendTimeoutSeconds">
                 <div class="form-text">Checked on the extension's existing 1-minute draft-poll tick, so the actual delay may run up to a minute longer than this value.</div>
             </div>
+            <div class="mb-3">
+                <label for="linkedinManagedStaleHours" class="form-label">Managed contact staleness (hours)</label>
+                <input type="number" min="1" step="1" class="form-control" style="max-width: 160px"
+                       id="linkedinManagedStaleHours">
+                <div class="form-text">
+                    Once a contact has been Started, replies keep drafting/inserting automatically without the
+                    Start button — but only while the thread stays active. If this many hours pass with no new
+                    message on either side, the Start button reappears for that thread and a fresh click is
+                    needed to resume; the contact itself stays in the managed list, it just stops auto-continuing.
+                </div>
+            </div>
             <button id="saveLinkedinChatSettingsBtn" class="btn btn-success">
                 <span id="saveLinkedinChatSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
                 Сохранить
@@ -385,7 +396,7 @@
             <h5 class="card-title">LinkedIn Chat Reply — Android push notifications</h5>
             <p class="text-muted small">
                 As soon as the model drafts a confident reply, the phone gets a push notification opening the
-                Android app's Notification tab, where the draft can be edited and sent immediately — the
+                Android app's LinkedIn Notifications tab, where the draft can be edited and sent immediately — the
                 extension picks up the approval and clicks Send in the browser.
             </p>
             <div class="mb-3">

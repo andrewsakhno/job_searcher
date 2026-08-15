@@ -93,6 +93,53 @@ public class PushNotificationService {
         }
     }
 
+    /**
+     * Fire-and-forget counterpart to {@link #notifyLinkedinDraftReady} for a {@link LinkedinReadyDraft}
+     * that came back low-confidence from an <em>unattended</em> (Auto-Check) request — see
+     * {@link LinkedinReadyDraft#isNeedsAnswer()}. Same {@code draftId}/tap-target data shape as a ready
+     * draft (Android's {@code FcmService} opens the same LinkedIn Notifications tab row either way, it
+     * just renders in its question shape instead of its actionable-draft shape), only the title/body
+     * differ, and the data {@code type} tells the app which copy to show without needing the
+     * notification payload's own title/body round-tripped back.
+     */
+    public void notifyLinkedinQuestionPending(LinkedinReadyDraft question) {
+        String token = deviceToken();
+        if (token == null) {
+            log.debug("No Android FCM token registered, skipping push for LinkedIn question {}", question.getId());
+            return;
+        }
+        FirebaseMessaging messaging = resolveMessaging();
+        if (messaging == null) {
+            return;
+        }
+
+        String contact = question.getContactName();
+        String title = (contact == null || contact.isBlank())
+                ? "LinkedIn — needs your answer"
+                : contact + " asked something — needs your answer";
+        String body = preview(question.getInterpretation());
+
+        Message message = Message.builder()
+                .setToken(token)
+                .setNotification(Notification.builder().setTitle(title).setBody(body).build())
+                .putData("type", "linkedin_pending_question")
+                .putData("draftId", String.valueOf(question.getId()))
+                .build();
+
+        try {
+            messaging.send(message);
+        } catch (FirebaseMessagingException e) {
+            if (e.getMessagingErrorCode() == MessagingErrorCode.UNREGISTERED) {
+                log.info("Android FCM token is stale (app reinstalled/uninstalled) — clearing it");
+                jsPropertyManager.save(new JsProperty(DEVICE_TOKEN_KEY, ""));
+            } else {
+                log.error("Failed to send FCM push for LinkedIn question {}: {}", question.getId(), e.getMessage());
+            }
+        } catch (Exception e) {
+            log.error("Failed to send FCM push for LinkedIn question {}", question.getId(), e);
+        }
+    }
+
     private String deviceToken() {
         return jsPropertyManager.findById(DEVICE_TOKEN_KEY)
                 .map(JsProperty::getValue)

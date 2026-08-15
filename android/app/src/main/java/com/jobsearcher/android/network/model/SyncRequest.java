@@ -14,4 +14,5 @@ public class SyncRequest {
     @SerializedName("acknowledgedVacancyJobIds") public List<String> acknowledgedVacancyJobIds;
     @SerializedName("knowledgeBankResolutions")  public List<KnowledgeBankResolutionDto> knowledgeBankResolutions;
     @SerializedName("knowledgeBankInterviews")   public List<KnowledgeBankInterviewDto> knowledgeBankInterviews;
+    @SerializedName("linkedinNotificationDismissals") public List<Long> linkedinNotificationDismissals;
 }

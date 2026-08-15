@@ -10,6 +10,7 @@ public class VacancyDto {
     @SerializedName("locations")   public List<String> locations;
     @SerializedName("salary")      public String salary;
     @SerializedName("source")      public String source;
+    @SerializedName("subSource")   public String subSource;
     @SerializedName("url")         public String url;
     @SerializedName("skills")      public List<String> skills;
     @SerializedName("discoveredAt")    public String discoveredAt;

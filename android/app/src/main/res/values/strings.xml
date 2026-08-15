@@ -21,18 +21,27 @@
     <string name="nav_filters">Filters</string>
     <string name="nav_notes">Notes</string>
     <string name="nav_applications">Applications</string>
-    <string name="nav_notifications">Notification</string>
     <string name="nav_linkedin_notifications">LinkedIn Notifications</string>
     <string name="nav_ai_assistant">AI Assistant</string>
     <string name="nav_settings">Settings</string>
     <string name="nav_menu_desc">Menu</string>
 
-    <string name="notifications_empty">No LinkedIn replies waiting to be sent right now.</string>
     <string name="notification_unknown_contact">LinkedIn draft</string>
     <string name="notification_send">Send</string>
     <string name="notification_sending">Sending…</string>
     <string name="notification_low_confidence">Model was not fully confident — review before sending</string>
     <string name="notification_send_failed">Could not reach the webapp — try again</string>
+    <string name="notification_answer">Answer</string>
+    <string name="notification_answer_hint">Type your answer…</string>
+
+    <string name="linkedin_agent_status_title">Agent status</string>
+    <string name="linkedin_agent_status_idle">Idle</string>
+    <string name="linkedin_agent_status_started">Drafting…</string>
+    <string name="linkedin_agent_status_drafted">Draft ready</string>
+    <string name="linkedin_agent_status_needs_input">Needs your input</string>
+    <string name="linkedin_agent_status_sent">Sent</string>
+    <string name="linkedin_agent_status_error">Error</string>
+    <string name="linkedin_agent_status_offline">Not connected to webapp — live status paused</string>
 
     <string name="linkedin_notifications_empty">No LinkedIn assistant messages yet.</string>
     <string name="linkedin_notification_sent">Sent</string>

@@ -50,30 +50,38 @@ public class VacancyDescriptionRefresher {
             break;
         }
 
-        if (job.getDescription() == null || job.getDescription().isBlank()) {
-            job = refreshFromOriginSite(job, url, primary);
-        }
+        job = refreshFromOriginSite(job, url, primary);
         return job;
     }
 
     /**
-     * Some aggregators (e.g. FreeHire) surface a job whose own API has no description text, even
-     * though the URL points to a site this app scrapes directly and has full content for (e.g.
-     * NoFluffJobs). When the job's own scraper leaves the description blank, try any other
-     * registered scraper that recognizes the URL ({@link JobScraper#supportsUrl}) and borrow its
-     * description — only the description, so the job's jobId/source/title stay as discovered.
+     * Some aggregators (e.g. FreeHire) surface a job whose own API has no description text, and/or
+     * whose own {@code skills} tags are a thin generic list (e.g. just "ai, api, c, cpp"), even
+     * though the URL points to a site this app scrapes directly and has richer data for (e.g.
+     * NoFluffJobs' structured must-have/nice-to-have/language requirements — see
+     * {@code NoFluffJobsScraperService#parseSkills}). Tries any other registered scraper that
+     * recognizes the URL ({@link JobScraper#supportsUrl}): fills in the description only if the
+     * job's own is blank, and always unions in any origin skill tags the job doesn't already have
+     * ({@link com.jobsearcher.manager.JobPostingManager#mergeOriginSkills}) — so aggregator-sourced
+     * "must have"s that never made it into the aggregator's own tag list still surface. jobId/
+     * source/title stay as discovered either way.
      */
     private JobPosting refreshFromOriginSite(JobPosting job, String url, JobScraper exclude) {
+        boolean needsDescription = job.getDescription() == null || job.getDescription().isBlank();
         for (JobScraper scraper : scrapers) {
             if (scraper == exclude || !scraper.supportsUrl(url)) continue;
             try {
                 var fresh = scraper.fetchSingleJob(job.getJobId(), url);
-                if (fresh.isPresent() && fresh.get().getDescription() != null && !fresh.get().getDescription().isBlank()) {
-                    job.setDescription(fresh.get().getDescription());
-                    return jobPostingManager.save(job);
+                if (fresh.isEmpty()) break;
+                JobPosting origin = fresh.get();
+
+                if (needsDescription && origin.getDescription() != null && !origin.getDescription().isBlank()) {
+                    job.setDescription(origin.getDescription());
+                    job = jobPostingManager.save(job);
                 }
+                job = jobPostingManager.mergeOriginSkills(job, origin.getSkills());
             } catch (Exception e) {
-                log.warn("Origin-site description fallback failed for jobId={} via {}: {}",
+                log.warn("Origin-site refresh failed for jobId={} via {}: {}",
                         job.getJobId(), scraper.getName(), e.getMessage());
             }
             break;

@@ -21,7 +21,7 @@
   <div id="agentModePanel" class="agent-mode-panel">
     <label class="agent-mode-option">
       <input type="radio" name="agentMode" id="agentModeAuto" value="auto">
-      <span>Auto mode — scan and reply to all unanswered messages</span>
+      <span>Auto mode — scan and reply to all unanswered messages; Start/managed-contact replies auto-send after 1 minute</span>
     </label>
     <label class="agent-mode-option">
       <input type="radio" name="agentMode" id="agentModeCurrentUser" value="currentUser">
@@ -39,6 +39,7 @@
       <button id="agentStartBtn" class="apply-btn">Start</button>
       <button id="agentStopBtn" style="display:none">Stop</button>
     </div>
+    <div class="status">Once you click Start for a contact, it's remembered — replies keep drafting automatically without pressing Start again, and auto-send unless "Manual" is selected above.</div>
     <div id="agentStatus" class="status"></div>
     <div id="agentConfirmWrap" class="agent-confirm" style="display:none">
       <div id="agentConfirmText"></div>
@@ -76,7 +77,6 @@
       <button id="linkedinIntervalSaveBtn">Save</button>
     </div>
     <div id="linkedinIntervalStatus" class="status"></div>
-    <div id="linkedinAutoDraftsList"></div>
   </div>
 
   <div class="row" style="display:none">
@@ -89,12 +89,12 @@
     <button id="flowStartBtn" class="apply-btn">Start processing</button>
   </div>
 
-  <div class="row cv-attachment-row">
+  <div class="row cv-attachment-row" style="display:none">
     <span id="cvStatus" class="status"></span>
     <button id="cvActionBtn" class="cv-btn" style="display:none"></button>
   </div>
 
-  <button id="pickBtn" class="pick-btn">Pick field on page</button>
+  <button id="pickBtn" class="pick-btn" style="display:none">Pick field on page</button>
 
   <div id="pickPanel" class="pick-panel" style="display:none">
     <div id="pickHint" class="pick-hint"></div>

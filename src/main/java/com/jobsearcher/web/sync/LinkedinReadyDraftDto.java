@@ -12,6 +12,8 @@ public class LinkedinReadyDraftDto {
     private boolean approvedForSend;
     private boolean sent;
     private String sentAt;
+    private boolean needsAnswer;
+    private String interpretation;
 
     public LinkedinReadyDraftDto() {}
 
@@ -37,4 +39,8 @@ public class LinkedinReadyDraftDto {
     public void setSent(boolean sent) { this.sent = sent; }
     public String getSentAt() { return sentAt; }
     public void setSentAt(String sentAt) { this.sentAt = sentAt; }
+    public boolean isNeedsAnswer() { return needsAnswer; }
+    public void setNeedsAnswer(boolean needsAnswer) { this.needsAnswer = needsAnswer; }
+    public String getInterpretation() { return interpretation; }
+    public void setInterpretation(String interpretation) { this.interpretation = interpretation; }
 }

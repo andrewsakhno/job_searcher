@@ -34,8 +34,10 @@ public class SyncResponse {
     @SerializedName("kbQuizPrompt") public String kbQuizPrompt;
     /** Full current DRAFT/IN_PROGRESS/GAP/LEARNT queue (not a delta) for the AI Assistant tab. */
     @SerializedName("knowledgeBankDrafts") public List<KnowledgeBankEntryDto> knowledgeBankDrafts;
-    /** Full current not-yet-sent LinkedIn reply drafts (not a delta) for the Notification tab. */
-    @SerializedName("linkedinReadyDrafts") public List<LinkedinReadyDraftDto> linkedinReadyDrafts;
-    /** Full history (not a delta) of every LinkedIn ready draft ever created, newest first, for the LinkedIn Notifications tab. */
+    /**
+     * Full current state (not a delta) of every non-dismissed LinkedIn ready draft ever created,
+     * newest first — backs the single merged LinkedIn Notifications tab (still-pending rows get
+     * Send/edit controls, actioned/sent rows render read-only).
+     */
     @SerializedName("linkedinNotifications") public List<LinkedinReadyDraftDto> linkedinNotifications;
 }

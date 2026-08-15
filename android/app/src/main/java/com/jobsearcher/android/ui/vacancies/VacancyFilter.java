@@ -20,6 +20,8 @@ import java.util.List;
  * <ul>
  *   <li><b>non-preferred</b> entry → WHERE exclusion; <b>preferred</b> entry → sort boost only.</li>
  *   <li>companies: exclude job whose company equals an excluded value.</li>
+ *   <li>subSources: exclude job whose subSource equals an excluded value (no management UI on
+ *       Android — entries only arrive via sync from the webapp's "Sub-sources" filter).</li>
  *   <li>locations: exclude job only if ALL its location tokens are excluded.</li>
  *   <li>titles: exclude job whose title contains an excluded value (substring, case-insensitive).</li>
  *   <li>skills: exclude job that has an excluded skill token (exact, case-insensitive).</li>
@@ -65,7 +67,7 @@ public final class VacancyFilter {
 
         boolean anyMarked = out.stream().anyMatch(v -> Boolean.TRUE.equals(v.marked));
         boolean hasBoost = anyMarked || !f.prefCompanies.isEmpty() || !f.prefLocations.isEmpty()
-                || !f.prefTitles.isEmpty() || !f.prefSkills.isEmpty();
+                || !f.prefTitles.isEmpty() || !f.prefSkills.isEmpty() || !f.prefSubSources.isEmpty();
 
         LocalDateTime now = LocalDateTime.now();
         Comparator<VacancyEntity> byDateDesc = Comparator.comparing(
@@ -88,6 +90,10 @@ public final class VacancyFilter {
 
         // companies (exclude)
         if (v.company != null && f.excCompanies.contains(v.company)) return true;
+
+        // subSources (exclude — mirrors VacancySpecService: subSource is null for every non-FreeHire
+        // row, and a null subSource must never be excluded, only a matching non-null one)
+        if (v.subSource != null && f.excSubSources.contains(v.subSource)) return true;
 
         // sources (include-only)
         if (!f.includeSources.isEmpty() && (v.source == null || !f.includeSources.contains(v.source))) return true;
@@ -137,6 +143,7 @@ public final class VacancyFilter {
 
     private static boolean isPreferredMatch(VacancyEntity v, VacancyAdapter.FilterContext f) {
         if (v.company != null && f.prefCompanies.contains(v.company)) return true;
+        if (v.subSource != null && f.prefSubSources.contains(v.subSource)) return true;
         if (!f.prefLocations.isEmpty()) {
             for (String loc : tokens(v.locations)) {
                 if (f.prefLocations.contains(loc)) return true;

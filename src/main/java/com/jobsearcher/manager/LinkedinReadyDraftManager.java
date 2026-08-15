@@ -25,15 +25,36 @@ public class LinkedinReadyDraftManager {
         return repository.save(new LinkedinReadyDraft(threadId, threadUrl, contactName, folder, replyText, confident));
     }
 
+    /** See {@link LinkedinReadyDraft#question}. */
+    @Transactional
+    public LinkedinReadyDraft createQuestion(String threadId, String threadUrl, String contactName, String folder,
+                                              String interpretation, String messagesJson) {
+        return repository.save(LinkedinReadyDraft.question(threadId, threadUrl, contactName, folder, interpretation, messagesJson));
+    }
+
+    /** The candidate answered a {@link LinkedinReadyDraft#isNeedsAnswer()} question — see {@link LinkedinReadyDraft#resolveQuestion}. Empty if {@code id} doesn't exist or was already resolved/isn't a question. */
+    @Transactional
+    public Optional<LinkedinReadyDraft> resolveQuestion(Long id, String replyText) {
+        return repository.findById(id).filter(LinkedinReadyDraft::isNeedsAnswer).map(draft -> {
+            draft.resolveQuestion(replyText);
+            return repository.save(draft);
+        });
+    }
+
     @Transactional(readOnly = true)
     public List<LinkedinReadyDraft> findNotSent() {
         return repository.findBySentFalseOrderByInsertedAtAsc();
     }
 
-    /** Full history (every draft ever created), newest first — backs the Android LinkedIn Notifications tab. */
+    @Transactional(readOnly = true)
+    public Optional<LinkedinReadyDraft> findById(Long id) {
+        return repository.findById(id);
+    }
+
+    /** Full history (every non-dismissed draft ever created), newest first — backs the Android LinkedIn Notifications tab. */
     @Transactional(readOnly = true)
     public List<LinkedinReadyDraft> findHistory() {
-        return repository.findAllByOrderByInsertedAtDesc();
+        return repository.findByDismissedFalseOrderByInsertedAtDesc();
     }
 
     /** What the extension's poll (fast side-panel loop + the 1-min fallback alarm) looks for. */
@@ -42,7 +63,7 @@ public class LinkedinReadyDraftManager {
         return repository.findByApprovedForSendTrueAndSentFalse();
     }
 
-    /** The candidate hit "Send" — from the webapp or the Android Notification tab, {@code editedText} null/blank if unchanged. */
+    /** The candidate hit "Send" — from the webapp or the Android LinkedIn Notifications tab, {@code editedText} null/blank if unchanged. */
     @Transactional
     public Optional<LinkedinReadyDraft> approveSend(Long id, String editedText) {
         return repository.findById(id).map(draft -> {
@@ -62,6 +83,16 @@ public class LinkedinReadyDraftManager {
             draft.setSent(true);
             draft.setSentAt(LocalDateTime.now());
             return repository.save(draft);
+        });
+    }
+
+    /** Swiped away on Android's merged LinkedIn Notifications tab — hides it from {@link #findHistory()} going forward; doesn't touch the send workflow. */
+    @Transactional
+    public void dismiss(Long id) {
+        repository.findById(id).ifPresent(draft -> {
+            draft.setDismissed(true);
+            draft.setDismissedAt(LocalDateTime.now());
+            repository.save(draft);
         });
     }
 }

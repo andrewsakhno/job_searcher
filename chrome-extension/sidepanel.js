@@ -81,7 +81,6 @@ const webappConnectionDot = document.getElementById('webappConnectionDot');
 const linkedinIntervalInput = document.getElementById('linkedinIntervalInput');
 const linkedinIntervalSaveBtn = document.getElementById('linkedinIntervalSaveBtn');
 const linkedinIntervalStatus = document.getElementById('linkedinIntervalStatus');
-const linkedinAutoDraftsList = document.getElementById('linkedinAutoDraftsList');
 const linkedinNextCheckTimer = document.getElementById('linkedinNextCheckTimer');
 const linkedinForceCheckBtn = document.getElementById('linkedinForceCheckBtn');
 const agentModeRadios = document.querySelectorAll('input[name="agentMode"]');
@@ -203,13 +202,35 @@ async function pollDebugCommand() {
   }
   let result;
   try {
-    if (command.type === 'SCRAPE_LINKEDIN_CHAT_DEBUG') {
-      const tab = await getActiveTab();
-      result = tab?.id
-          ? await chrome.tabs.sendMessage(tab.id, { type: 'DEBUG_SCRAPE_LINKEDIN_CHAT' })
-          : { error: 'no active tab' };
+    if (command.type === 'DEBUG_STORAGE_GET') {
+      // Read-only: chrome.storage.local is shared across every extension context (background.js,
+      // sidepanel.js, content scripts) — no need to relay through a tab at all. Exists so background.js's
+      // own in-memory-adjacent state (linkedinReadyDrafts, linkedinManualPendingDrafts, agentMode, ...)
+      // can be inspected directly instead of guessing from behavior alone. `payload.keys` is either a
+      // single key, an array of keys, or omitted for the full store.
+      result = await chrome.storage.local.get(command.payload?.keys ?? null);
+    } else if (command.type === 'DEBUG_STORAGE_SET') {
+      // Write counterpart, same shared-storage reasoning as above — `payload.entries` is a plain
+      // {key: value} map overwriting each named top-level key wholesale (chrome.storage.local.set
+      // semantics: only the listed keys are touched, everything else untouched). Exists to manually
+      // recover a stuck dedup counter (e.g. linkedinManagedSeenCounts left pointing at a message count
+      // whose draft request actually failed, before the fix that stopped writing it early) without
+      // needing a throwaway extra test message just to nudge the state forward.
+      const entries = command.payload?.entries || {};
+      await chrome.storage.local.set(entries);
+      result = { ok: true, wrote: Object.keys(entries) };
     } else {
-      result = { error: 'unknown command type: ' + command.type };
+      const tab = await getActiveTab();
+      if (!tab?.id) {
+        result = { error: 'no active tab' };
+      } else if (command.type === 'SCRAPE_LINKEDIN_CHAT_DEBUG') {
+        result = await chrome.tabs.sendMessage(tab.id, { type: 'DEBUG_SCRAPE_LINKEDIN_CHAT' });
+      } else {
+        // Generic relay (linkedin_debug_action MCP tool): command.type is itself a content.js runtime
+        // message type (e.g. SEND_LINKEDIN_REPLY, INSERT_LINKEDIN_REPLY), command.payload its extra
+        // fields — forwarded verbatim so a new debug action never needs a change on this side.
+        result = await chrome.tabs.sendMessage(tab.id, { type: command.type, ...(command.payload || {}) });
+      }
     }
   } catch (e) {
     result = { error: e.message };
@@ -263,60 +284,6 @@ async function saveLinkedinCheckInterval() {
   } catch (e) {
     linkedinIntervalStatus.textContent = 'Save failed: ' + e.message;
   }
-}
-
-/** Renders the replies background.js auto-drafted for unread conversations found on its last periodic check (background.js's runLinkedinCheck/pollPendingLinkedinDrafts) — each conversation only ever produces one draft per install (dedup keyed by thread URL), so a dismissed or inserted draft won't reappear. */
-async function loadLinkedinAutoDrafts() {
-  const response = await chrome.runtime.sendMessage({ type: 'GET_LINKEDIN_AUTO_DRAFTS' });
-  const drafts = response?.drafts || [];
-  linkedinAutoDraftsList.innerHTML = '';
-  drafts.forEach((d) => {
-    const card = document.createElement('div');
-    card.className = 'linkedin-auto-draft';
-
-    const name = document.createElement('div');
-    name.className = 'block-label';
-    if (d.recovered) {
-      // Finished behind background.js's linkedinDraftPoll alarm after the panel that requested it
-      // (draftLinkedinReply) had already given up watching — the dot is the only sign this draft took
-      // the slow path instead of coming back live.
-      const dot = document.createElement('span');
-      dot.className = 'linkedin-auto-draft-dot';
-      dot.title = 'Finished in the background after the original request timed out';
-      name.appendChild(dot);
-    }
-    const label = document.createElement('span');
-    label.textContent = d.sent
-      ? `${d.name} — sent automatically`
-      : d.inserted ? `${d.name} — inserted into chat, awaiting Send` : d.name;
-    name.appendChild(label);
-
-    const reply = document.createElement('div');
-    reply.className = 'block-value';
-    reply.textContent = d.reply;
-
-    const row = document.createElement('div');
-    row.className = 'row';
-
-    const copyBtn = document.createElement('button');
-    copyBtn.textContent = 'Copy';
-    copyBtn.onclick = () => navigator.clipboard.writeText(d.reply);
-
-    const openBtn = document.createElement('button');
-    openBtn.textContent = 'Open conversation';
-    openBtn.onclick = () => chrome.tabs.create({ url: d.conversationId });
-
-    const dismissBtn = document.createElement('button');
-    dismissBtn.textContent = 'Dismiss';
-    dismissBtn.onclick = async () => {
-      await chrome.runtime.sendMessage({ type: 'DISMISS_LINKEDIN_DRAFT', id: d.id });
-      loadLinkedinAutoDrafts();
-    };
-
-    row.append(copyBtn, openBtn, dismissBtn);
-    card.append(name, reply, row);
-    linkedinAutoDraftsList.appendChild(card);
-  });
 }
 
 // Countdown to the alarm's next tick. scheduledTime comes straight from chrome.alarms (background.js's
@@ -388,7 +355,6 @@ linkedinForceCheckBtn.onclick = async () => {
   linkedinForceCheckBtn.disabled = true;
   try {
     await chrome.runtime.sendMessage({ type: 'FORCE_LINKEDIN_CHECK' });
-    await loadLinkedinAutoDrafts();
     await refreshLinkedinCountdown();
   } finally {
     linkedinForceCheckBtn.disabled = false;
@@ -396,14 +362,14 @@ linkedinForceCheckBtn.onclick = async () => {
 };
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'LINKEDIN_DRAFTS_UPDATED') {
-    loadLinkedinAutoDrafts();
     refreshLinkedinCountdown();
+    refreshManagedAutoSendCountdown();
   }
 });
 
 loadLinkedinCheckInterval();
-loadLinkedinAutoDrafts();
 refreshLinkedinCountdown();
+refreshManagedAutoSendCountdown();
 
 // ---- Agent mode --------------------------------------------------------------------------------------
 // Which of the three LinkedIn-reply mechanisms is armed: 'auto' (background.js's periodic inbox scan,
@@ -434,6 +400,14 @@ agentModeRadios.forEach((radio) => {
     // Only 'currentUser' promises auto-send (see sidepanel.html) — switching away from it mid-countdown
     // must not send behind the candidate's back.
     if (radio.value !== 'currentUser') cancelAutoSendCountdown();
+    // Switching to 'manual' must also call off an already-queued background (managedAutoSend) send —
+    // its own autoSend flag was fixed at draft-request time (agentMode !== 'manual'), so without this it
+    // would still fire on background.js's next tick even though the candidate just picked "manual".
+    if (radio.value === 'manual' && managedAutoSendPending) {
+      chrome.runtime.sendMessage({ type: 'CANCEL_MANAGED_AUTO_SEND', id: managedAutoSendPending.id }).catch(() => {});
+      stopManagedAutoSendCountdown();
+      agentAutoSendWrap.style.display = 'none';
+    }
   };
 });
 
@@ -546,6 +520,27 @@ async function checkLinkedinConversationChanged() {
   agentStatus.textContent = 'Conversation changed — click Start again to draft a reply for this person';
 }
 
+/** Hides the Start button once this thread is on the webapp's managed list (background.js's checkManagedContinuation takes over from here on); shows it again for any other conversation. Called on every tab-change hook alongside checkLinkedinConversationChanged, and pushed live via LINKEDIN_MANAGED_STATUS whenever background.js's own tab-focus handling resolves it first. */
+async function refreshManagedStartVisibility(tab) {
+  tab = tab || await getActiveTab();
+  if (!tab?.url || !isLinkedinConversationUrl(tab.url)) {
+    agentStartBtn.style.display = '';
+    return;
+  }
+  const threadId = linkedinThreadId(tab.url);
+  if (!threadId) {
+    agentStartBtn.style.display = '';
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/managed?threadId=${encodeURIComponent(threadId)}`);
+    const data = res.ok ? await res.json() : { managed: false };
+    agentStartBtn.style.display = data.managed ? 'none' : '';
+  } catch (e) {
+    agentStartBtn.style.display = '';
+  }
+}
+
 // ---- "Current user" mode auto-send countdown ---------------------------------------------------
 // Only the 'currentUser' mode label promises auto-send ("Manual" explicitly promises "review, hit Send
 // yourself" — see sidepanel.html). Once a confident reply lands in the compose box (see
@@ -594,14 +589,18 @@ async function tickAutoSendCountdown() {
   }
   const tabId = autoSendTabId;
   cancelAutoSendCountdown();
-  const result = await chrome.tabs.sendMessage(tabId, { type: 'SEND_LINKEDIN_REPLY' }).catch(() => ({ ok: false }));
-  agentStatus.textContent = result?.ok
+  const result = await chrome.tabs.sendMessage(tabId, { type: 'SEND_LINKEDIN_REPLY' })
+    .catch(() => ({ sent: false, alreadyAnswered: false }));
+  agentStatus.textContent = result?.sent
     ? 'Reply sent'
-    : 'Auto-send timer elapsed, but could not find the Send button — send it yourself';
+    : result?.alreadyAnswered
+      ? 'You already replied — auto-send skipped'
+      : 'Auto-send timer elapsed, but could not find the Send button — send it yourself';
 }
 
 function startAutoSendCountdown(tabId, threadId) {
   cancelAutoSendCountdown();
+  stopManagedAutoSendCountdown(); // this widget can only show one countdown at a time
   autoSendTabId = tabId;
   autoSendThreadId = threadId;
   autoSendDeadline = Date.now() + AUTO_SEND_DELAY_MS;
@@ -611,9 +610,96 @@ function startAutoSendCountdown(tabId, threadId) {
 }
 
 agentCancelSendBtn.onclick = () => {
+  if (managedAutoSendPending) {
+    chrome.runtime.sendMessage({ type: 'CANCEL_MANAGED_AUTO_SEND', id: managedAutoSendPending.id }).catch(() => {});
+    stopManagedAutoSendCountdown();
+    agentAutoSendWrap.style.display = 'none';
+    agentStatus.textContent = 'Auto-send cancelled — review and hit Send yourself';
+    return;
+  }
   cancelAutoSendCountdown();
   agentStatus.textContent = 'Auto-send cancelled — review and hit Send yourself';
 };
+
+// ---- Background-driven ("Current user"/managed) auto-send countdown ----------------------------------
+// Counterpart to the widget above, but for a reply background.js drafted and inserted entirely on its
+// own (checkManagedContinuation/checkCurrentUserConversation, e.g. while this panel was showing a
+// different tab or the Browser Agent section wasn't touched at all) rather than via the Start button —
+// see processLinkedinAutoSend's managedAutoSend/sendAt handling. Reuses the exact same wrap/text/cancel
+// elements as startAutoSendCountdown above (mutually exclusive — see the stop calls on both sides), the
+// only difference is this one never sends anything itself: background.js's own 1-minute alarm tick does
+// that once `sendAt` elapses, this is purely a display + CANCEL_MANAGED_AUTO_SEND trigger. Tracked by the
+// ready-draft's own id, not tabId, since the drafting tab and whatever tab is active in this panel right
+// now often differ.
+let managedAutoSendTimer = null;
+let managedAutoSendPending = null; // the background.js `ready` entry currently shown, or null
+
+function stopManagedAutoSendCountdown() {
+  if (managedAutoSendTimer) clearInterval(managedAutoSendTimer);
+  managedAutoSendTimer = null;
+  managedAutoSendPending = null;
+}
+
+function tickManagedAutoSendCountdown() {
+  if (!managedAutoSendPending) return;
+  const remaining = managedAutoSendPending.sendAt - Date.now();
+  if (remaining > 0) {
+    agentAutoSendText.textContent = `Sending to ${managedAutoSendPending.name || 'contact'} in ${Math.ceil(remaining / 1000)}s — review the compose box, or cancel below`;
+    return;
+  }
+  // Deadline reached — background.js's own processLinkedinAutoSend sends it on its next tick, this panel
+  // never sends directly for this path. Just stop showing a countdown that's no longer accurate.
+  stopManagedAutoSendCountdown();
+  agentAutoSendWrap.style.display = 'none';
+}
+
+/** Called on load and on every LINKEDIN_DRAFTS_UPDATED push — finds whichever managedAutoSend entry (if any) is still awaiting its sendAt deadline and shows/updates/hides the countdown widget accordingly. */
+async function refreshManagedAutoSendCountdown() {
+  if (autoSendTimer) return; // the Start-button countdown owns the widget right now — don't fight it
+  let drafts = [];
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'GET_LINKEDIN_AUTO_DRAFTS' });
+    drafts = res?.drafts || [];
+  } catch (e) {
+    return;
+  }
+  const pending = drafts.find((d) => d.managedAutoSend && d.inserted && !d.sent && !d.cancelled && d.sendAt);
+  if (!pending) {
+    if (managedAutoSendPending) {
+      stopManagedAutoSendCountdown();
+      agentAutoSendWrap.style.display = 'none';
+    }
+    return;
+  }
+  managedAutoSendPending = pending;
+  agentAutoSendWrap.style.display = 'block';
+  tickManagedAutoSendCountdown();
+  if (!managedAutoSendTimer) managedAutoSendTimer = setInterval(tickManagedAutoSendCountdown, 1000);
+}
+
+/** Fire-and-forget — appends whatever's new in this scrape to the webapp's durable per-thread transcript (LinkedinChatMessage), mirroring background.js's own postLinkedinChatHistory (separate, unbundled scripts, same idiom duplicated rather than shared). */
+function postLinkedinChatHistory(threadId, messages) {
+  fetch(`${API_BASE}/api/extension/linkedin-chat/history`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ threadId, messages })
+  }).catch(() => {});
+}
+
+/** First Start click for a contact — adds it to the webapp's managed list (LinkedinManagedContact) so background.js's checkManagedContinuation keeps drafting/sending for this thread from now on without the button being clicked again, and hides the button immediately rather than waiting for the next tab-change check. */
+async function markLinkedinContactManaged(threadId, threadUrl, contactName) {
+  if (!threadId) return;
+  try {
+    await fetch(`${API_BASE}/api/extension/linkedin-chat/managed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ threadId, threadUrl, contactName })
+    });
+    agentStartBtn.style.display = 'none';
+  } catch (e) {
+    // best-effort — worst case Start stays visible and the next click marks it managed again
+  }
+}
 
 async function startLinkedinAutoReply() {
   const tab = await getActiveTab();
@@ -636,6 +722,8 @@ async function startLinkedinAutoReply() {
     agentPendingMessages = messages;
     agentPendingThreadId = linkedinThreadId(tab.url);
     agentPendingName = scrapeRes?.name || '';
+    postLinkedinChatHistory(agentPendingThreadId, messages);
+    await markLinkedinContactManaged(agentPendingThreadId, tab.url, agentPendingName);
     agentStatus.textContent = 'Drafting a reply…';
     const draft = await draftLinkedinReply(messages, undefined, agentPendingName, tab.url);
     await applyLinkedinDraft(tab.id, draft, agentPendingThreadId);
@@ -656,9 +744,10 @@ async function startLinkedinAutoReply() {
  * RateLimiterService#laneFor), so a reply already waiting behind one or two of those is normal, not
  * stuck — the deadline below is generous for that reason. If it's ever hit anyway, the request is not
  * abandoned: it's handed off to background.js (REGISTER_PENDING_LINKEDIN_DRAFT) so its own
- * linkedinDraftPoll alarm keeps checking every minute — same durable poll this panel's LinkedIn
- * Auto-Check list already relies on — and the result lands there once ready (tagged "background" by
- * loadLinkedinAutoDrafts) even though this call already gave up and threw.
+ * linkedinDraftPoll alarm keeps checking every minute — same durable poll the Auto-Check drafting path
+ * already relies on — and once ready it's inserted into the compose box (if that tab is still open) and
+ * logged server-side, visible in the webapp's LinkedIn Agent tab, even though this call already gave up
+ * and threw.
  */
 async function draftLinkedinReply(messages, candidateAnswer, name, threadUrl) {
   const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
@@ -680,7 +769,7 @@ async function draftLinkedinReply(messages, candidateAnswer, name, threadUrl) {
     await new Promise((r) => setTimeout(r, 700));
   }
   chrome.runtime.sendMessage({ type: 'REGISTER_PENDING_LINKEDIN_DRAFT', id, threadUrl, name }).catch(() => {});
-  throw new Error('still queued behind other requests — it\'ll appear in the LinkedIn Auto-Check list below once ready, no need to retry');
+  throw new Error('still queued behind other requests — it\'ll be inserted here (or logged in the webapp\'s LinkedIn Agent tab) once ready, no need to retry');
 }
 
 /**
@@ -705,7 +794,7 @@ async function saveLinkedinReplyRule(situation, guidance) {
 async function applyLinkedinDraft(tabId, draft, threadId) {
   if (draft.confident && draft.reply) {
     const insertRes = await chrome.tabs.sendMessage(tabId, { type: 'INSERT_LINKEDIN_REPLY', text: draft.reply });
-    if (insertRes?.ok && currentAgentMode === 'currentUser') {
+    if (insertRes?.ok && currentAgentMode !== 'manual') {
       startAutoSendCountdown(tabId, threadId);
       agentStatus.textContent = 'Reply drafted and inserted';
     } else {
@@ -753,7 +842,7 @@ agentProposedSubmitBtn.onclick = async () => {
     const draft = await draftLinkedinReply(agentPendingMessages, answer, agentPendingName, tab.url);
     // The candidate supplied the content this time — always insert, don't loop back into "not confident".
     const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: draft.reply });
-    if (insertRes?.ok && currentAgentMode === 'currentUser') {
+    if (insertRes?.ok && currentAgentMode !== 'manual') {
       startAutoSendCountdown(tab.id, agentPendingThreadId);
       agentStatus.textContent = 'Reply inserted';
     } else {
@@ -1114,6 +1203,16 @@ chrome.runtime.onMessage.addListener((msg) => {
     handleFlowState(msg);
     return;
   }
+  // background.js's checkManagedContinuation resolved the managed-list check for whichever thread the
+  // active tab is currently on — update the Start button without waiting for this panel's own fetch.
+  if (msg.type === 'LINKEDIN_MANAGED_STATUS') {
+    getActiveTab().then((tab) => {
+      if (tab?.url && linkedinThreadId(tab.url) === msg.threadId) {
+        agentStartBtn.style.display = msg.managed ? 'none' : '';
+      }
+    });
+    return;
+  }
   // The "Flow" auto-apply button (background.js) paused because a mapped field has no Markup/CV
   // value to fill it with — reuse the same pick panel so the candidate resolves it exactly like a
   // manual pick, then resume the flow instead of just closing the panel.
@@ -1231,6 +1330,7 @@ pageMarkupsApplyBtn.onclick = applyPageMarkups;
 // switching tabs, navigating, or first opening the panel.
 chrome.tabs.onActivated.addListener(() => {
   loadPageMarkups(); loadAgentState(); checkLinkedinConversationChanged(); checkAutoSendConversationChanged();
+  refreshManagedStartVisibility();
 });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete' && tab.active) {
@@ -1245,5 +1345,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     checkLinkedinConversationChanged();
     checkAutoSendConversationChanged();
   }
+  if (tab.active && (changeInfo.status === 'complete' || changeInfo.url)) refreshManagedStartVisibility(tab);
 });
 loadPageMarkups();
+refreshManagedStartVisibility();

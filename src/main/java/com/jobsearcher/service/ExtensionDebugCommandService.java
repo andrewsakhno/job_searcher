@@ -23,17 +23,23 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 @Service
 public class ExtensionDebugCommandService {
 
-    public record PendingCommand(String id, String type) {}
+    /** {@code payload} is merged as-is into the {@code content.js} message the side panel relays this command to (e.g. {@code {text: "..."}} for an insert/send command) — empty for a payload-less command like the scrape diagnostic. */
+    public record PendingCommand(String id, String type, Map<String, Object> payload) {}
 
     private final Queue<PendingCommand> queue = new ConcurrentLinkedQueue<>();
     private final Map<String, CompletableFuture<Map<String, Object>>> pending = new ConcurrentHashMap<>();
 
-    /** Queues one command of {@code type} and returns a future that completes once the extension reports back, or times out after {@code timeoutSeconds} if no side panel ever picks it up. */
+    /** Queues one payload-less command of {@code type} — see {@link #enqueueAndWait(String, Map, long)}. */
     public CompletableFuture<Map<String, Object>> enqueueAndWait(String type, long timeoutSeconds) {
+        return enqueueAndWait(type, Map.of(), timeoutSeconds);
+    }
+
+    /** Queues one command of {@code type} (+ optional {@code payload}) and returns a future that completes once the extension reports back, or times out after {@code timeoutSeconds} if no side panel ever picks it up. */
+    public CompletableFuture<Map<String, Object>> enqueueAndWait(String type, Map<String, Object> payload, long timeoutSeconds) {
         String id = UUID.randomUUID().toString();
         CompletableFuture<Map<String, Object>> future = new CompletableFuture<>();
         pending.put(id, future);
-        queue.add(new PendingCommand(id, type));
+        queue.add(new PendingCommand(id, type, payload == null ? Map.of() : payload));
         return future.orTimeout(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
                 .whenComplete((r, e) -> pending.remove(id));
     }

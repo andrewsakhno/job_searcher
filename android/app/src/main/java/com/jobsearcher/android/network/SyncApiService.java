@@ -63,4 +63,8 @@ public interface SyncApiService {
     /** The Notification tab's "Send" action on a {@code LinkedinReadyDraft} — {@code text} is the candidate's edit, if any. The extension's own poll picks up the approval and actually clicks Send in the browser. */
     @PATCH("api/extension/linkedin-chat/ready-drafts/{id}/approve-send")
     Call<Map<String, Object>> approveLinkedinDraftSend(@Path("id") long id, @Body Map<String, String> body);
+
+    /** The Notification tab's "Answer" action on a {@code needsAnswer} row — {@code {answer: "..."}}. Backend re-drafts server-side and resolves this same row into a normal ready-to-send draft; nothing to read back from this response, the result arrives via the next sync/push. */
+    @PATCH("api/extension/linkedin-chat/ready-drafts/{id}/answer")
+    Call<Map<String, Object>> answerLinkedinPendingQuestion(@Path("id") long id, @Body Map<String, String> body);
 }
