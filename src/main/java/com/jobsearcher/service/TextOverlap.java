@@ -4,17 +4,19 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Crude bag-of-words overlap between two free-text strings, shared by the two places that need the
+ * Crude bag-of-words overlap between two free-text strings, shared by the places that need the
  * <em>same</em> notion of "these two texts are talking about the same thing":
- * {@code CvMatchService.groundedOnly} (is this LLM-produced bullet actually grounded in the vacancy
+ * {@code CvMatchService.isGrounded} (is this LLM-produced bullet actually grounded in the vacancy
  * description, or hallucinated from the CV?) and
  * {@code KnowledgeBankManager#suggestProjectForSkill} (which knowledge-bank entry most plausibly
  * covers this required skill?).
  *
  * <p>Deliberately dumb — lowercase, split on non-alphanumerics, drop words shorter than 4 chars and
  * a small stopword list, compare as sets. No stemming, no synonyms, no scoring model. Both call
- * sites are tolerant of imprecision: one only drops entries with <em>zero</em> overlap, the other
- * only prefills a UI field. Sharing it keeps those two heuristics from silently drifting apart.
+ * sites are tolerant of imprecision — {@code suggestProjectForSkill} only prefills a UI field, and
+ * {@code isGrounded} requires more than one incidental shared word before trusting a multi-word
+ * entry (see its own javadoc) — sharing this primitive just keeps those two heuristics from silently
+ * drifting apart on what counts as "overlap" in the first place.
  */
 public final class TextOverlap {
 
@@ -32,19 +34,6 @@ public final class TextOverlap {
             if (w.length() >= 4 && !STOPWORDS.contains(w)) words.add(w);
         }
         return words;
-    }
-
-    /** {@code true} if the two texts share at least one significant word. */
-    public static boolean overlaps(String a, String b) {
-        return overlaps(a, normalizeWords(b));
-    }
-
-    /**
-     * As {@link #overlaps(String, String)}, but against an already-normalized word set — for callers
-     * that compare many candidates against one fixed reference text (e.g. one vacancy description).
-     */
-    public static boolean overlaps(String a, Set<String> normalizedB) {
-        return normalizeWords(a).stream().anyMatch(normalizedB::contains);
     }
 
     /** How many significant words the two texts share — 0 means no overlap at all. */

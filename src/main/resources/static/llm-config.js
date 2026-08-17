@@ -21,6 +21,8 @@ const verifySpinner = document.getElementById('verifySpinner');
 const verifyBtn2 = document.getElementById('verifyBtn2');
 const verifySpinner2 = document.getElementById('verifySpinner2');
 const verifyError = document.getElementById('verifyError');
+const embeddingModelWrap = document.getElementById('embeddingModelWrap');
+const embeddingModelInput = document.getElementById('embeddingModel');
 
 const modelSelectWrap = document.getElementById('modelSelectWrap');
 const modelCheckboxList = document.getElementById('modelCheckboxList');
@@ -61,6 +63,8 @@ const cascadeSliderTicks = document.getElementById('cascadeSliderTicks');
 const cascadeSliderModelName = document.getElementById('cascadeSliderModelName');
 const paidOnlyWrap = document.getElementById('paidOnlyWrap');
 const paidOnlyCheckbox = document.getElementById('paidOnlyCheckbox');
+const useRagWrap = document.getElementById('useRagWrap');
+const useRagCheckbox = document.getElementById('useRagCheckbox');
 
 // Human labels for the model-override request types (data-provider values = RateLimiterService.RequestType enum names).
 const REQUEST_TYPE_LABELS = {
@@ -73,6 +77,11 @@ const REQUEST_TYPE_LABELS = {
     KB_DIALOGUE: 'KB Dialogue',
     KB_COMBINE: 'KB Combine',
     LINKEDIN_CHAT_REPLY: 'LinkedIn Chat Reply',
+    LINKEDIN_CV_INTENT_CLASSIFY: 'LinkedIn CV Intent',
+    BROWSER_AGENT_STEP: 'Browser Agent',
+    LINKEDIN_CONTACT_SUMMARY: 'LinkedIn Contact Summary',
+    SUMMARIZE_FB_POST: 'FB Summarize',
+    RELEVANCE_FB_POST: 'FB Relevance',
 };
 const MODEL_OVERRIDE_TYPES = Object.keys(REQUEST_TYPE_LABELS);
 // optgroup headings for the provider each model belongs to (values from the {provider, model} pairs).
@@ -204,6 +213,9 @@ function updateGeminiTierUi() {
     // peer-selectable provider (it's always tried first automatically), so it has no toggle of its own.
     activeControls.classList.toggle('d-none', isGeminiFree);
     allModelsExhaustedWaitHoursWrap.classList.toggle('d-none', currentProvider !== 'GEMINI' || isGeminiFree);
+    // Embedding model is a single provider-level setting (see FacebookTopicTagEmbeddingService) —
+    // no separate free/paid tier concept, so it's hidden on the free-tier sub-tab to avoid confusion.
+    embeddingModelWrap.classList.toggle('d-none', isGeminiFree);
 }
 
 geminiTierButtons.forEach(btn => btn.addEventListener('click', () => {
@@ -234,6 +246,7 @@ async function loadCurrentConfig() {
             : 'Not configured yet.';
         ollamaTimeoutInput.value = data.timeoutSecs || 120;
     }
+    if (currentGeminiTier !== 'free') embeddingModelInput.value = data.embeddingModel || '';
 
     resetModelSelection();
     // availableModels is the full catalog remembered from the last successful "Verify" (survives reload,
@@ -323,6 +336,10 @@ async function loadModelOverrideConfig(type) {
     // meaningless for every other tab (no per-type free/paid tier concept), so stays hidden there.
     paidOnlyWrap.classList.toggle('d-none', type !== 'LINKEDIN_CHAT_REPLY');
     paidOnlyCheckbox.checked = !!data.paidOnly;
+
+    // "Use embedding (RAG)" — CV_MATCH only (see CvMatchService#RAG_ENABLED_KEY).
+    useRagWrap.classList.toggle('d-none', type !== 'CV_MATCH');
+    useRagCheckbox.checked = !!data.useRag;
 }
 
 function renderQuotaExhausted(data) {
@@ -450,8 +467,10 @@ saveConfigBtn.addEventListener('click', async () => {
     // aren't re-filled with the real value after load) — the server falls back to the stored one.
     if (currentProvider === 'GEMINI') {
         body.apiKey = geminiApiKeyInput.value.trim();
+        if (currentGeminiTier !== 'free') body.embeddingModel = embeddingModelInput.value.trim();
     } else {
         body.baseUrl = ollamaBaseUrlInput.value.trim();
+        body.embeddingModel = embeddingModelInput.value.trim();
     }
 
     saveConfigBtn.disabled = true;
@@ -548,6 +567,9 @@ saveModelOverrideBtn.addEventListener('click', async () => {
     const body = { provider, model };
     if (type === 'LINKEDIN_CHAT_REPLY') {
         body.paidOnly = String(paidOnlyCheckbox.checked);
+    }
+    if (type === 'CV_MATCH') {
+        body.useRag = String(useRagCheckbox.checked);
     }
 
     saveModelOverrideBtn.disabled = true;

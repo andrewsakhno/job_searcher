@@ -55,6 +55,14 @@ public class CvMatchService {
     public static final int DEFAULT_THRESHOLD_YELLOW_LOW = 40;
     public static final int DEFAULT_THRESHOLD_YELLOW_HIGH = 60;
 
+    /** Cosine-distance ceiling ({@code embedding <=> query}, 0 = identical, 2 = opposite) for {@link VacancyScoreCacheService#findSimilar} to count as a reusable hit — kept conservative by default since a wrong reuse is worse than an extra LLM call. */
+    public static final String CACHE_MAX_DISTANCE_KEY = "cv_match_cache_max_distance";
+    public static final double DEFAULT_CACHE_MAX_DISTANCE = 0.03;
+
+    /** `js_properties` boolean toggle — "Vacancy score" tab on `/llm-config`. When on, {@link #computeAndSave} grounds its prompt with the top-{@link #RAG_TOP_K} knowledge-bank entries most semantically similar to the vacancy (see {@link KnowledgeBankEntryEmbeddingService#findTopK}), on top of the static {@link #CV_KEY_POINTS_KEY} summary — meant to let a cheaper/local model (e.g. Ollama) score with more specific grounding instead of always spending a Gemini call for quality. Off by default: an existing job's score must not change just because this was flipped, only future computations. */
+    public static final String RAG_ENABLED_KEY = "cv_match_use_rag";
+    private static final int RAG_TOP_K = 8;
+
     private static final Pattern CODE_FENCE = Pattern.compile("```(?:json)?\\s*([\\s\\S]*?)\\s*```");
 
     private final JobPostingManager jobPostingManager;
@@ -62,6 +70,8 @@ public class CvMatchService {
     private final RateLimiterService rateLimiterService;
     private final DefaultValuesConfig defaultValuesConfig;
     private final VacancyDescriptionRefresher descriptionRefresher;
+    private final VacancyScoreCacheService scoreCacheService;
+    private final KnowledgeBankEntryEmbeddingService knowledgeBankEntryEmbeddingService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
@@ -80,12 +90,16 @@ public class CvMatchService {
                            JsPropertyManager jsPropertyManager,
                            RateLimiterService rateLimiterService,
                            DefaultValuesConfig defaultValuesConfig,
-                           VacancyDescriptionRefresher descriptionRefresher) {
+                           VacancyDescriptionRefresher descriptionRefresher,
+                           VacancyScoreCacheService scoreCacheService,
+                           KnowledgeBankEntryEmbeddingService knowledgeBankEntryEmbeddingService) {
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
         this.rateLimiterService = rateLimiterService;
         this.defaultValuesConfig = defaultValuesConfig;
         this.descriptionRefresher = descriptionRefresher;
+        this.scoreCacheService = scoreCacheService;
+        this.knowledgeBankEntryEmbeddingService = knowledgeBankEntryEmbeddingService;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_MATCH, this::runMatchHandler);
         rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_MATCH_MANUAL, this::computeManual);
     }
@@ -121,6 +135,11 @@ public class CvMatchService {
      * can only be queued once.
      */
     public void enqueue(String jobId) {
+        enqueue(jobId, "webapp:CvMatchService#enqueue (unspecified caller)");
+    }
+
+    /** Same as {@link #enqueue(String)}, plus {@code source} — which caller triggered this score (see {@link RateLimiterService#enqueuePersisted}'s diagnostic log). */
+    public void enqueue(String jobId, String source) {
         if (rateLimiterService.isQuotaExhausted()) {
             log.info("CV-match enqueue skipped for jobId={}: Gemini quota exhausted until {}",
                     jobId, Instant.ofEpochMilli(rateLimiterService.getQuotaExhaustedUntilMillis()));
@@ -131,6 +150,7 @@ public class CvMatchService {
                 jsPropertyManager.findById(VACANCY_SCORE_MODEL_KEY).map(JsProperty::getValue).orElse(""));
         Map<String, String> payload = new HashMap<>();
         payload.put("jobId", jobId);
+        payload.put("source", source);
         if (!override[0].isEmpty()) {
             payload.put("llmProvider", override[0]);
             payload.put("llmModel", override[1]);
@@ -162,6 +182,7 @@ public class CvMatchService {
                 jsPropertyManager.findById(MANUAL_MODEL_KEY).map(JsProperty::getValue).orElse(""));
         Map<String, String> payload = new HashMap<>();
         payload.put("description", description);
+        payload.put("source", "webapp:CvMatchService#enqueueManual (\"Check skills\" button on the manual CV-generate modal)");
         if (!override[0].isEmpty()) {
             payload.put("llmProvider", override[0]);
             payload.put("llmModel", override[1]);
@@ -203,6 +224,7 @@ public class CvMatchService {
             job.setCvMatchDifferencesRaw(null);
             job.setCvMatchRequiredSkillsRaw(null);
             job.setCvMatchComputedAt(null);
+            job.setCvMatchFromCache(null);
             jobPostingManager.save(job);
         });
     }
@@ -314,7 +336,23 @@ public class CvMatchService {
             return false;
         }
 
-        String fullPrompt = buildPrompt(job, description, promptTemplate, cvKeyPoints);
+        String cvKeyPointsHash = VacancyScoreCacheService.hashCvKeyPoints(cvKeyPoints);
+        float[] embedding = tryEmbed(engine, job, description);
+        if (embedding != null) {
+            double maxDistance = doubleProperty(CACHE_MAX_DISTANCE_KEY, DEFAULT_CACHE_MAX_DISTANCE);
+            var cached = scoreCacheService.findSimilar(engine.getProviderId(), engine.getEmbeddingModelId(),
+                    cvKeyPointsHash, embedding, maxDistance);
+            if (cached.isPresent()) {
+                applyCachedResult(job, cached.get());
+                log.info("CV-match: jobId={} reused semantic-cache score={} instead of a fresh {} call",
+                        jobId, cached.get().score(), engine.getProviderId());
+                return true;
+            }
+        }
+
+        String ragBlock = boolProperty(RAG_ENABLED_KEY, false) && embedding != null
+                ? buildRagBlock(engine, embedding) : "";
+        String fullPrompt = buildPrompt(job, description, promptTemplate, cvKeyPoints, ragBlock);
 
         log.info("CV-match: computing score for jobId={} via {}", jobId, engine.getProviderId());
         // ...WithModel so the *landing* model of the cascade is recorded, not the requested one — a
@@ -323,26 +361,96 @@ public class CvMatchService {
 
         applyResult(job, answer.text(), description, fullPrompt,
                 engine.getProviderId().name(), answer.model());
+        if (embedding != null) {
+            scoreCacheService.storeIfScored(job, embedding, cvKeyPointsHash, engine.getProviderId(), engine.getEmbeddingModelId());
+        }
         return true;
+    }
+
+    /** {@code null} (rather than throwing) on any failure — an embedding provider hiccup must fall back to a normal LLM call, not fail the whole score. */
+    private float[] tryEmbed(LLMAbstractEngine engine, JobPosting job, String description) {
+        try {
+            return engine.embed(job.getTitle() + "\n\n" + description);
+        } catch (Exception e) {
+            log.warn("CV-match: embedding unavailable for jobId={}, semantic cache skipped: {}", job.getJobId(), e.getMessage());
+            return null;
+        }
+    }
+
+    private void applyCachedResult(JobPosting job, VacancyScoreCacheService.CachedResult cached) {
+        job.setCvMatchScore(cached.score());
+        job.setCvMatchMatchesRaw(cached.matchesRaw());
+        job.setCvMatchDifferencesRaw(cached.differencesRaw());
+        job.setCvMatchRequiredSkillsRaw(cached.requiredSkillsRaw());
+        job.setCvMatchComputedAt(java.time.LocalDateTime.now());
+        job.setCvMatchFromCache(true);
+        jobPostingManager.save(job);
+    }
+
+    private double doubleProperty(String key, double defaultValue) {
+        return jsPropertyManager.findById(key).map(JsProperty::getValue)
+            .map(v -> {
+                try {
+                    return Double.parseDouble(v.trim());
+                } catch (NumberFormatException e) {
+                    return defaultValue;
+                }
+            })
+            .orElse(defaultValue);
+    }
+
+    private boolean boolProperty(String key, boolean defaultValue) {
+        return jsPropertyManager.findById(key).map(JsProperty::getValue)
+                .map(Boolean::parseBoolean)
+                .orElse(defaultValue);
+    }
+
+    /**
+     * The {@link #RAG_TOP_K} knowledge-bank entries most relevant to this vacancy, formatted the same
+     * way {@code CvGenerationService#knowledgeBankBlock} injects them into the CV-generation prompt —
+     * grouped by project, "  - skill: text" per line — so a small/local model gets concrete,
+     * candidate-vouched-for evidence to ground its score on instead of only the static
+     * {@link #CV_KEY_POINTS_KEY} summary. Empty string if nothing is retrieved (no entry embedded yet,
+     * or the pgvector extension is unavailable) — {@link #buildPrompt} then simply omits the section.
+     */
+    private String buildRagBlock(LLMAbstractEngine engine, float[] vacancyEmbedding) {
+        List<KnowledgeBankEntryEmbeddingService.RetrievedEntry> retrieved =
+                knowledgeBankEntryEmbeddingService.findTopK(engine, vacancyEmbedding, RAG_TOP_K);
+        if (retrieved.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(
+                "\n\nRELEVANT CANDIDATE EXPERIENCE (retrieved, candidate-confirmed — authoritative, more specific than the CV Key Points above):\n");
+        String currentProject = null;
+        for (var entry : retrieved) {
+            String project = entry.project() == null ? "" : entry.project();
+            if (!project.equals(currentProject)) {
+                currentProject = project;
+                sb.append("Project: ").append(project).append("\n");
+            }
+            sb.append("  - ").append(entry.skill()).append(": ").append(entry.text()).append("\n");
+        }
+        return sb.toString();
     }
 
     /**
      * The exact prompt sent to the LLM for a CV-match score. Extracted from {@code computeAndSave} so
      * the same text can be persisted verbatim on the job ({@code cv_match_last_prompt}) and reused by
      * the retrain/fine-tuning flow without recomputing it — a recomputation would silently drift the
-     * moment the prompt template or CV key points are edited after the answer was produced.
+     * moment the prompt template or CV key points are edited after the answer was produced. Never
+     * includes the RAG block — that's only ever built live from a freshly-computed vacancy embedding
+     * inside {@link #computeAndSave}, not reconstructible from persisted state alone.
      */
     public String buildPrompt(JobPosting job, String description) {
         return buildPrompt(job, description,
                 jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
                         .orElse(defaultValuesConfig.getCvMatchPrompt()),
-                jsPropertyManager.findById(CV_KEY_POINTS_KEY).map(JsProperty::getValue).orElse(""));
+                jsPropertyManager.findById(CV_KEY_POINTS_KEY).map(JsProperty::getValue).orElse(""), "");
     }
 
-    private String buildPrompt(JobPosting job, String description, String promptTemplate, String cvKeyPoints) {
+    private String buildPrompt(JobPosting job, String description, String promptTemplate, String cvKeyPoints, String ragBlock) {
         return promptTemplate
             + "\n\n" + PromptSafety.INJECTION_GUARD
             + "\n\nCV Key Points:\n" + cvKeyPoints
+            + ragBlock
             + "\n\nVacancy title: " + job.getTitle()
             + "\nVacancy description:\n" + PromptSafety.wrapUntrusted(description);
     }
@@ -363,6 +471,7 @@ public class CvMatchService {
         job.setCvMatchLastModel(model);
 
         MatchResult parsed = parseMatchResponse(rawText, description, job.getJobId());
+        job.setCvMatchFromCache(false);
         if (parsed.parsed()) {
             job.setCvMatchScore(parsed.score());
             job.setCvMatchMatches(parsed.matches());
@@ -417,11 +526,7 @@ public class CvMatchService {
         String descriptionLower = description == null ? "" : description.toLowerCase();
         List<String> out = new ArrayList<>();
         for (String entry : entries) {
-            // Word-overlap alone misses short literal tokens (AWS, SQL, Git, .NET, CI/CD) since
-            // normalizeWords drops anything under 4 chars — fall back to a verbatim substring check.
-            boolean grounded = TextOverlap.overlaps(entry, normalizedDescription)
-                    || (entry != null && !entry.isBlank() && descriptionLower.contains(entry.toLowerCase()));
-            if (grounded) {
+            if (isGrounded(entry, normalizedDescription, descriptionLower)) {
                 out.add(entry);
             } else {
                 log.warn("CV-match: dropping ungrounded {} entry for jobId={}: \"{}\" (no overlap with vacancy description)",
@@ -429,5 +534,26 @@ public class CvMatchService {
             }
         }
         return out;
+    }
+
+    /**
+     * A one-word entry is grounded by a single shared significant word — there's nothing stronger to
+     * check. A MULTI-word entry (e.g. "Senior Java Backend Engineer") needs at least TWO shared
+     * significant words, not one: a single incidental word match was previously enough to ground an
+     * entire multi-word bullet — e.g. a vacancy's unrelated footer mentioning "Java" once among a
+     * dozen other tech stacks a staffing agency handles let "Senior Java Backend Engineer" (copied
+     * straight from the CV's own key points, unrelated to that particular — a Kubernetes SRE role —
+     * vacancy) through as a "grounded" match, defeating the point of this check. Short literal tokens
+     * (AWS, SQL, Git, .NET, CI/CD) that {@link TextOverlap#normalizeWords} drops entirely (under 4
+     * chars) still ground via the verbatim substring fallback, checked first since it's the stronger
+     * signal.
+     */
+    private boolean isGrounded(String entry, Set<String> normalizedDescription, String descriptionLower) {
+        if (entry != null && !entry.isBlank() && descriptionLower.contains(entry.toLowerCase())) return true;
+        Set<String> entryWords = TextOverlap.normalizeWords(entry);
+        if (entryWords.isEmpty()) return false;
+        long overlapCount = entryWords.stream().filter(normalizedDescription::contains).count();
+        int required = entryWords.size() == 1 ? 1 : 2;
+        return overlapCount >= required;
     }
 }

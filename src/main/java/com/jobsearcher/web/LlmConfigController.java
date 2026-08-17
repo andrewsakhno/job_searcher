@@ -5,12 +5,17 @@ import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.manager.ModelTakerManager;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.ApplicationEmailMatchService;
+import com.jobsearcher.service.BrowserAgentService;
 import com.jobsearcher.service.CoverLetterGenerationService;
 import com.jobsearcher.service.CvGenerationService;
 import com.jobsearcher.service.CvMatchService;
+import com.jobsearcher.service.FacebookPostRelevanceService;
+import com.jobsearcher.service.FacebookPostSummaryService;
 import com.jobsearcher.service.KnowledgeBankCombineService;
 import com.jobsearcher.service.KnowledgeBankDialogueService;
 import com.jobsearcher.service.LinkedinChatReplyService;
+import com.jobsearcher.service.LinkedinContactSummaryService;
+import com.jobsearcher.service.LinkedinCvIntentClassifierService;
 import com.jobsearcher.service.RateLimiterService;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LLMGeminiEngine;
@@ -144,12 +149,14 @@ public class LlmConfigController {
             response.put("maxAttempts", longProperty(RateLimiterService.QUOTA_MAX_ATTEMPTS_KEY, RateLimiterService.DEFAULT_QUOTA_MAX_ATTEMPTS));
             response.put("effectiveIntervalSecs", gemini.getEffectiveIntervalSecs(gemini.paidCascadeModels()));
             response.put("backoffReason", gemini.getBackoffReason(gemini.paidCascadeModels()));
+            response.put("embeddingModel", gemini.getEmbeddingModelId());
         } else {
             LLMOllamaEngine ollama = (LLMOllamaEngine) engine;
             response.put("baseUrl", ollama.currentBaseUrl());
             response.put("models", modelsFromCsv(LLMOllamaEngine.MODELS_KEY));
             response.put("availableModels", modelsFromCsv(LLMOllamaEngine.VERIFIED_MODELS_KEY));
             response.put("timeoutSecs", ollama.getTimeoutSecs());
+            response.put("embeddingModel", ollama.getEmbeddingModelId());
             response.put("rateLimitIntervalSecs", engine.getIntervalSecs());
             response.put("maxAttempts", longProperty(LLMOllamaEngine.MAX_ATTEMPTS_KEY, LLMOllamaEngine.DEFAULT_MAX_ATTEMPTS));
             response.put("effectiveIntervalSecs", engine.getEffectiveIntervalSecs());
@@ -210,7 +217,8 @@ public class LlmConfigController {
         if (apiKey.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "API key is empty"));
         }
-        String id = rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.VERIFY_KEY, Map.of("apiKey", apiKey, "tier", "free"));
+        String id = rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.VERIFY_KEY,
+                Map.of("apiKey", apiKey, "tier", "free", "source", "webapp:LlmConfigController#verifyGeminiFree (/llm-config free-tier key verify)"));
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
     }
 
@@ -239,6 +247,8 @@ public class LlmConfigController {
                 : List.of();
         if (models.isEmpty()) return ResponseEntity.badRequest().build();
 
+        String embeddingModel = String.valueOf(body.getOrDefault("embeddingModel", "")).trim();
+
         if (provider == LlmProvider.GEMINI) {
             String apiKey = String.valueOf(body.getOrDefault("apiKey", "")).trim();
             // Blank apiKey means the user only changed the model selection (the field is never
@@ -253,27 +263,35 @@ public class LlmConfigController {
             List<String> stillUnavailable = ((LLMGeminiEngine) rateLimiterService.getEngine(provider)).unavailablePaidModels()
                     .stream().filter(models::contains).toList();
             jsPropertyManager.save(new JsProperty(LLMGeminiEngine.UNAVAILABLE_MODELS_KEY, String.join(",", stillUnavailable)));
+            if (!embeddingModel.isBlank()) jsPropertyManager.save(new JsProperty(LLMGeminiEngine.EMBEDDING_MODEL_KEY, embeddingModel));
         } else {
             String baseUrl = String.valueOf(body.getOrDefault("baseUrl", "")).trim();
             if (baseUrl.isBlank()) baseUrl = ((LLMOllamaEngine) rateLimiterService.getEngine(provider)).currentBaseUrl();
             if (baseUrl.isBlank()) return ResponseEntity.badRequest().build();
             jsPropertyManager.save(new JsProperty(LLMOllamaEngine.BASE_URL_KEY, baseUrl));
             jsPropertyManager.save(new JsProperty(LLMOllamaEngine.MODELS_KEY, String.join(",", models)));
+            if (!embeddingModel.isBlank()) jsPropertyManager.save(new JsProperty(LLMOllamaEngine.EMBEDDING_MODEL_KEY, embeddingModel));
         }
         return ResponseEntity.noContent().build();
     }
 
     /** `js_properties` key holding each generating/classifying request type's provider+model override (see {@link RateLimiterService#splitModelOverride}). VERIFY_KEY has no override. */
-    private static final Map<RateLimiterService.RequestType, String> MODEL_OVERRIDE_KEYS = Map.of(
-            RateLimiterService.RequestType.CV_MATCH, CvMatchService.VACANCY_SCORE_MODEL_KEY,
-            RateLimiterService.RequestType.CV_MATCH_MANUAL, CvMatchService.MANUAL_MODEL_KEY,
-            RateLimiterService.RequestType.CV_GENERATE, CvGenerationService.MODEL_OVERRIDE_KEY,
-            RateLimiterService.RequestType.COVER_LETTER_GENERATE, CoverLetterGenerationService.MODEL_OVERRIDE_KEY,
-            RateLimiterService.RequestType.EMAIL_CLASSIFY, ApplicationEmailMatchService.MODEL_OVERRIDE_KEY,
-            RateLimiterService.RequestType.TRANSLATE, TranslateController.MODEL_OVERRIDE_KEY,
-            RateLimiterService.RequestType.KB_DIALOGUE, KnowledgeBankDialogueService.MODEL_OVERRIDE_KEY,
-            RateLimiterService.RequestType.KB_COMBINE, KnowledgeBankCombineService.MODEL_OVERRIDE_KEY,
-            RateLimiterService.RequestType.LINKEDIN_CHAT_REPLY, LinkedinChatReplyService.MODEL_OVERRIDE_KEY
+    private static final Map<RateLimiterService.RequestType, String> MODEL_OVERRIDE_KEYS = Map.ofEntries(
+            Map.entry(RateLimiterService.RequestType.CV_MATCH, CvMatchService.VACANCY_SCORE_MODEL_KEY),
+            Map.entry(RateLimiterService.RequestType.CV_MATCH_MANUAL, CvMatchService.MANUAL_MODEL_KEY),
+            Map.entry(RateLimiterService.RequestType.CV_GENERATE, CvGenerationService.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.COVER_LETTER_GENERATE, CoverLetterGenerationService.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.EMAIL_CLASSIFY, ApplicationEmailMatchService.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.TRANSLATE, TranslateController.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.KB_DIALOGUE, KnowledgeBankDialogueService.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.KB_COMBINE, KnowledgeBankCombineService.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.LINKEDIN_CHAT_REPLY, LinkedinChatReplyService.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.LINKEDIN_CHAT_REPLY_REPHRASE, LinkedinChatReplyService.REPHRASE_MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.LINKEDIN_CV_INTENT_CLASSIFY, LinkedinCvIntentClassifierService.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.SUMMARIZE_FB_POST, FacebookPostSummaryService.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.RELEVANCE_FB_POST, FacebookPostRelevanceService.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.BROWSER_AGENT_STEP, BrowserAgentService.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.LINKEDIN_CONTACT_SUMMARY, LinkedinContactSummaryService.MODEL_OVERRIDE_KEY)
     );
 
     /**
@@ -334,6 +352,12 @@ public class LlmConfigController {
                     .map(JsProperty::getValue).map(Boolean::parseBoolean).orElse(false);
             response.put("paidOnly", paidOnly);
         }
+        // "Use embedding (RAG)" toggle — CV_MATCH only, see CvMatchService#RAG_ENABLED_KEY.
+        if (type == RateLimiterService.RequestType.CV_MATCH) {
+            boolean useRag = jsPropertyManager.findById(CvMatchService.RAG_ENABLED_KEY)
+                    .map(JsProperty::getValue).map(Boolean::parseBoolean).orElse(false);
+            response.put("useRag", useRag);
+        }
         return ResponseEntity.ok(response);
     }
 
@@ -355,6 +379,11 @@ public class LlmConfigController {
             jsPropertyManager.save(new JsProperty(LinkedinChatReplyService.PAID_ONLY_KEY,
                     String.valueOf(Boolean.parseBoolean(body.get("paidOnly")))));
         }
+        // "Use embedding (RAG)" toggle — CV_MATCH only, see CvMatchService#RAG_ENABLED_KEY.
+        if (type == RateLimiterService.RequestType.CV_MATCH && body.containsKey("useRag")) {
+            jsPropertyManager.save(new JsProperty(CvMatchService.RAG_ENABLED_KEY,
+                    String.valueOf(Boolean.parseBoolean(body.get("useRag")))));
+        }
         return ResponseEntity.noContent().build();
     }
 
@@ -366,7 +395,8 @@ public class LlmConfigController {
             if (apiKey.isBlank()) {
                 return ResponseEntity.badRequest().body(Map.of("error", "API key is empty"));
             }
-            String id = rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.VERIFY_KEY, Map.of("apiKey", apiKey));
+            String id = rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.VERIFY_KEY,
+                    Map.of("apiKey", apiKey, "source", "webapp:LlmConfigController#verify (/llm-config paid-tier key verify)"));
             return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
         }
 

@@ -50,6 +50,21 @@
         <li class="nav-item">
             <button class="nav-link" id="tab-btn-LINKEDIN_CHAT_REPLY" data-provider="LINKEDIN_CHAT_REPLY">LinkedIn Chat Reply</button>
         </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-LINKEDIN_CV_INTENT_CLASSIFY" data-provider="LINKEDIN_CV_INTENT_CLASSIFY">LinkedIn CV Intent</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-BROWSER_AGENT_STEP" data-provider="BROWSER_AGENT_STEP">Browser Agent</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-LINKEDIN_CONTACT_SUMMARY" data-provider="LINKEDIN_CONTACT_SUMMARY">LinkedIn Contact Summary</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-SUMMARIZE_FB_POST" data-provider="SUMMARIZE_FB_POST">FB Summarize</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-RELEVANCE_FB_POST" data-provider="RELEVANCE_FB_POST">FB Relevance</button>
+        </li>
     </ul>
 
     <button onclick="history.back()" class="btn btn-secondary mb-3">← Вернуться</button>
@@ -106,6 +121,13 @@
                 <div class="text-muted small mt-1">Локальный <code>ollama serve</code>. Если приложение работает в Docker-контейнере, попробуйте <code>http://host.docker.internal:11434</code>.</div>
             </div>
             <div id="verifyError" class="text-danger small mt-1"></div>
+
+            <div id="embeddingModelWrap" class="mb-3">
+                <label for="embeddingModel" class="form-label">Embedding model (RAG-грунтинг тегами FB Relevance)</label>
+                <input type="text" id="embeddingModel" class="form-control" autocomplete="off"
+                       placeholder="text-embedding-004">
+                <div class="text-muted small mt-1">Используется <code>FacebookTopicTagEmbeddingService</code> для поиска ближайших тегов — работает только пока этот провайдер активен (кнопка "Сделать активной" выше).</div>
+            </div>
 
             <div id="modelSelectWrap" class="mb-3 d-none">
                 <label class="form-label">Models (клик — добавить/убрать; число — порядок от самой тяжёлой к самой лёгкой)</label>
@@ -193,6 +215,12 @@
                 <input type="checkbox" class="form-check-input" id="paidOnlyCheckbox">
                 <label class="form-check-label" for="paidOnlyCheckbox">
                     Использовать только платную модель (игнорировать бесплатный ключ Gemini)
+                </label>
+            </div>
+            <div id="useRagWrap" class="form-check mb-3 d-none">
+                <input type="checkbox" class="form-check-input" id="useRagCheckbox">
+                <label class="form-check-label" for="useRagCheckbox">
+                    Use embedding (RAG) — грунтовать промпт релевантными записями Knowledge Bank вместо/вместе с cv_key_points
                 </label>
             </div>
             <button id="saveModelOverrideBtn" class="btn btn-success">
