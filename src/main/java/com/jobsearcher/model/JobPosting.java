@@ -165,6 +165,21 @@ public class JobPosting {
     @Column(name = "cv_match_computed_at")
     private LocalDateTime cvMatchComputedAt;
 
+    /** {@code true} when {@link #cvMatchScore} (and matches/differences/requiredSkills) came from {@code VacancyScoreCacheService}'s semantic cache — a similar vacancy already scored by the LLM — rather than a fresh LLM call on this vacancy's own description. The `/vacancies` score badge marks this distinctly so it doesn't read as a "live" per-vacancy judgment. */
+    @Column(name = "cv_match_from_cache")
+    private Boolean cvMatchFromCache;
+
+    /** {@code VectorMatchService}'s free, LLM-generation-free % match — structured {@code skills} tags only, no prompt involved. Independent of {@link #cvMatchScore} (that one's the fuller LLM-scored path); a job can carry either, both, or neither. */
+    @Column(name = "cv_match_vector_score")
+    private Integer cvMatchVectorScore;
+
+    /** Vacancy skill tags with no candidate skill embedding within {@code VectorMatchService}'s threshold — see {@link #cvMatchVectorScore}. */
+    @Column(name = "cv_match_vector_missing_skills", columnDefinition = "TEXT")
+    private String cvMatchVectorMissingSkills;
+
+    @Column(name = "cv_match_vector_computed_at")
+    private LocalDateTime cvMatchVectorComputedAt;
+
     /**
      * The exact full prompt sent to the LLM on the most recent score computation (template + injection
      * guard + CV key points + title + wrapped description, i.e. {@code CvMatchService.buildPrompt}).
@@ -253,6 +268,14 @@ public class JobPosting {
 
     @Column(name = "user_id")
     private String userId = DefaultUser.ID;
+
+    /** Liveness of {@link #url}, kept fresh by {@code LinkCheckerService} — drives the title-column status icon. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "link_status")
+    private LinkStatus linkStatus = LinkStatus.UNKNOWN;
+
+    @Column(name = "link_checked_at")
+    private LocalDateTime linkCheckedAt;
 
     public JobPosting() {}
 
@@ -426,6 +449,12 @@ public class JobPosting {
     public String getUserId() { return userId; }
     public void setUserId(String userId) { this.userId = userId; }
 
+    public LinkStatus getLinkStatus() { return linkStatus; }
+    public void setLinkStatus(LinkStatus linkStatus) { this.linkStatus = linkStatus; }
+
+    public LocalDateTime getLinkCheckedAt() { return linkCheckedAt; }
+    public void setLinkCheckedAt(LocalDateTime linkCheckedAt) { this.linkCheckedAt = linkCheckedAt; }
+
     public String getDuplicateOf() { return duplicateOf; }
     public void setDuplicateOf(String duplicateOf) { this.duplicateOf = duplicateOf; }
 
@@ -443,6 +472,9 @@ public class JobPosting {
 
     public LocalDateTime getCvMatchComputedAt() { return cvMatchComputedAt; }
     public void setCvMatchComputedAt(LocalDateTime cvMatchComputedAt) { this.cvMatchComputedAt = cvMatchComputedAt; }
+
+    public Boolean getCvMatchFromCache() { return cvMatchFromCache; }
+    public void setCvMatchFromCache(Boolean cvMatchFromCache) { this.cvMatchFromCache = cvMatchFromCache; }
 
     // The two TEXT capture fields are @JsonIgnore'd: the vacancies list serializes JobPosting rows
     // wholesale, and a full prompt + raw response per row would bloat that payload enormously. The
@@ -503,6 +535,26 @@ public class JobPosting {
     public void setCvMatchRequiredSkills(List<String> requiredSkills) {
         this.cvMatchRequiredSkills = joinLines(requiredSkills);
     }
+
+    public Integer getCvMatchVectorScore() { return cvMatchVectorScore; }
+    public void setCvMatchVectorScore(Integer cvMatchVectorScore) { this.cvMatchVectorScore = cvMatchVectorScore; }
+
+    @JsonIgnore
+    public String getCvMatchVectorMissingSkillsRaw() { return cvMatchVectorMissingSkills; }
+    public void setCvMatchVectorMissingSkillsRaw(String cvMatchVectorMissingSkills) { this.cvMatchVectorMissingSkills = cvMatchVectorMissingSkills; }
+
+    @Transient
+    @JsonProperty("cvMatchVectorMissingSkills")
+    public List<String> getCvMatchVectorMissingSkills() {
+        return splitLines(cvMatchVectorMissingSkills);
+    }
+
+    public void setCvMatchVectorMissingSkills(List<String> missingSkills) {
+        this.cvMatchVectorMissingSkills = joinLines(missingSkills);
+    }
+
+    public LocalDateTime getCvMatchVectorComputedAt() { return cvMatchVectorComputedAt; }
+    public void setCvMatchVectorComputedAt(LocalDateTime cvMatchVectorComputedAt) { this.cvMatchVectorComputedAt = cvMatchVectorComputedAt; }
 
     public Integer getDeviationScore() { return deviationScore; }
     public void setDeviationScore(Integer deviationScore) { this.deviationScore = deviationScore; }

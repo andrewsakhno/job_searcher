@@ -11,7 +11,7 @@
 import { getPendingKnowledgeBankDrafts, enqueueKbDialogueTurn, confirmKbDialogueDraft, skipKbDialogueDraft, pollGeminiRequest } from './api.js';
 import { escapeHtml } from './utils.js';
 
-const POLL_TURN_OPTS = { intervalMs: 3000, timeoutMs: 15 * 60 * 1000 };
+const POLL_TURN_OPTS = { intervalMs: 3000 };
 const BADGE_POLL_INTERVAL_MS = 25000;
 const PANEL_STATE_KEY = 'aiAssistantPanelState';
 const PANEL_MIN_WIDTH = 280;

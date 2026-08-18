@@ -3,6 +3,7 @@ package com.jobsearcher.service;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -22,8 +23,8 @@ public class SkillGapService {
 
     public record GapResult(List<SkillCount> missing, List<SkillCount> covered) {}
 
-    public GapResult compute(List<SkillOccurrence> occurrences, String candidateSkillsCsv) {
-        Set<String> candidateSkills = parseCsv(candidateSkillsCsv);
+    public GapResult compute(List<SkillOccurrence> occurrences, Collection<String> candidateSkillNames) {
+        Set<String> candidateSkills = normalizeAll(candidateSkillNames);
 
         List<SkillCount> missing = new ArrayList<>();
         List<SkillCount> covered = new ArrayList<>();
@@ -62,10 +63,10 @@ public class SkillGapService {
         return result;
     }
 
-    private Set<String> parseCsv(String csv) {
+    private Set<String> normalizeAll(Collection<String> skillNames) {
         Set<String> result = new HashSet<>();
-        if (csv == null || csv.isBlank()) return result;
-        for (String token : csv.split(",")) {
+        if (skillNames == null) return result;
+        for (String token : skillNames) {
             String normalized = normalize(token);
             if (!normalized.isEmpty()) result.add(normalized);
         }

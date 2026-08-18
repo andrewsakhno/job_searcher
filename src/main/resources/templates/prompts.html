@@ -33,6 +33,9 @@
             <button class="nav-link" id="tab-btn-cvmatchmanual" data-bs-toggle="tab" data-bs-target="#tab-cvmatchmanual" type="button" role="tab">CV Match (manual paste)</button>
         </li>
         <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-cvmatchvector" data-bs-toggle="tab" data-bs-target="#tab-cvmatchvector" type="button" role="tab">CV Match (vector-only)</button>
+        </li>
+        <li class="nav-item" role="presentation">
             <button class="nav-link" id="tab-btn-deviation" data-bs-toggle="tab" data-bs-target="#tab-deviation" type="button" role="tab">Vacancy Deviation</button>
         </li>
         <li class="nav-item" role="presentation">
@@ -59,6 +62,15 @@
         <li class="nav-item" role="presentation">
             <button class="nav-link" id="tab-btn-translate" data-bs-toggle="tab" data-bs-target="#tab-translate" type="button" role="tab">Translate</button>
         </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-fbsummary" data-bs-toggle="tab" data-bs-target="#tab-fbsummary" type="button" role="tab">FB Post Summary</button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-fbrelevance" data-bs-toggle="tab" data-bs-target="#tab-fbrelevance" type="button" role="tab">FB Post Relevance</button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-btn-other" data-bs-toggle="tab" data-bs-target="#tab-other" type="button" role="tab">Other model overrides</button>
+        </li>
     </ul>
 
     <div class="tab-content" id="cvTabContent">
@@ -83,6 +95,7 @@
     <div class="card shadow-sm mb-4">
         <div class="card-body">
             <h5 class="card-title">CV Match — prompt & thresholds</h5>
+            <div id="cvMatchModelOverride"></div>
             <div class="mb-3">
                 <label class="form-label small text-muted">Prompt used to compute the CV match score</label>
                 <textarea id="cvMatchPrompt" class="form-control" rows="8"></textarea>
@@ -120,6 +133,7 @@
                 pasted vacancy text") — kept independent of the "CV Match" prompt above so tuning one can't
                 silently change the other.
             </p>
+            <div id="cvMatchManualModelOverride"></div>
             <div class="mb-3">
                 <label class="form-label small text-muted">Prompt used to compute unmatched skills for a pasted vacancy description</label>
                 <textarea id="cvMatchManualPrompt" class="form-control" rows="8"></textarea>
@@ -130,6 +144,30 @@
             </button>
             <button id="resetCvMatchManualPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
             <span id="saveCvMatchManualSettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-cvmatchvector" role="tabpanel">
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">CV Match (vector-only) — threshold</h5>
+            <p class="text-muted small">
+                Free, no LLM generation call: compares the candidate's skill list (<code>candidate_skills</code>
+                on <a href="/profile">/profile</a>) against a vacancy's structured skill tags via cached
+                embedding cosine similarity (see "Vector match" button on <code>/vacancies</code> and
+                "Vector check (free)" on the manual CV-generate modal). No prompt — just this one distance
+                cutoff for "skill A is close enough to skill B to count as covered".
+            </p>
+            <div class="mb-3">
+                <label class="form-label small text-muted">Cosine-distance threshold (0 = identical, 2 = opposite; lower = stricter). Default 0.5 — with the free Ollama nomic-embed-text model, related short skill phrases typically land ~0.33-0.50 and unrelated ones ~0.59+, so values much below 0.5 will match almost nothing.</label>
+                <input type="number" id="cvMatchVectorThreshold" class="form-control" min="0" max="2" step="0.01" style="max-width:160px">
+            </div>
+            <button id="saveCvMatchVectorSettingsBtn" class="btn btn-success">
+                <span id="saveCvMatchVectorSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <span id="saveCvMatchVectorSettingsMsg" class="small ms-2"></span>
         </div>
     </div>
     </div>
@@ -160,6 +198,7 @@
     <div class="card shadow-sm mb-4">
         <div class="card-body">
             <h5 class="card-title">CV Generation — prompt</h5>
+            <div id="cvGenerateModelOverride"></div>
             <div class="mb-3">
                 <label class="form-label small text-muted">
                     Prompt used to generate a vacancy-tailored CV (the "Tailored CV" card on a vacancy page).
@@ -229,6 +268,7 @@
     <div class="card shadow-sm mb-4">
         <div class="card-body">
             <h5 class="card-title">Cover Letter Generation — prompt</h5>
+            <div id="coverLetterModelOverride"></div>
             <div class="mb-3">
                 <label class="form-label small text-muted">
                     Prompt used to generate a vacancy-tailored cover letter (the "Cover letter" button on /vacancies).
@@ -251,6 +291,7 @@
     <div class="card shadow-sm mb-4">
         <div class="card-body">
             <h5 class="card-title">Knowledge Bank AI Assistant — dialogue prompt</h5>
+            <div id="kbDialogueModelOverride"></div>
             <div class="mb-3">
                 <label class="form-label small text-muted">
                     Prompt driving the multi-turn "interview me about this skill" dialogue that turns a draft
@@ -308,6 +349,7 @@
                 REJECTION / OTHER. The JSON contract <code>{"classification","reason"}</code> must stay intact —
                 the classifier hard-parses that shape.
             </p>
+            <div id="emailClassifyModelOverride"></div>
             <div class="mb-3">
                 <textarea id="emailClassifyPrompt" class="form-control" rows="10"></textarea>
             </div>
@@ -329,6 +371,7 @@
                 Prompt used to merge 2+ Knowledge Bank entries into one description on the <code>/profile</code>
                 "Combine" bulk action.
             </p>
+            <div id="kbCombineModelOverride"></div>
             <div class="mb-3">
                 <textarea id="kbCombinePrompt" class="form-control" rows="10"></textarea>
             </div>
@@ -351,6 +394,7 @@
                 the candidate's next reply in a live LinkedIn messaging conversation. The master CV and the
                 scraped conversation transcript are appended automatically.
             </p>
+            <div id="linkedinChatModelOverride"></div>
             <div class="mb-3">
                 <textarea id="linkedinChatPrompt" class="form-control" rows="10"></textarea>
                 <div class="form-text">The prompt must keep instructing the model to answer with the exact <code>{"reply": "..."}</code> JSON schema — the panel can't parse anything else.</div>
@@ -431,25 +475,41 @@
             <table class="table table-sm align-middle" id="linkedinReplyRulesTable">
                 <thead>
                     <tr>
-                        <th style="width: 40%">Situation</th>
-                        <th style="width: 45%">Guidance</th>
+                        <th style="width: 30%">Situation</th>
+                        <th style="width: 30%">Guidance</th>
+                        <th style="width: 25%">Tone</th>
                         <th style="width: 15%"></th>
                     </tr>
                 </thead>
                 <tbody id="linkedinReplyRulesBody"></tbody>
             </table>
             <div class="row g-2 align-items-start">
-                <div class="col-5">
+                <div class="col-4">
                     <textarea id="linkedinReplyRuleSituation" class="form-control" rows="2" placeholder="Situation, e.g. asks for a phone number to keep talking off-platform"></textarea>
                 </div>
-                <div class="col-5">
+                <div class="col-4">
                     <textarea id="linkedinReplyRuleGuidance" class="form-control" rows="2" placeholder="Guidance, e.g. politely decline, we haven't agreed yet to move to a call"></textarea>
+                </div>
+                <div class="col-2">
+                    <textarea id="linkedinReplyRuleTone" class="form-control" rows="2" placeholder="Tone, e.g. warm, brief"></textarea>
                 </div>
                 <div class="col-2">
                     <button id="addLinkedinReplyRuleBtn" class="btn btn-success w-100">Добавить</button>
                 </div>
             </div>
             <span id="linkedinReplyRulesMsg" class="small ms-2"></span>
+
+            <hr class="my-4">
+
+            <h6>Rephrase — model override</h6>
+            <p class="text-muted small">
+                Before every reply is drafted, GUIDANCE (with its TONE) from each rule above is rephrased fresh
+                by a dedicated LLM pass, so the wording offered to the drafting model varies each time instead
+                of staying fixed to what's typed above. Same PROVIDER|MODEL mechanism as every other model
+                override on this page, scoped to just this pass — pick a model here (a local Ollama model is
+                fine, this call is small) or leave it default to reuse whatever model drafts the reply.
+            </p>
+            <div id="linkedinChatRephraseModelOverride"></div>
         </div>
     </div>
     </div>
@@ -463,6 +523,7 @@
                 next low-level action (click/type/scroll/navigate/wait/done) on whatever page is open, given
                 the candidate's goal and the page's visible elements.
             </p>
+            <div id="browserAgentModelOverride"></div>
             <div class="mb-3">
                 <textarea id="browserAgentPrompt" class="form-control" rows="10"></textarea>
                 <div class="form-text">The prompt must keep instructing the model to answer with the exact action JSON schema (<code>type</code>/<code>targetId</code>/<code>value</code>/<code>reason</code>/<code>risky</code>) — the extension can't parse anything else. It must also keep marking sends/submits/connects/payments as <code>"risky": true</code>, since those always pause for the candidate's approval before executing regardless of this flag.</div>
@@ -478,7 +539,84 @@
     </div>
 
     <div class="tab-pane fade" id="tab-translate" role="tabpanel">
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">Translate — model override</h5>
+            <p class="text-muted small">Applies to every named translate prompt below (one shared override, not per-prompt).</p>
+            <div id="translateModelOverride"></div>
+        </div>
+    </div>
     <div id="translatePromptsList"></div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-fbsummary" role="tabpanel">
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">FB Post Summary — prompt</h5>
+            <p class="text-muted small">
+                Used by the "summarize" widget in the FB Groups table's "Опубликовано" column — produces a
+                3-6 word gist of a post's text.
+            </p>
+            <div id="fbGroupsSummaryModelOverride"></div>
+            <div class="mb-3">
+                <label class="form-label small text-muted">Prompt used to summarize a Facebook group post</label>
+                <textarea id="fbGroupsSummaryPrompt" class="form-control" rows="8"></textarea>
+            </div>
+            <button id="saveFbGroupsSummarySettingsBtn" class="btn btn-success">
+                <span id="saveFbGroupsSummarySettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetFbGroupsSummaryPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveFbGroupsSummarySettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-fbrelevance" role="tabpanel">
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">FB Post Relevance — prompt</h5>
+            <p class="text-muted small">
+                Used by the "analyze relevance" widget in the FB Groups table's "Опубликовано" column — scores
+                a post 0-100 on how "needed" it is, grounded on the tagged topics from the "Ключевые темы" table.
+                Must return a strict <code>{"score", "reason"}</code> JSON object.
+            </p>
+            <div id="fbGroupsRelevanceModelOverride"></div>
+            <div class="mb-3">
+                <label class="form-label small text-muted">Prompt used to score a Facebook group post's relevance</label>
+                <textarea id="fbGroupsRelevancePrompt" class="form-control" rows="8"></textarea>
+            </div>
+            <button id="saveFbGroupsRelevanceSettingsBtn" class="btn btn-success">
+                <span id="saveFbGroupsRelevanceSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetFbGroupsRelevancePromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveFbGroupsRelevanceSettingsMsg" class="small ms-2"></span>
+        </div>
+    </div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-other" role="tabpanel">
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">LinkedIn Contact Summary — model override</h5>
+            <p class="text-muted small">
+                Used by the "Summarize" button on a managed contact's "Recent activity" pill (<code>/profile</code>'s
+                LinkedIn Agent tab). No user-editable prompt for this one (fixed constant in the service) — just the model.
+            </p>
+            <div id="linkedinContactSummaryModelOverride"></div>
+        </div>
+    </div>
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">LinkedIn CV-Intent Classifier — model override</h5>
+            <p class="text-muted small">
+                Disabled proof-of-concept (<code>LinkedinCvIntentClassifierService.ENABLED = false</code>) kept wired
+                end-to-end for a possible future rework — no user-editable prompt, just the model override.
+            </p>
+            <div id="linkedinCvIntentModelOverride"></div>
+        </div>
+    </div>
     </div>
 
     </div>

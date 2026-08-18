@@ -116,6 +116,11 @@ public class LinkedinManagedContactManager {
         return repository.findAllByOrderByLastMessageAtDesc();
     }
 
+    @Transactional(readOnly = true)
+    public Optional<LinkedinManagedContact> findByThreadId(String threadId) {
+        return repository.findByThreadId(threadId);
+    }
+
     /**
      * Removes a contact from the managed list entirely — unlike the rest of this class, this IS a hard
      * delete (candidate-initiated, from the Profile page's chat view), not a staleness flip. Callers must
@@ -125,5 +130,17 @@ public class LinkedinManagedContactManager {
     @Transactional
     public void delete(String threadId) {
         repository.findByThreadId(threadId).ifPresent(repository::delete);
+    }
+
+    /** Writes the candidate-visible summary field verbatim — used both by a completed {@code LinkedinContactSummaryService} generation and by the candidate's own manual edit of that field. */
+    @Transactional
+    public void saveSummary(String threadId, String summaryText) {
+        repository.findByThreadId(threadId).ifPresent(contact -> contact.setSummaryText(summaryText));
+    }
+
+    /** Clears the stored summary so the pill's summarize widget goes back to its button state. */
+    @Transactional
+    public void clearSummary(String threadId) {
+        repository.findByThreadId(threadId).ifPresent(contact -> contact.setSummaryText(null));
     }
 }

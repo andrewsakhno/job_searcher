@@ -12,8 +12,10 @@ import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Ollama {@link LLMAbstractEngine} — talks to a locally-running {@code ollama serve} instance via
@@ -42,6 +44,9 @@ public class LLMOllamaEngine extends LLMAbstractEngine {
     public static final long DEFAULT_MAX_ATTEMPTS = 3L;
     public static final String TIMEOUT_SECS_KEY = "ollama_timeout_secs";
     public static final long DEFAULT_TIMEOUT_SECS = 120L;
+
+    public static final String EMBEDDING_MODEL_KEY = "ollama_embedding_model";
+    public static final String DEFAULT_EMBEDDING_MODEL = "nomic-embed-text";
 
     public LLMOllamaEngine(JsPropertyManager jsPropertyManager) {
         super(jsPropertyManager);
@@ -80,22 +85,75 @@ public class LLMOllamaEngine extends LLMAbstractEngine {
      * that way) round-trips to exactly the same request as before.
      */
     @Override
-    protected Map<String, Object> callModel(String model, List<ConversationTurn> turns) throws Exception {
+    protected Map<String, Object> callModel(String model, List<ConversationTurn> turns, SamplingOptions options) throws Exception {
         String url = currentBaseUrl() + "/api/generate";
-        Map<String, Object> requestBody = Map.of(
-                "model", model,
-                "prompt", flattenTurns(turns),
-                "stream", false,
-                "format", "json"
-        );
+        String prompt = flattenTurns(turns);
+        Map<String, Object> requestBody = new HashMap<>(promptRequestsJson(prompt)
+                ? Map.of("model", model, "prompt", prompt, "stream", false, "format", "json")
+                : Map.of("model", model, "prompt", prompt, "stream", false));
+        if (options != null) {
+            requestBody.put("options", samplingOptionsPayload(options));
+        }
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         return timeoutAwareRestTemplate().postForObject(url, new HttpEntity<>(requestBody, headers), Map.class);
     }
 
+    /**
+     * Ollama's {@code format: "json"} is a hard structured-output constraint, not a hint — forcing it
+     * unconditionally made every call (including plain-text callers like the FB post summarizer,
+     * {@link com.jobsearcher.service.FacebookPostSummaryService}) come back JSON-wrapped instead of
+     * the bare text the caller asked for. Every prompt that actually wants JSON already carries an
+     * explicit "respond ONLY ... JSON" instruction (see the {@code *_prompt} entries in
+     * {@code default-values.yml}), so that instruction doubles as the signal for whether to set the
+     * constraint, instead of threading a flag through every {@code submit*} call site. Requiring
+     * "ONLY" near "JSON" (rather than a bare "JSON" substring) also keeps a stray mention of the word
+     * inside untrusted appended content — e.g. an FB post about a "JSON API" job — from tripping it.
+     */
+    private static final Pattern JSON_INSTRUCTION = Pattern.compile("(?i)\\bONLY\\b[^.\\n]{0,40}\\bJSON\\b");
+
+    private static boolean promptRequestsJson(String prompt) {
+        return JSON_INSTRUCTION.matcher(prompt).find();
+    }
+
+    /** {@code /api/generate}'s {@code options} object — only the fields {@link SamplingOptions} actually set, so a caller pinning just a temperature doesn't also force an arbitrary seed. */
+    private static Map<String, Object> samplingOptionsPayload(SamplingOptions options) {
+        Map<String, Object> payload = new HashMap<>();
+        if (options.temperature() != null) payload.put("temperature", options.temperature());
+        if (options.seed() != null) payload.put("seed", options.seed());
+        return payload;
+    }
+
     @Override
     protected String extractText(Map<String, Object> response) {
         return response == null || response.get("response") == null ? "" : String.valueOf(response.get("response"));
+    }
+
+    @Override
+    public String getEmbeddingModelId() {
+        return jsPropertyManager.findById(EMBEDDING_MODEL_KEY).map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(DEFAULT_EMBEDDING_MODEL);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public float[] embed(String text) throws Exception {
+        String url = currentBaseUrl() + "/api/embeddings";
+        Map<String, Object> requestBody = Map.of("model", getEmbeddingModelId(), "prompt", text);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        Map<String, Object> response = timeoutAwareRestTemplate()
+                .postForObject(url, new HttpEntity<>(requestBody, headers), Map.class);
+        List<Double> values = response == null ? null : (List<Double>) response.get("embedding");
+        if (values == null || values.isEmpty()) {
+            throw new IllegalStateException("Ollama returned no embedding for model " + getEmbeddingModelId());
+        }
+        float[] vector = new float[values.size()];
+        for (int i = 0; i < values.size(); i++) {
+            vector[i] = values.get(i).floatValue();
+        }
+        return vector;
     }
 
     /** A connection failure/timeout (daemon down, or a model still loading into memory) or a 500 ("model is currently loading") — worth a short retry, unlike a genuine 4xx request error. */

@@ -179,6 +179,7 @@ public class CvGenerationService {
         Map<String, String> payload = new HashMap<>();
         payload.put("jobId", jobId);
         payload.put("language", language);
+        payload.put("source", "webapp:CvGenerationService#enqueue (per-vacancy Generate CV button)");
         putOverride(payload);
         return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_GENERATE, payload);
     }
@@ -198,6 +199,7 @@ public class CvGenerationService {
         Map<String, String> payload = new HashMap<>();
         payload.put("description", description);
         payload.put("language", language);
+        payload.put("source", "webapp:CvGenerationService#enqueueManual (\"Generate CV from pasted vacancy text\" modal)");
         putOverride(payload);
         return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.CV_GENERATE, payload);
     }

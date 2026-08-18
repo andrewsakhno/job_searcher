@@ -1,6 +1,6 @@
 // Vacancy page functionality
 
-import { apiFetch } from './api.js';
+import { apiFetch, pollCvGenerate as cvGenPoll } from './api.js';
 
 const inputStates = new Map();
 
@@ -152,17 +152,6 @@ async function cvGenLoad() {
     } catch (e) {
         cvGenShowEmpty();
     }
-}
-
-async function cvGenPoll(id, {intervalMs = 3000, timeoutMs = 15 * 60 * 1000} = {}) {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-        const resp = await apiFetch('/api/cv-generate/poll/' + encodeURIComponent(id));
-        const data = await resp.json();
-        if (data.status !== 'PENDING') return data;
-        await new Promise(r => setTimeout(r, intervalMs));
-    }
-    return {status: 'FAILED', error: 'Timed out waiting for CV generation'};
 }
 
 if (cvGenCard) {

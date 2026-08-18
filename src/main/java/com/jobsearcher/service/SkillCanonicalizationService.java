@@ -6,8 +6,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -66,6 +68,34 @@ public class SkillCanonicalizationService {
             if (seen.add(skill.getId())) out.add(skill);
         }
         return out;
+    }
+
+    /**
+     * Tokenizes each raw term (e.g. an SEO-style category slug like {@code "Senior-Golang-Architect"})
+     * and matches word n-grams (up to 3 words, to catch multi-word skill names) against {@code cache}'s
+     * keys, so hyphenated/compound source text yields the real atomic skill names it contains ({@code
+     * "Golang"}) instead of being stored verbatim as one bogus multi-word "skill". Rows flagged {@link
+     * Skill#isNotSkill()} are skipped. Meant for sources whose only skill signal is free-form/slug text
+     * rather than an already-clean technology list (see {@link
+     * com.jobsearcher.scraper.HimalayasScraperService}).
+     */
+    public List<String> matchKnownSkills(Collection<String> rawTerms, Map<String, Skill> cache) {
+        if (rawTerms == null || rawTerms.isEmpty()) return List.of();
+        Set<String> matched = new LinkedHashSet<>();
+        for (String raw : rawTerms) {
+            if (raw == null || raw.isBlank()) continue;
+            String[] tokens = raw.toLowerCase().trim().split("[^a-z0-9]+");
+            for (int i = 0; i < tokens.length; i++) {
+                if (tokens[i].isEmpty()) continue;
+                StringBuilder ngram = new StringBuilder(tokens[i]);
+                for (int len = 1; len <= 3 && i + len <= tokens.length; len++) {
+                    if (len > 1) ngram.append(' ').append(tokens[i + len - 1]);
+                    Skill skill = cache.get(ngram.toString());
+                    if (skill != null && !skill.isNotSkill()) matched.add(skill.getName());
+                }
+            }
+        }
+        return new ArrayList<>(matched);
     }
 
     /** Snapshot of the current canonical spelling per normalized (lower + trim) role — load once per drain batch. */

@@ -4,7 +4,7 @@ import { getFilterState, addFilterValue, removeFilterValue, clearFilterState, ap
 
 // ---- Shared helpers ----
 
-async function loadFilterPills(name, popupId, pillsId) {
+export async function loadFilterPills(name, popupId, pillsId) {
     const items = await getFilterState(name);
     console.debug('[vacancies] loadFilterPills: received', name, items);
     renderPills(name, popupId, pillsId, items);
@@ -59,7 +59,7 @@ function renderPills(name, popupId, pillsId, items) {
     reapplyPopupSearch(popupId);
 }
 
-async function addAndRefresh(name, value, preferred, popupId, pillsId) {
+export async function addAndRefresh(name, value, preferred, popupId, pillsId) {
     console.debug('[vacancies] addAndRefresh:', name, '=', value, 'preferred=', preferred);
     await addFilterValue(name, value, preferred);
     await loadFilterPills(name, popupId, pillsId);
@@ -67,7 +67,7 @@ async function addAndRefresh(name, value, preferred, popupId, pillsId) {
     document.dispatchEvent(new CustomEvent('filterChanged'));
 }
 
-async function clearAndRefresh(name, popupId, pillsId) {
+export async function clearAndRefresh(name, popupId, pillsId) {
     console.debug('[vacancies] clearAndRefresh:', name);
     await clearFilterState(name);
     await loadFilterPills(name, popupId, pillsId);
@@ -404,7 +404,7 @@ export function initColumnFilters() {
 
 // ---- Cell modal (shared by skills, company, location) ----
 
-function showCellModal(type, value, onInclude, onExclude) {
+export function showCellModal(type, value, onInclude, onExclude) {
     document.getElementById('skillModalHeader').textContent = type + ': ' + value;
     document.getElementById('skillModalTitleBold').textContent = value;
     document.getElementById('skillModalBackdrop').style.display = 'block';
@@ -488,7 +488,8 @@ const _popupGeometry = {};   // { filterName: {x, y, w, h} }
 const _geoSaveTimers = {};   // debounce per filter
 
 async function loadAllPopupGeometries() {
-    const names = ['titles', 'skills', 'companies', 'locations', 'subSources'];
+    const names = Array.from(document.querySelectorAll('.filter-popup[data-filter]'))
+        .map(popup => popup.dataset.filter);
     await Promise.all(names.map(async name => {
         try {
             const resp = await apiFetch(`/api/properties/kv/filter_popup_${name}`);

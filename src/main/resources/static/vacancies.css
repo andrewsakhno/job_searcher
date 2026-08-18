@@ -220,6 +220,25 @@ th .col-filter-btn.active { color: #ffc107; }
 .cv-match-btn.score-yellow { background: #ffc107; color: #212529; }
 .cv-match-btn.score-red { background: #dc3545; }
 .cv-match-btn.score-error { background: #fd7e14; }
+.cv-match-btn.from-cache { opacity: 0.75; }
+.cv-match-cache-icon { font-size: 0.75em; margin-left: 2px; vertical-align: middle; }
+.vector-match-btn {
+    font-size: 0.85rem;
+    padding: 2px 6px;
+    line-height: 1.2;
+    border-radius: 3px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    vertical-align: middle;
+    margin-left: 3px;
+    background: #adb5bd;
+    color: #fff;
+    transition: background-color 0.15s;
+}
+.vector-match-btn:hover { background: #868e96; }
+.vector-match-btn.score-green { background: #198754; }
+.vector-match-btn.score-yellow { background: #ffc107; color: #212529; }
+.vector-match-btn.score-red { background: #dc3545; }
 .deviation-btn {
     font-size: 0.85rem;
     padding: 2px 6px;
@@ -278,6 +297,10 @@ th .col-filter-btn.active { color: #ffc107; }
 .title-pill.exclude {
     background: #f8d7da;
     color: #842029;
+}
+.link-status-icon {
+    font-size: 0.85rem;
+    vertical-align: middle;
 }
 .preferred-badge {
     background-color: #d1e7dd !important;

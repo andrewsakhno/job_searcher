@@ -10,6 +10,8 @@ import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 
 import com.jobsearcher.android.db.dao.EmailMatchDao;
+import com.jobsearcher.android.db.dao.FacebookPostDao;
+import com.jobsearcher.android.db.dao.FacebookPostTranslationDao;
 import com.jobsearcher.android.db.dao.FilterEntryDao;
 import com.jobsearcher.android.db.dao.KnowledgeBankEntryDao;
 import com.jobsearcher.android.db.dao.LinkedinNotificationDao;
@@ -17,6 +19,8 @@ import com.jobsearcher.android.db.dao.NoteDao;
 import com.jobsearcher.android.db.dao.PendingKbInterviewDao;
 import com.jobsearcher.android.db.dao.VacancyDao;
 import com.jobsearcher.android.db.entity.EmailMatchEntity;
+import com.jobsearcher.android.db.entity.FacebookPostEntity;
+import com.jobsearcher.android.db.entity.FacebookPostTranslationEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
 import com.jobsearcher.android.db.entity.LinkedinNotificationEntity;
@@ -25,8 +29,8 @@ import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 
 @Database(
-    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class, PendingKbInterviewEntity.class, LinkedinNotificationEntity.class},
-    version = 14,
+    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class, PendingKbInterviewEntity.class, LinkedinNotificationEntity.class, FacebookPostEntity.class, FacebookPostTranslationEntity.class},
+    version = 16,
     exportSchema = false
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -177,6 +181,34 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    /** Backs the bottom-nav "FB Groups" tab — mirrors {@code facebook_posts} from the webapp, see {@code SyncService#buildFacebookPosts}. */
+    static final Migration MIGRATION_14_15 = new Migration(14, 15) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS facebook_posts ("
+                + "id INTEGER PRIMARY KEY NOT NULL, "
+                + "group_name TEXT, "
+                + "group_url TEXT, "
+                + "author TEXT, "
+                + "author_url TEXT, "
+                + "text TEXT, "
+                + "post_url TEXT, "
+                + "posted_at_text TEXT, "
+                + "scraped_at TEXT)");
+        }
+    };
+
+    /** Local-only translation cache for FB group posts — survives facebook_posts' deleteAll+insertAll since it lives in its own table. */
+    static final Migration MIGRATION_15_16 = new Migration(15, 16) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS facebook_post_translations ("
+                + "postId INTEGER PRIMARY KEY NOT NULL, "
+                + "translated_text TEXT, "
+                + "target_lang TEXT)");
+        }
+    };
+
     public abstract VacancyDao vacancyDao();
     public abstract FilterEntryDao filterEntryDao();
     public abstract NoteDao noteDao();
@@ -184,6 +216,8 @@ public abstract class AppDatabase extends RoomDatabase {
     public abstract KnowledgeBankEntryDao knowledgeBankEntryDao();
     public abstract PendingKbInterviewDao pendingKbInterviewDao();
     public abstract LinkedinNotificationDao linkedinNotificationDao();
+    public abstract FacebookPostDao facebookPostDao();
+    public abstract FacebookPostTranslationDao facebookPostTranslationDao();
 
     public static AppDatabase get(Context context) {
         if (instance == null) {
@@ -193,7 +227,7 @@ public abstract class AppDatabase extends RoomDatabase {
                             context.getApplicationContext(),
                             AppDatabase.class,
                             "job_searcher.db")
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
                         .build();
                 }
             }

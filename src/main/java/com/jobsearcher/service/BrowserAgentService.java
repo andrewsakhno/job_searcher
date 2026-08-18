@@ -83,6 +83,7 @@ public class BrowserAgentService {
         payload.put("title", title == null ? "" : title);
         payload.put("elements", elementsJson == null ? "[]" : elementsJson);
         payload.put("history", historyJson == null ? "[]" : historyJson);
+        payload.put("source", "chrome-extension:Browser Agent step (candidate-initiated goal-directed navigation run)");
         String[] override = RateLimiterService.splitModelOverride(
                 modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
         if (!override[0].isEmpty()) {

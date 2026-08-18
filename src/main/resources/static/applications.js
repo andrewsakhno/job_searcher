@@ -7,7 +7,7 @@
 // poll each to completion (GET /api/applications/email-classify/poll/{id}) — mirroring cv-generate.js's
 // pollCvGenerate idiom — then reload the page so the server-rendered status badges pick up the results.
 
-import { apiFetch } from './api.js';
+import { apiFetch, pollUntilDone } from './api.js';
 
 (function () {
     'use strict';
@@ -39,15 +39,9 @@ import { apiFetch } from './api.js';
 
     // --- polling (same shape as api.js pollCvGenerate) ---
 
-    async function pollEmailClassify(id, {intervalMs = 3000, timeoutMs = 15 * 60 * 1000} = {}) {
-        const start = Date.now();
-        while (Date.now() - start < timeoutMs) {
-            const resp = await apiFetch('/api/applications/email-classify/poll/' + encodeURIComponent(id));
-            const data = await resp.json().catch(() => ({}));
-            if (data.status && data.status !== 'PENDING') return data;
-            await new Promise(r => setTimeout(r, intervalMs));
-        }
-        return {status: 'FAILED', error: 'Timed out waiting for email classification'};
+    async function pollEmailClassify(id, {intervalMs = 3000} = {}) {
+        return pollUntilDone('/api/applications/email-classify/poll/' + encodeURIComponent(id),
+            {intervalMs, isDone: d => !!d.status && d.status !== 'PENDING'});
     }
 
     // Polls one inbox row until its content has been fetched (or failed) — same idiom as pollEmailClassify,
@@ -67,20 +61,17 @@ import { apiFetch } from './api.js';
 
     // --- check-email flow ---
 
-    // Polls the background full-mailbox backfill's status until running===false (or the timeout), calling
-    // onProgress with each snapshot so the banner can show live progress. Returns the final status.
-    async function pollCheckEmailStatus(onProgress, {intervalMs = 2500, timeoutMs = 60 * 60 * 1000} = {}) {
-        const start = Date.now();
-        let last = {running: false, queuedIds: []};
-        while (Date.now() - start < timeoutMs) {
+    // Polls the background full-mailbox backfill's status until running===false, calling onProgress
+    // with each snapshot so the banner can show live progress. Never gives up client-side — the
+    // backfill keeps running server-side regardless of whether anyone is polling it.
+    async function pollCheckEmailStatus(onProgress, {intervalMs = 2500} = {}) {
+        while (true) {
             const resp = await apiFetch('/api/applications/check-email/status');
             const data = await resp.json().catch(() => ({}));
-            last = data;
             if (onProgress) onProgress(data);
             if (data.running === false) return data;
             await new Promise(r => setTimeout(r, intervalMs));
         }
-        return last;
     }
 
     async function checkEmail() {

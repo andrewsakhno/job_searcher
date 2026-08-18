@@ -36,7 +36,10 @@ services:
     restart: unless-stopped
 
   postgres:
-    image: postgres:16-alpine
+    # pgvector/pgvector:pg16 = the official postgres:16 image plus the pgvector extension
+    # (needed by VacancyScoreCacheService's semantic cv-match cache) — otherwise a drop-in
+    # replacement, same data directory layout as postgres:16.
+    image: pgvector/pgvector:pg16
     container_name: jobsearcher-db
     environment:
       POSTGRES_DB: jobsearcher

@@ -74,6 +74,7 @@ public class KnowledgeBankCombineService {
         Map<String, String> payload = new HashMap<>();
         payload.put("ids", joined);
         payload.put("resultSkill", resultSkill);
+        payload.put("source", "webapp:KnowledgeBankCombineService#enqueuePreview (Knowledge Bank \"combine entries\" preview)");
         String[] override = RateLimiterService.splitModelOverride(
                 modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
         if (!override[0].isEmpty()) {

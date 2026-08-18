@@ -3,6 +3,8 @@ package com.jobsearcher.manager;
 import com.jobsearcher.model.AbstractFilterState;
 import com.jobsearcher.model.FilterActions;
 import com.jobsearcher.model.FilterCompanies;
+import com.jobsearcher.model.FilterFbAuthors;
+import com.jobsearcher.model.FilterFbGroups;
 import com.jobsearcher.model.FilterLocations;
 import com.jobsearcher.model.FilterSkills;
 import com.jobsearcher.model.FilterSources;
@@ -11,6 +13,8 @@ import com.jobsearcher.model.FilterSubSources;
 import com.jobsearcher.model.FilterTitles;
 import com.jobsearcher.repository.FilterActionsRepository;
 import com.jobsearcher.repository.FilterCompaniesRepository;
+import com.jobsearcher.repository.FilterFbAuthorsRepository;
+import com.jobsearcher.repository.FilterFbGroupsRepository;
 import com.jobsearcher.repository.FilterLocationsRepository;
 import com.jobsearcher.repository.FilterSkillsRepository;
 import com.jobsearcher.repository.FilterSourcesRepository;
@@ -44,6 +48,8 @@ public class FilterStateManager {
     private final FilterSourcesRepository sourcesRepo;
     private final FilterSubSourcesRepository subSourcesRepo;
     private final FilterActionsRepository actionsRepo;
+    private final FilterFbGroupsRepository fbGroupsRepo;
+    private final FilterFbAuthorsRepository fbAuthorsRepo;
     private final JdbcTemplate jdbcTemplate;
 
     public FilterStateManager(FilterTitlesRepository titlesRepo,
@@ -53,6 +59,8 @@ public class FilterStateManager {
                               FilterSourcesRepository sourcesRepo,
                               FilterSubSourcesRepository subSourcesRepo,
                               FilterActionsRepository actionsRepo,
+                              FilterFbGroupsRepository fbGroupsRepo,
+                              FilterFbAuthorsRepository fbAuthorsRepo,
                               JdbcTemplate jdbcTemplate) {
         this.titlesRepo = titlesRepo;
         this.skillsRepo = skillsRepo;
@@ -61,6 +69,8 @@ public class FilterStateManager {
         this.sourcesRepo = sourcesRepo;
         this.subSourcesRepo = subSourcesRepo;
         this.actionsRepo = actionsRepo;
+        this.fbGroupsRepo = fbGroupsRepo;
+        this.fbAuthorsRepo = fbAuthorsRepo;
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -130,6 +140,8 @@ public class FilterStateManager {
             case "sources"    -> sourcesRepo.findAll();
             case "subSources" -> subSourcesRepo.findAll();
             case "actions"    -> actionsRepo.findAll();
+            case "fbGroups"   -> fbGroupsRepo.findAll();
+            case "fbAuthors"  -> fbAuthorsRepo.findAll();
             default           -> List.of();
         };
         return rows.stream().collect(Collectors.toMap(
@@ -159,6 +171,8 @@ public class FilterStateManager {
             case "sources"    -> sourcesRepo.findAll();
             case "subSources" -> subSourcesRepo.findAll();
             case "actions"    -> actionsRepo.findAll();
+            case "fbGroups"   -> fbGroupsRepo.findAll();
+            case "fbAuthors"  -> fbAuthorsRepo.findAll();
             default           -> List.of();
         };
         return rows.stream()
@@ -253,6 +267,8 @@ public class FilterStateManager {
             case "sources"    -> sourcesRepo.findById(value).ifPresent(sourcesRepo::delete);
             case "subSources" -> subSourcesRepo.findById(value).ifPresent(subSourcesRepo::delete);
             case "actions"    -> actionsRepo.findById(value).ifPresent(actionsRepo::delete);
+            case "fbGroups"   -> fbGroupsRepo.findById(value).ifPresent(fbGroupsRepo::delete);
+            case "fbAuthors"  -> fbAuthorsRepo.findById(value).ifPresent(fbAuthorsRepo::delete);
         }
     }
 

@@ -3,6 +3,45 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 });
 
+// ---- FSM helper ---------------------------------------------------------------------------------
+// Shared shape behind FlowRun (below) and AgentRun (browser agent, further down this file): each is
+// a small state machine, one live instance per key (jobId/tabId) held in a registry for this service
+// worker's lifetime. Extracting the state field + registry + error-landing pattern here keeps each
+// class's actual logic — the fill pipeline, the read/decide/act loop — as the only thing that
+// differs between them; how a transition is surfaced (persist server-side, broadcast a runtime
+// message, both, neither) stays a per-class decision via the onStateChange hook.
+
+/** key -> run instance, kept only for this service worker's lifetime — if Chrome recycles the worker mid-run, resuming becomes a silent no-op (each call site's own comment covers its specific re-entry story). */
+class RunRegistry {
+  constructor() {
+    this.byKey = new Map();
+  }
+  get(key) { return this.byKey.get(key); }
+  set(key, run) { this.byKey.set(key, run); }
+  delete(key) { this.byKey.delete(key); }
+}
+
+/** this.state plus a uniform landing spot for "something threw mid-run". setState() always awaits the subclass's onStateChange hook before returning, so callers can rely on its side effect (if any) having happened. */
+class RunFSM {
+  constructor(initialState, errorState = 'ERROR') {
+    this.state = initialState;
+    this.errorState = errorState;
+  }
+
+  /** Subclasses override to react to a transition; default is silent (a state machine with nothing to notify). */
+  async onStateChange(_state) {}
+
+  async setState(state) {
+    this.state = state;
+    await this.onStateChange(state);
+  }
+
+  async fail(error, label) {
+    console.error(`[${label || this.constructor.name}] failed in state ${this.state}:`, error);
+    await this.setState(this.errorState);
+  }
+}
+
 // "Flow" auto-apply orchestration — one FlowRun state machine per in-flight jobId, driving a fill
 // Pipeline. All localhost:8080 networking happens here (a privileged extension context, unaffected
 // by the target job site's CSP) — the content script injected into the vacancy tab never calls the
@@ -138,26 +177,24 @@ const FILL_PIPELINE = [loadContextStep, resolveOpsStep, attachCvFileStep, fillPa
 // the side panel; every entry point (onTabLoaded/run) is wrapped so a thrown error always lands on
 // ERROR instead of leaving the vacancies-table button silently frozen on IN_PROGRESS forever.
 
-class FlowRun {
+class FlowRun extends RunFSM {
   constructor(jobId, tabId, url) {
-    this.jobId = jobId;
-    this.tabId = tabId;
     // Provisional — startFlow already persisted IN_PROGRESS server-side, so the initial state here
     // is purely local bookkeeping until the tab finishes loading (see onTabLoaded).
+    super(FlowState.NAVIGATING, FlowState.ERROR);
+    this.jobId = jobId;
+    this.tabId = tabId;
     this.domain = new URL(url).hostname;
-    this.state = FlowState.NAVIGATING;
   }
 
-  async setState(state) {
-    this.state = state;
+  async onStateChange(state) {
     await fetch(`${API_BASE}/api/jobs/flow/status?jobId=${encodeURIComponent(this.jobId)}&status=${encodeURIComponent(SERVER_STATUS_BY_STATE[state])}`,
         { method: 'PATCH' }).catch(() => {});
     chrome.runtime.sendMessage({ type: 'FLOW_STATE', jobId: this.jobId, state, domain: this.domain }).catch(() => {});
   }
 
   async fail(error) {
-    console.error(`[Flow ${this.jobId}] failed in state ${this.state}:`, error);
-    await this.setState(FlowState.ERROR);
+    await super.fail(error, `Flow ${this.jobId}`);
   }
 
   /** Tab finished loading — verify the *final* URL's domain (post-redirect) has a known field mapping in the DB before offering "Start Processing". */
@@ -204,10 +241,10 @@ class FlowRun {
   }
 }
 
-// jobId -> FlowRun, kept only for this service worker's lifetime. If Chrome recycles the worker
-// mid-pause, resuming becomes a silent no-op — the documented v1 limitation is to just re-click
-// "Flow", which starts a brand new FlowRun (naturally idempotent, see FlowRun.run above).
-const activeFlows = new Map();
+// jobId -> FlowRun. If Chrome recycles the worker mid-pause, resuming becomes a silent no-op — the
+// documented v1 limitation is to just re-click "Flow", which starts a brand new FlowRun (naturally
+// idempotent, see FlowRun.run above).
+const activeFlows = new RunRegistry();
 // tabId -> jobId, cleared the moment the initial site check runs for that tab.
 const pendingTabLoads = new Map();
 
@@ -249,8 +286,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // real tab-focus/navigation event (chrome.tabs.onActivated/onUpdated), so a message that arrives while
   // the candidate is just sitting on the conversation (no tab switch, no LinkedIn SPA navigation) would
   // never be seen without this. Reuses the exact same handlers the tab-change listeners call — same
-  // sidePanelOpen/agentMode/managed gates, same message-count dedup — so a mutation notification can
-  // never cause an extra draft beyond what a genuine re-focus of this tab would have caused anyway.
+  // per-window panel-open/agentMode/managed gates, same message-count dedup — so a mutation notification
+  // can never cause an extra draft beyond what a genuine re-focus of this tab would have caused anyway.
   if (msg.type === 'LINKEDIN_THREAD_MUTATED') {
     const tab = sender.tab;
     if (tab?.id && tab.url) {
@@ -273,6 +310,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       chrome.action.setBadgeText({ text: ready.length ? String(ready.length) : '' }).catch(() => {});
     })();
     return;
+  }
+  // sidepanel.js's managedAutoSend countdown widget calls this the instant its own local timer hits the
+  // sendAt deadline, so the actual send isn't stuck waiting for LINKEDIN_DRAFT_POLL_ALARM's next 1-minute
+  // tick (processLinkedinAutoSend is idempotent — sendAt/sent/cancelled guards make an extra call here a
+  // no-op if the alarm tick already handled it, or if nothing's due yet).
+  if (msg.type === 'TRIGGER_LINKEDIN_AUTO_SEND') {
+    processLinkedinAutoSend().then(() => sendResponse({ done: true }));
+    return true; // keep the message channel open for the async sendResponse above
   }
   // sidepanel.js's countdown+cancel widget for a background-driven (managedAutoSend) reply — see
   // processLinkedinAutoSend's sendAt guard below, which this simply flips off before the deadline hits.
@@ -381,15 +426,36 @@ const AGENT_MODE_STORAGE_KEY = 'agentMode';
 let agentMode = 'manual';
 storageGet(AGENT_MODE_STORAGE_KEY, 'manual').then((mode) => { agentMode = mode; });
 
-// Whether the side panel document is currently open — sidepanel.js opens a long-lived port on load,
-// and Chrome fires onDisconnect the moment that document is torn down (panel closed/hidden). All
-// unattended LinkedIn activity below (the alarm tick, current-user tab tracking) is gated on this so
-// none of it keeps running once the candidate isn't actually looking at the panel.
-let sidePanelOpen = false;
+// Which browser windows currently have their side panel document open — sidepanel.js opens a
+// long-lived port on load and announces its own windowId right after (chrome.windows.getCurrent(),
+// read inside the panel's own window context), and Chrome fires onDisconnect the moment that document
+// is torn down (panel closed/hidden). The side panel is per-window (no per-tab sidePanel.setOptions
+// here), so a candidate can have it open in several windows at once — e.g. one window on LinkedIn, one
+// scraping Facebook — and a Set keyed by windowId (rather than a single flag) means closing one
+// window's panel doesn't wrongly disarm another window's. Only the mechanisms that specifically require
+// the candidate to be looking at a live tab — current-user tab tracking (handleCurrentUserModeTabChange)
+// and managed-contact continuation (handleManagedTabChange) — are gated on this, checked against the
+// specific tab's own windowId. The genuinely unattended path (Auto-Check's inbox scan, the
+// draft-poll/auto-send chain, the approved-send poll — see the chrome.alarms.onAlarm listener below) is
+// deliberately NOT gated on it at all: those are exactly the "candidate stepped away from the laptop"
+// mechanisms (see the Unattended low-confidence question flow), so keeping some panel open just to let
+// an already-drafted or already-approved reply actually get sent would defeat their entire point.
+const openPanelWindowIds = new Set();
+function isSidePanelOpenInWindow(windowId) {
+  return windowId != null && openPanelWindowIds.has(windowId);
+}
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'sidepanel') return;
-  sidePanelOpen = true;
-  port.onDisconnect.addListener(() => { sidePanelOpen = false; });
+  let announcedWindowId = null;
+  port.onMessage.addListener((msg) => {
+    if (msg?.type === 'ANNOUNCE_WINDOW' && typeof msg.windowId === 'number') {
+      announcedWindowId = msg.windowId;
+      openPanelWindowIds.add(announcedWindowId);
+    }
+  });
+  port.onDisconnect.addListener(() => {
+    if (announcedWindowId != null) openPanelWindowIds.delete(announcedWindowId);
+  });
 });
 
 /** Only creates the alarm if it doesn't already exist — chrome.alarms.create resets the "next fire" countdown, and the service worker restarts often enough (any message wakes it) that recreating on every startup would starve the periodic tick. */
@@ -452,26 +518,48 @@ async function runLinkedinCheck() {
       const openedTab = await chrome.tabs.get(tab.id).catch(() => null);
       const threadUrl = openedTab?.url || '';
       const threadId = linkedinThreadIdFromUrl(threadUrl);
-      // 'auto' mode must never draft/reply to someone the candidate hasn't explicitly Started —
-      // only contacts already on the managed list (linkedin_managed_contacts) are fair game here;
-      // everyone else in the inbox is silently skipped instead of getting an unsolicited auto-reply.
-      if (!(await isLinkedinThreadManaged(threadId))) continue;
-      const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages, name: conv.name,
-          threadId, threadUrl, folder: conv.folder,
-          // Nobody's expected at the laptop to resolve a low-confidence result in the side panel's own
-          // proposed-answer box for this path (unlike Start/current-user/managed-continuation) — tells
-          // the backend to surface it as a question on the Android LinkedIn Notifications tab instead of
-          // silently dropping it. See LinkedinChatReplyService#enqueue's `unattended` param.
-          unattended: true
-        })
-      });
-      if (!res.ok) continue;
-      const { id } = await res.json();
-      pending[id] = { conversationId: conv.id, folder: conv.folder, name: conv.name, startedAt: Date.now() };
+      // Shares checkManagedContinuation's own inFlightManagedThreads/LINKEDIN_MANAGED_SEEN_KEY dedup
+      // guard, checked synchronously here — before isLinkedinThreadManaged below, which is itself a
+      // network call — for the same reason checkManagedContinuation's guard was moved before its own
+      // isManaged await: checking it after that await meant this alarm-driven inbox scan and the
+      // tab-focus/mutation watch could each pass their own await before either had registered itself
+      // here, both reach the seen[threadId] check below with the same stale value, and both POST an
+      // independent draft for the same unanswered message. That's exactly what produced the
+      // near-simultaneous duplicate "thanks for sharing" drafts on the Manraj Singh thread — this loop
+      // was the one call site of the three that never got the guard-before-await fix.
+      if (inFlightManagedThreads.has(threadId)) continue;
+      inFlightManagedThreads.add(threadId);
+      notifyLlmRequestPending(true); // paired 1:1 with the finally below, regardless of which path out of this try is taken
+      try {
+        // 'auto' mode must never draft/reply to someone the candidate hasn't explicitly Started —
+        // only contacts already on the managed list (linkedin_managed_contacts) are fair game here;
+        // everyone else in the inbox is silently skipped instead of getting an unsolicited auto-reply.
+        if (!(await isLinkedinThreadManaged(threadId))) continue;
+        const seen = await storageGet(LINKEDIN_MANAGED_SEEN_KEY, {});
+        if (seen[threadId] === lastIncomingMessageKey(messages)) continue; // already drafted for this exact unanswered message
+        const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages, name: conv.name,
+            threadId, threadUrl, folder: conv.folder,
+            // Nobody's expected at the laptop to resolve a low-confidence result in the side panel's own
+            // proposed-answer box for this path (unlike Start/current-user/managed-continuation) — tells
+            // the backend to surface it as a question on the Android LinkedIn Notifications tab instead of
+            // silently dropping it. See LinkedinChatReplyService#enqueue's `unattended` param.
+            unattended: true,
+            source: 'chrome-extension:background.js#runLinkedinCheck (Auto-Check inbox scan, unattended)'
+          })
+        });
+        if (!res.ok) continue;
+        const { id } = await res.json();
+        seen[threadId] = lastIncomingMessageKey(messages);
+        await chrome.storage.local.set({ [LINKEDIN_MANAGED_SEEN_KEY]: seen });
+        pending[id] = { conversationId: conv.id, folder: conv.folder, name: conv.name, startedAt: Date.now() };
+      } finally {
+        notifyLlmRequestPending(false);
+        inFlightManagedThreads.delete(threadId);
+      }
     } catch (e) {
       // best-effort — conv.id is already in seenSet so this conversation won't be retried, same
       // trade-off as every other fire-and-forget fetch in this file (e.g. FlowRun.setState)
@@ -591,6 +679,8 @@ async function pollPendingManualLinkedinDrafts() {
   const ids = Object.keys(pending);
   if (!ids.length) return;
   const ready = await storageGet(LINKEDIN_STORAGE_KEYS.ready, []);
+  const { managedAutoSendDelaySeconds } = await fetchLinkedinAutoSendSettings();
+  const managedAutoSendDelayMs = (managedAutoSendDelaySeconds || LINKEDIN_DEFAULT_MANAGED_AUTO_SEND_DELAY_SECONDS) * 1000;
   let changed = false;
 
   for (const id of ids) {
@@ -618,7 +708,7 @@ async function pollPendingManualLinkedinDrafts() {
           managedAutoSend: inserted && !!pending[id].autoSend,
           // Deadline for the countdown+cancel widget in sidepanel.js (refreshManagedAutoSendCountdown) —
           // null when this isn't a managedAutoSend entry, since those have no such delay/UI at all.
-          sendAt: inserted && pending[id].autoSend ? Date.now() + MANAGED_AUTO_SEND_DELAY_MS : null,
+          sendAt: inserted && pending[id].autoSend ? Date.now() + managedAutoSendDelayMs : null,
           cancelled: false
         });
         delete pending[id];
@@ -651,19 +741,24 @@ const LINKEDIN_DEFAULT_AUTO_SEND_TIMEOUT_SECONDS = 30;
 
 // Mirrors sidepanel.js's own AUTO_SEND_DELAY_MS (the Start-button flow's countdown) — a managedAutoSend
 // draft (checkManagedContinuation/checkCurrentUserConversation) used to be sent on the very next
-// linkedinDraftPoll tick with no delay and nothing for the candidate to cancel. Giving it the same 60s
-// window as the Start-button flow both matches sidepanel.html's "current user — auto-send after 1
-// minute" promise and gives refreshManagedAutoSendCountdown below something real to display/cancel.
-const MANAGED_AUTO_SEND_DELAY_MS = 60000;
+// linkedinDraftPoll tick with no delay and nothing for the candidate to cancel. Default matches
+// sidepanel.html's "current user — auto-send after 1 minute" promise; the actual value is configurable
+// (see LINKEDIN_DEFAULT_MANAGED_AUTO_SEND_DELAY_SECONDS below, /profile's "LinkedIn Agent" tab, saved
+// server-side) and gives refreshManagedAutoSendCountdown below something real to display/cancel.
+const LINKEDIN_DEFAULT_MANAGED_AUTO_SEND_DELAY_SECONDS = 60;
 
-/** Read fresh on every draft-poll tick (see processLinkedinAutoSend) rather than cached — unlike the check interval, this is edited on the webapp's /prompts page, not the side panel, so there's no runtime message to push a change into this service worker the moment it's saved. */
+/** Read fresh on every draft-poll tick (see processLinkedinAutoSend and pollPendingManualLinkedinDrafts) rather than cached — unlike the check interval, this is edited on the webapp (/profile's "LinkedIn Agent" tab for the delay, /prompts for the rest), not the side panel, so there's no runtime message to push a change into this service worker the moment it's saved. */
 async function fetchLinkedinAutoSendSettings() {
   try {
     const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/auto-send-settings`);
     if (!res.ok) throw new Error(`status ${res.status}`);
     return await res.json();
   } catch (e) {
-    return { timeoutSeconds: LINKEDIN_DEFAULT_AUTO_SEND_TIMEOUT_SECONDS, autoAnswerEnabled: false };
+    return {
+      timeoutSeconds: LINKEDIN_DEFAULT_AUTO_SEND_TIMEOUT_SECONDS,
+      autoAnswerEnabled: false,
+      managedAutoSendDelaySeconds: LINKEDIN_DEFAULT_MANAGED_AUTO_SEND_DELAY_SECONDS
+    };
   }
 }
 
@@ -673,7 +768,7 @@ async function trySendLinkedinDraft(draft) {
   if (!tab) return { sent: false, alreadyAnswered: false };
   try {
     const res = await chrome.tabs.sendMessage(tab.id, {
-      type: 'SEND_CURRENT_DRAFT_IN_CONVERSATION', id: draft.conversationId, folder: draft.folder
+      type: 'SEND_CURRENT_DRAFT_IN_CONVERSATION', id: draft.conversationId, folder: draft.folder, text: draft.reply
     });
     return res && typeof res === 'object' ? res : { sent: false, alreadyAnswered: false };
   } catch (e) {
@@ -737,15 +832,24 @@ async function processLinkedinAutoSend() {
       continue;
     }
     if (draft.managedAutoSend) {
-      // Give sidepanel.js's countdown+cancel widget its full window before actually sending — see
-      // MANAGED_AUTO_SEND_DELAY_MS above.
+      // Give sidepanel.js's countdown+cancel widget its full window before actually sending — sendAt
+      // was stamped in pollPendingManualLinkedinDrafts off the configurable managedAutoSendDelaySeconds.
       if (draft.sendAt && now < draft.sendAt) continue;
     } else if (now - draft.insertedAt < timeoutMs) {
       continue;
     }
-    const result = draft.managedAutoSend
-        ? await trySendManagedLinkedinReply(draft.conversationId)
-        : await trySendLinkedinDraft(draft);
+    // Route by whether this draft actually has a folder, not by managedAutoSend: a manual/current-user
+    // draft (conversationId is a thread URL, folder is always null — see pollPendingManualLinkedinDrafts)
+    // can reach this point with managedAutoSend false too, whenever the webapp's "Allow auto answers"
+    // toggle lets settings.autoAnswerEnabled alone qualify it as a candidate. Sending it via
+    // trySendLinkedinDraft would pass that thread URL as `id` into the row/folder-based
+    // SEND_CURRENT_DRAFT_IN_CONVERSATION path, which always clicks the "Focused" tab (openLinkedInThread)
+    // and then fails to find a matching inbox row — visibly yanking the folder tab on every retry tick
+    // without ever sending. trySendManagedLinkedinReply is the URL-keyed path that actually matches how
+    // these drafts are identified.
+    const result = draft.folder
+        ? await trySendLinkedinDraft(draft)
+        : await trySendManagedLinkedinReply(draft.conversationId, draft.reply);
     // Either we actually clicked Send, or the candidate already replied themselves on this thread before
     // we got to it (see content.js#sendLinkedInReply) — both mean this candidate is resolved and must
     // never be retried on a later tick, which would otherwise keep re-opening/switching this conversation
@@ -789,7 +893,7 @@ async function trySendApprovedDraft(draft) {
     // box's current content (if any) could be stale, empty, or something else entirely.
     const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: draft.textToSend });
     if (!insertRes?.ok) return false;
-    const sendRes = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY' });
+    const sendRes = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY', text: draft.textToSend });
     return !!sendRes?.sent;
   } catch (e) {
     return false;
@@ -816,7 +920,7 @@ async function pollApprovedSends() {
 // Tracks whether the focused browser window's active tab is sitting on a specific LinkedIn messaging
 // thread, and reports that to the webapp (POST .../presence) so a managed contact's LinkedinManagedContact
 // row (see the entity javadoc) reflects, for history/monitoring, whether a human's browser is actually
-// there right now. Runs independent of sidePanelOpen/agentMode — it's a cheap heartbeat, not an action.
+// there right now. Runs independent of panel-open state/agentMode — it's a cheap heartbeat, not an action.
 let currentPresenceThreadId = null;
 
 function postLinkedinPresence(threadId, inService) {
@@ -859,8 +963,9 @@ refreshLinkedinPresence();
 // button was clicked for them — see sidepanel.js#startLinkedinAutoReply), every later visit to that same
 // open conversation keeps drafting/inserting replies automatically, without Start ever needing to be
 // clicked again — and, unless Agent mode is 'manual', sends them too (see processLinkedinAutoSend's
-// managedAutoSend branch). Still gated on sidePanelOpen like every other unattended LinkedIn mechanism
-// in this file. Pushes LINKEDIN_MANAGED_STATUS so the side panel knows to hide/show its Start button.
+// managedAutoSend branch). Still gated on the tab's own window having its side panel open (see
+// isSidePanelOpenInWindow), same as every other attended-continuation mechanism in this file. Pushes
+// LINKEDIN_MANAGED_STATUS so the side panel knows to hide/show its Start button.
 //
 // LINKEDIN_MANAGED_SEEN_KEY/inFlightManagedThreads are shared with checkCurrentUserConversation below
 // (not a separate pair per function) — the two watches independently re-check isLinkedinThreadManaged
@@ -876,6 +981,26 @@ refreshLinkedinPresence();
 // watch's isManaged check happens to run first or disagree.
 const LINKEDIN_MANAGED_SEEN_KEY = 'linkedinManagedSeenCounts';
 const inFlightManagedThreads = new Set();
+
+/** Tells the side panel's agentLlmPendingStatus line to show/hide — a counter on the panel side (not a per-thread flag here), since the panel only needs to know "is anything in flight right now", not which thread. No-ops harmlessly if no panel is listening. */
+function notifyLlmRequestPending(pending) {
+  chrome.runtime.sendMessage({ type: 'LINKEDIN_LLM_REQUEST_PENDING', pending }).catch(() => {});
+}
+
+/**
+ * Dedup key for "have we already drafted a reply to this exact unanswered message" — keyed on the last
+ * message's own sender+text, not messages.length. LinkedIn's message list can render as a DOM built up
+ * incrementally (older history painted in after the newest message is already visible), so two scrapes
+ * of the very same unanswered message can disagree on total transcript length depending on exactly when
+ * each one ran, even though the actual thing we're replying to (the last incoming message) is identical.
+ * A length-keyed seen[threadId] treats that as "new" and drafts a second LLM reply for the same message —
+ * this is what actually produced the double LINKEDIN_CHAT_REPLY enqueue for the same threadId seen in the
+ * queue (one scrape with 1 message, the next 1.6s later with the full 4-message history, same last line).
+ */
+function lastIncomingMessageKey(messages) {
+  const last = messages[messages.length - 1];
+  return last ? `${last.sender}:${last.text}` : '';
+}
 
 /** Fire-and-forget — appends whatever's new in this scrape to the webapp's durable per-thread transcript (LinkedinChatMessage), independent of whether this particular scrape also triggers a new draft below. */
 function postLinkedinChatHistory(threadId, messages) {
@@ -925,24 +1050,28 @@ async function checkManagedContinuation(tab) {
     if (messages[messages.length - 1].sender !== 'them') return;
 
     const seen = await storageGet(LINKEDIN_MANAGED_SEEN_KEY, {});
-    if (seen[threadId] === messages.length) return; // already drafted for this exact conversation state
+    if (seen[threadId] === lastIncomingMessageKey(messages)) return; // already drafted for this exact unanswered message
 
+    notifyLlmRequestPending(true);
     try {
       const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages, name: scrapeRes?.name || undefined, threadId, threadUrl: tab.url })
+        body: JSON.stringify({
+          messages, name: scrapeRes?.name || undefined, threadId, threadUrl: tab.url,
+          source: 'chrome-extension:background.js#checkManagedContinuation (managed contact, new message in an open tab)'
+        })
       });
       if (!res.ok) return;
       const { id } = await res.json();
-      // Only mark this message count "handled" once the draft request has actually been accepted —
-      // writing it before the fetch used to mean a failed/timed-out POST (network hiccup, backend
-      // error) left seen[threadId] permanently pointing at a message count nothing was ever drafted
-      // for, silently blocking every retry until a genuinely new message arrived. The real chat is the
-      // source of truth for "does this still need a reply", not this counter — it exists purely to
-      // avoid re-requesting an LLM draft on every tick while one's already in flight for this exact
-      // state, so it must only ever reflect a request that's actually in flight or done.
-      seen[threadId] = messages.length;
+      // Only mark this message "handled" once the draft request has actually been accepted — writing
+      // it before the fetch used to mean a failed/timed-out POST (network hiccup, backend error) left
+      // seen[threadId] permanently pointing at a message nothing was ever drafted for, silently
+      // blocking every retry until a genuinely new message arrived. The real chat is the source of
+      // truth for "does this still need a reply", not this key — it exists purely to avoid
+      // re-requesting an LLM draft for the same unanswered message from a second scrape, so it must
+      // only ever reflect a request that's actually in flight or done.
+      seen[threadId] = lastIncomingMessageKey(messages);
       await chrome.storage.local.set({ [LINKEDIN_MANAGED_SEEN_KEY]: seen });
       // Same manualPending lane the side panel's own draft requests use — LINKEDIN_DRAFT_POLL_ALARM's
       // pollPendingManualLinkedinDrafts resolves it, inserts the reply, and — because autoSend is set
@@ -954,6 +1083,8 @@ async function checkManagedContinuation(tab) {
     } catch (e) {
       // best-effort — seen[threadId] was never written above, so the next focus/tick/mutation event
       // retries this exact message count instead of giving up on it silently
+    } finally {
+      notifyLlmRequestPending(false);
     }
   } finally {
     inFlightManagedThreads.delete(threadId);
@@ -961,7 +1092,7 @@ async function checkManagedContinuation(tab) {
 }
 
 async function handleManagedTabChange(tab) {
-  if (!sidePanelOpen || !tab?.id || !tab.url) return;
+  if (!isSidePanelOpenInWindow(tab?.windowId) || !tab?.id || !tab.url) return;
   if (!linkedinThreadIdFromUrl(tab.url)) return; // not a specific open conversation — stay inert
   await checkManagedContinuation(tab);
 }
@@ -975,14 +1106,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 /** Send-only counterpart to tryInsertManualLinkedinReply, for a managedAutoSend ready entry — finds whichever open tab is still on the same thread and clicks its already-inserted draft's Send button (never re-types, same convention as every other auto-send path here). */
-async function trySendManagedLinkedinReply(threadUrl) {
+async function trySendManagedLinkedinReply(threadUrl, expectedText) {
   const threadId = linkedinThreadIdFromUrl(threadUrl);
   if (!threadId) return { sent: false, alreadyAnswered: false };
   const tabs = await chrome.tabs.query({ url: LINKEDIN_MESSAGING_URL_GLOB });
   const tab = tabs.find((t) => linkedinThreadIdFromUrl(t.url) === threadId);
   if (!tab) return { sent: false, alreadyAnswered: false };
   try {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY' });
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY', text: expectedText });
     return res && typeof res === 'object' ? res : { sent: false, alreadyAnswered: false };
   } catch (e) {
     return { sent: false, alreadyAnswered: false };
@@ -999,10 +1130,10 @@ async function trySendManagedLinkedinReply(threadUrl) {
 // separate pair here used to let the two watches double-draft the same message.
 /**
  * Drafts+inserts a reply for one already-open LinkedIn conversation tab if its last message is still
- * unanswered and hasn't already been drafted for at its current length — the "current user" mode's
- * automatic counterpart to sidepanel.js#startLinkedinAutoReply. `seen[threadId]` (message count at last
- * draft) is the guard against redrafting every time the candidate tabs back to the same conversation
- * with nothing new to say.
+ * unanswered and hasn't already been drafted for — the "current user" mode's automatic counterpart to
+ * sidepanel.js#startLinkedinAutoReply. `seen[threadId]` (lastIncomingMessageKey at last draft) is the
+ * guard against redrafting every time the candidate tabs back to the same conversation with nothing new
+ * to say.
  */
 async function checkCurrentUserConversation(tab) {
   const threadId = linkedinThreadIdFromUrl(tab.url || '');
@@ -1020,19 +1151,23 @@ async function checkCurrentUserConversation(tab) {
     if (!messages.length || messages[messages.length - 1].sender !== 'them') return;
 
     const seen = await storageGet(LINKEDIN_MANAGED_SEEN_KEY, {});
-    if (seen[threadId] === messages.length) return; // already drafted for this exact conversation state
+    if (seen[threadId] === lastIncomingMessageKey(messages)) return; // already drafted for this exact unanswered message
 
+    notifyLlmRequestPending(true);
     try {
       const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages, name: scrapeRes?.name || undefined, threadId, threadUrl: tab.url })
+        body: JSON.stringify({
+          messages, name: scrapeRes?.name || undefined, threadId, threadUrl: tab.url,
+          source: 'chrome-extension:background.js#checkCurrentUserConversation (currentUser mode, active tab watch)'
+        })
       });
       if (!res.ok) return;
       const { id } = await res.json();
-      // Only mark this message count "handled" once the draft request actually succeeded — see
+      // Only mark this message "handled" once the draft request actually succeeded — see
       // checkManagedContinuation's identical fix above for why writing it before the fetch is wrong.
-      seen[threadId] = messages.length;
+      seen[threadId] = lastIncomingMessageKey(messages);
       await chrome.storage.local.set({ [LINKEDIN_MANAGED_SEEN_KEY]: seen });
       // Same manualPending lane the side panel's own draft requests use — LINKEDIN_DRAFT_POLL_ALARM's
       // pollPendingManualLinkedinDrafts resolves it and inserts the reply into this thread's compose box
@@ -1046,6 +1181,8 @@ async function checkCurrentUserConversation(tab) {
       await chrome.storage.local.set({ [LINKEDIN_STORAGE_KEYS.manualPending]: pending });
     } catch (e) {
       // best-effort — seen[threadId] was never written above, so the next focus/tick/mutation event retries this exact message count
+    } finally {
+      notifyLlmRequestPending(false);
     }
   } finally {
     inFlightManagedThreads.delete(threadId);
@@ -1054,7 +1191,7 @@ async function checkCurrentUserConversation(tab) {
 
 /** Gate + entry point shared by the onActivated/onUpdated listeners below. */
 async function handleCurrentUserModeTabChange(tab) {
-  if (!sidePanelOpen || agentMode !== 'currentUser' || !tab?.id || !tab.url) return;
+  if (!isSidePanelOpenInWindow(tab?.windowId) || agentMode !== 'currentUser' || !tab?.id || !tab.url) return;
   const threadId = linkedinThreadIdFromUrl(tab.url);
   if (!threadId) return; // not a specific open conversation — stay inert
   // A managed contact is already handled by checkManagedContinuation above regardless of Agent mode —
@@ -1076,31 +1213,37 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
  * Backstop for the managed-continuation/current-user watches above: those otherwise only fire from a
  * real tab-focus/navigation event or a content.js DOM-mutation notification (LINKEDIN_THREAD_MUTATED)
  * — both can in principle be missed (e.g. the mutation notification racing a service-worker wake-up).
- * Runs on the same 1-minute LINKEDIN_DRAFT_POLL_ALARM tick, re-checking whichever tab is active in the
- * currently focused window exactly as if it had just been (re)focused — same handlers, same
- * sidePanelOpen/agentMode/managed gates and message-count dedup as a genuine focus event, so this can
- * never cause an extra draft beyond what was already about to happen anyway. Deliberately still scoped
- * to "whatever's active in the focused window" rather than every open LinkedIn tab across every window —
- * this is a safety net for a missed event on the conversation the candidate is actually looking at, not
- * a background-wide inbox sweep (that's what Auto mode's runLinkedinCheck is for).
+ * Runs on the same 1-minute LINKEDIN_DRAFT_POLL_ALARM tick, re-checking the active tab of EVERY window
+ * that currently has its side panel open (not just the focused one — a candidate can have one window on
+ * LinkedIn and another, unfocused, window doing something else entirely, e.g. Facebook scraping; that
+ * LinkedIn window's own panel being open is what should keep it live, not which window the OS currently
+ * has focus on) exactly as if each had just been (re)focused — same handlers, same per-window panel-open/
+ * agentMode/managed gates and message-count dedup as a genuine focus event, so this can never cause an
+ * extra draft beyond what was already about to happen anyway. Deliberately still scoped to "whatever's
+ * active in a panel-open window" rather than every open LinkedIn tab regardless of panel state — this is
+ * a safety net for a missed event on a conversation the candidate is actually looking at, not a
+ * background-wide inbox sweep (that's what Auto mode's runLinkedinCheck is for).
  */
 async function recheckActiveLinkedinTab() {
-  let tab;
-  try {
-    const win = await chrome.windows.getLastFocused({ populate: false });
-    if (win?.id != null) {
-      [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
+  for (const windowId of openPanelWindowIds) {
+    let tab;
+    try {
+      [tab] = await chrome.tabs.query({ active: true, windowId });
+    } catch (e) {
+      continue; // window closed since the panel's port disconnect hasn't fired yet — skip it
     }
-  } catch (e) {
-    return;
+    if (!tab?.id || !tab.url) continue;
+    handleManagedTabChange(tab);
+    handleCurrentUserModeTabChange(tab);
   }
-  if (!tab?.id || !tab.url) return;
-  handleManagedTabChange(tab);
-  handleCurrentUserModeTabChange(tab);
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (!sidePanelOpen) return; // panel closed/hidden — stay fully inert until it reconnects
+  // No panel-open gate here anymore — Auto-Check's scan and the draft-poll/auto-send/approved-send
+  // chain are the unattended path and must run whether or not any panel is open (see
+  // openPanelWindowIds' own comment above). recheckActiveLinkedinTab is safe to always call too: the
+  // handlers it drives (current-user tracking, managed-contact continuation) still self-gate per-window
+  // internally.
   if (alarm.name === LINKEDIN_CHECK_ALARM && agentMode === 'auto') runLinkedinCheck();
   if (alarm.name === LINKEDIN_DRAFT_POLL_ALARM) {
     recheckActiveLinkedinTab();
@@ -1137,12 +1280,23 @@ function isRiskyAgentTarget(text) {
   return AGENT_RISKY_KEYWORDS.some((k) => t.includes(k));
 }
 
-class AgentRun {
+// RUNNING/NEEDS_CONFIRM are states the loop or the candidate can act on next; DONE/ERROR/STOPPED are
+// terminal. Same frozen-lookup rationale as FlowState above — this vocabulary is compared by string
+// all over the loop below, and a typo there would silently wedge a run rather than throw.
+const AgentState = Object.freeze({
+  RUNNING: 'RUNNING',
+  NEEDS_CONFIRM: 'NEEDS_CONFIRM',
+  DONE: 'DONE',
+  ERROR: 'ERROR',
+  STOPPED: 'STOPPED'
+});
+
+class AgentRun extends RunFSM {
   constructor(tabId, goal) {
+    super(AgentState.RUNNING, AgentState.ERROR);
     this.tabId = tabId;
     this.goal = goal;
     this.history = [];
-    this.state = 'RUNNING'; // RUNNING | NEEDS_CONFIRM | DONE | ERROR | STOPPED
     this.pendingAction = null;
     this.stepCount = 0;
   }
@@ -1198,9 +1352,9 @@ class AgentRun {
 
   /** Main read -> decide -> act loop. Returns (without clearing the run) the moment a risky action needs the candidate's approval — approve()/reject() resume it. */
   async loop() {
-    while (this.state === 'RUNNING') {
+    while (this.state === AgentState.RUNNING) {
       if (this.stepCount >= AGENT_MAX_STEPS) {
-        this.state = 'DONE';
+        this.setState(AgentState.DONE);
         this.history.push({ note: `Stopped after reaching the ${AGENT_MAX_STEPS}-step limit` });
         break;
       }
@@ -1210,7 +1364,7 @@ class AgentRun {
       try {
         snapshot = await chrome.tabs.sendMessage(this.tabId, { type: 'AGENT_READ_PAGE' });
       } catch (e) {
-        this.state = 'ERROR';
+        this.setState(AgentState.ERROR);
         this.history.push({ note: 'Lost the tab — it was closed or navigated to a page the extension cannot read' });
         break;
       }
@@ -1219,13 +1373,13 @@ class AgentRun {
       try {
         action = await this.decideNextAction(snapshot);
       } catch (e) {
-        this.state = 'ERROR';
+        this.setState(AgentState.ERROR);
         this.history.push({ note: `Agent step failed: ${e.message}` });
         break;
       }
 
       if (!action || action.type === 'done' || action.type === 'stop') {
-        this.state = 'DONE';
+        this.setState(AgentState.DONE);
         this.history.push({ action: action?.type || 'done', reason: action?.reason || '' });
         break;
       }
@@ -1233,7 +1387,7 @@ class AgentRun {
       const targetEl = action.targetId ? (snapshot.elements || []).find((e) => e.id === action.targetId) : null;
       if (action.type === 'click' && (action.risky || isRiskyAgentTarget(targetEl?.text))) {
         this.pendingAction = { ...action, targetText: targetEl?.text || '' };
-        this.state = 'NEEDS_CONFIRM';
+        this.setState(AgentState.NEEDS_CONFIRM);
         this.notify();
         return;
       }
@@ -1243,15 +1397,15 @@ class AgentRun {
       await new Promise((r) => setTimeout(r, 400));
     }
     this.notify();
-    if (this.state !== 'RUNNING' && this.state !== 'NEEDS_CONFIRM') activeAgentRuns.delete(this.tabId);
+    if (this.state !== AgentState.RUNNING && this.state !== AgentState.NEEDS_CONFIRM) activeAgentRuns.delete(this.tabId);
   }
 
   /** Candidate approved a pending risky click from the side panel — run it, then resume the loop. */
   approve() {
-    if (this.state !== 'NEEDS_CONFIRM' || !this.pendingAction) return;
+    if (this.state !== AgentState.NEEDS_CONFIRM || !this.pendingAction) return;
     const action = this.pendingAction;
     this.pendingAction = null;
-    this.state = 'RUNNING';
+    this.setState(AgentState.RUNNING);
     (async () => {
       await this.runAction(action, action.targetText);
       this.notify();
@@ -1262,19 +1416,19 @@ class AgentRun {
 
   /** Candidate declined it — recorded in history (so the next LLM call sees it was refused, and can try something else) and the loop resumes without executing anything. */
   reject() {
-    if (this.state !== 'NEEDS_CONFIRM' || !this.pendingAction) return;
+    if (this.state !== AgentState.NEEDS_CONFIRM || !this.pendingAction) return;
     this.history.push({
       action: this.pendingAction.type, targetText: this.pendingAction.targetText,
       ok: false, note: 'Declined by the candidate — do not repeat this exact action'
     });
     this.pendingAction = null;
-    this.state = 'RUNNING';
+    this.setState(AgentState.RUNNING);
     this.notify();
     this.loop();
   }
 
   stop() {
-    this.state = 'STOPPED';
+    this.setState(AgentState.STOPPED);
     this.pendingAction = null;
     this.notify();
     activeAgentRuns.delete(this.tabId);
@@ -1284,7 +1438,7 @@ class AgentRun {
 // tabId -> AgentRun. One run per tab, cleared once it leaves RUNNING/NEEDS_CONFIRM — mirrors
 // activeFlows above, same v1 limitation (a service-worker restart mid-run silently drops it; the
 // side panel's AGENT_GET_STATE will simply come back empty and the candidate re-starts the goal).
-const activeAgentRuns = new Map();
+const activeAgentRuns = new RunRegistry();
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'AGENT_START') {
@@ -1292,7 +1446,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab) { sendResponse({ ok: false, error: 'No active tab' }); return; }
       const existing = activeAgentRuns.get(tab.id);
-      if (existing && (existing.state === 'RUNNING' || existing.state === 'NEEDS_CONFIRM')) {
+      if (existing && (existing.state === AgentState.RUNNING || existing.state === AgentState.NEEDS_CONFIRM)) {
         sendResponse({ ok: false, error: 'An agent run is already active on this tab' });
         return;
       }
@@ -1325,5 +1479,200 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse(run ? run.snapshotState() : null);
     })();
     return true; // async — keep the message channel open for the sendResponse above
+  }
+});
+
+// ---- Facebook "collect all groups" batch crawl ----------------------------------------------------
+// Candidate-triggered only (side panel button, see FacebookCollectRun below) — no chrome.alarms polling,
+// unlike LinkedIn Auto-Check. Sequentially navigates the SAME tab through facebook.com/groups/joins/
+// (the account's own group list) and then every group in it, scraping each with content.js's existing
+// scrapeFacebookPosts (see chrome-extension/ARCHITECTURE.md) after a few scroll-to-load-more rounds.
+// Deliberately visible/foreground (reuses the candidate's own already-open, already-logged-in tab
+// rather than a hidden background tab) and capped in both breadth and depth — the original design
+// sketch flagged unattended, wide-reaching navigation across a real personal Facebook account as a
+// bot-detection risk not worth taking silently; capping how much any one run does keeps the same
+// posture LinkedIn Auto-Check takes (never navigate further than the candidate can see happening).
+const FACEBOOK_COLLECT_MAX_GROUPS = 25;
+const FACEBOOK_COLLECT_SCROLL_ROUNDS = 4;
+// Fallback only, used if the settings fetch below fails — the real value lives server-side as the
+// /fbgroups page's "За последние, ч" setting (see fetchFacebookMaxAgeHours).
+const FACEBOOK_POST_MAX_AGE_HOURS_FALLBACK = 24;
+
+/** The /fbgroups page's persisted "За последние, ч" window (ExtensionApiController#facebookMaxAgeHours) — read fresh per run/scrape rather than cached, same "no push path, re-fetch on demand" idiom as fetchExcludedFacebookGroupNames below, so a change made on the webapp page takes effect on the very next scrape. Age parsing itself (facebookPostAgeHours) now lives in content.js, since it's applied directly inside scrapeFacebookPosts against the postedAtText content.js itself extracted. */
+async function fetchFacebookMaxAgeHours() {
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/facebook/max-age-hours`);
+    if (!res.ok) return FACEBOOK_POST_MAX_AGE_HOURS_FALLBACK;
+    const body = await res.json();
+    return body.hours || FACEBOOK_POST_MAX_AGE_HOURS_FALLBACK;
+  } catch (e) {
+    return FACEBOOK_POST_MAX_AGE_HOURS_FALLBACK;
+  }
+}
+
+/** Resolves once the given tab reaches status:'complete', or after timeoutMs regardless — a run should degrade to "scrape whatever's there" rather than hang forever on a tab that never quite settles (Facebook's own client-side routing rarely fires a clean 'complete' on in-app navigation). */
+function waitForFacebookTabLoad(tabId, timeoutMs = 20000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(listener); resolve(); } };
+    const timer = setTimeout(finish, timeoutMs);
+    function listener(id, changeInfo) {
+      if (id === tabId && changeInfo.status === 'complete') { clearTimeout(timer); finish(); }
+    }
+    chrome.tabs.onUpdated.addListener(listener);
+  });
+}
+
+/** chrome.tabs.update's target reaching status:'complete' doesn't guarantee content.js has finished injecting and registered its onMessage listener yet, especially on a page as script-heavy as Facebook — a message sent right after can fail with "Could not establish connection. Receiving end does not exist." (observed live while debugging this). Retries a few times with a short wait rather than treating that as "0 posts", which would otherwise silently drop a whole group's worth of real content. Resolves to null (not a throw) only once every attempt has failed. */
+function sendTabMessageWithRetry(tabId, message, retries = 3, delayMs = 1000) {
+  return new Promise((resolve) => {
+    let attempt = 0;
+    const tryOnce = () => {
+      attempt++;
+      chrome.tabs.sendMessage(tabId, message).then(resolve).catch(() => {
+        if (attempt >= retries) { resolve(null); return; }
+        setTimeout(tryOnce, delayMs);
+      });
+    };
+    tryOnce();
+  });
+}
+
+/** Group names marked excluded via the FB Groups page's "Groups" filter pill (same {@code fbGroups} filter state VacanciesController-style pages use to hide rows — see PropertyApiController#getFilterState). Best-effort: a fetch failure returns an empty set so a backend hiccup degrades to "collect everything" rather than silently skipping every group. */
+async function fetchExcludedFacebookGroupNames() {
+  try {
+    const res = await fetch(`${API_BASE}/api/properties/filter-state/fbGroups`);
+    if (!res.ok) return new Set();
+    const entries = await res.json();
+    return new Set(entries.filter((e) => !e.preferred).map((e) => e.value));
+  } catch (e) {
+    return new Set();
+  }
+}
+
+class FacebookCollectRun {
+  constructor(tabId) {
+    this.tabId = tabId;
+    this.cancelled = false;
+    this.current = 0;
+    this.total = 0;
+    this.ingestedTotal = 0;
+    this.skippedTotal = 0;
+  }
+
+  broadcast(extra) {
+    chrome.runtime.sendMessage({
+      type: 'FACEBOOK_COLLECT_PROGRESS', tabId: this.tabId, current: this.current, total: this.total,
+      ingestedTotal: this.ingestedTotal, skippedTotal: this.skippedTotal, ...extra
+    }).catch(() => {});
+  }
+
+  async scrollTab(rounds) {
+    await sendTabMessageWithRetry(this.tabId, { type: 'FACEBOOK_SCROLL_LOAD_MORE', rounds }, 2, 1000);
+  }
+
+  /** Fixed pause after a navigation's status:'complete' before messaging the tab — see sendTabMessageWithRetry's own comment for why 'complete' alone isn't a safe enough signal on Facebook. Cheap insurance layered on top of the retry itself, not a replacement for it. */
+  async settle() {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+
+  /** Random 3-10s pause before navigating to the next group — spaced-out, non-uniform timing between
+   * page loads reads less like automated crawling than a fixed interval would, same bot-detection
+   * posture as the rest of this crawl (see the file header comment above). */
+  async pauseBeforeNextGroup() {
+    const delayMs = 3000 + Math.floor(Math.random() * 7000);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+
+  async run() {
+    try {
+      await chrome.tabs.update(this.tabId, { url: 'https://www.facebook.com/groups/joins/' });
+      await waitForFacebookTabLoad(this.tabId);
+      if (this.cancelled) return this.finish();
+      await this.settle();
+      await this.scrollTab(2);
+      const listRes = await sendTabMessageWithRetry(this.tabId, { type: 'SCRAPE_FACEBOOK_GROUP_LIST' });
+      const allGroups = (listRes && listRes.groups) || [];
+      const excludedGroupNames = await fetchExcludedFacebookGroupNames();
+      const maxAgeHours = await fetchFacebookMaxAgeHours();
+      const groups = allGroups
+          .filter((group) => !excludedGroupNames.has(group.groupName))
+          .slice(0, FACEBOOK_COLLECT_MAX_GROUPS);
+      this.total = groups.length;
+      this.broadcast({ phase: 'listed' });
+
+      for (const group of groups) {
+        if (this.cancelled) break;
+        this.current++;
+        this.broadcast({ phase: 'group', groupName: group.groupName });
+        try {
+          if (this.current > 1) await this.pauseBeforeNextGroup();
+          if (this.cancelled) break;
+          // Force "New posts" (chronological) sort instead of Facebook's default "Most relevant" —
+          // without this, older highly-engaged posts can crowd out genuinely recent ones on the
+          // group's landing feed, the same gap that caused a real recent post to be missed.
+          await chrome.tabs.update(this.tabId, { url: `${group.groupUrl}?sorting_setting=CHRONOLOGICAL` });
+          await waitForFacebookTabLoad(this.tabId);
+          if (this.cancelled) break;
+          await this.settle();
+          await this.scrollTab(FACEBOOK_COLLECT_SCROLL_ROUNDS);
+          const scraped = await sendTabMessageWithRetry(this.tabId, { type: 'SCRAPE_FACEBOOK_POSTS', maxAgeHours });
+          if (scraped === null) {
+            this.broadcast({ phase: 'group-error', groupName: group.groupName, error: 'content script did not respond' });
+            continue;
+          }
+          const posts = scraped.posts || [];
+          if (posts.length) {
+            const res = await fetch(`${API_BASE}/api/extension/facebook/posts`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ posts })
+            });
+            const body = res.ok ? await res.json() : { ingested: 0, skipped: 0 };
+            this.ingestedTotal += body.ingested || 0;
+            this.skippedTotal += body.skipped || 0;
+          }
+          this.broadcast({ phase: 'group-done', groupName: group.groupName, foundOnPage: posts.length });
+        } catch (e) {
+          this.broadcast({ phase: 'group-error', groupName: group.groupName, error: String(e) });
+        }
+      }
+      this.finish();
+    } catch (e) {
+      this.finish(String(e));
+    }
+  }
+
+  finish(error) {
+    activeFacebookCollectRuns.delete(this.tabId);
+    chrome.runtime.sendMessage({
+      type: 'FACEBOOK_COLLECT_DONE', tabId: this.tabId, current: this.current, total: this.total,
+      ingestedTotal: this.ingestedTotal, skippedTotal: this.skippedTotal, error: error || null
+    }).catch(() => {});
+  }
+}
+
+// tabId -> FacebookCollectRun. Same v1 limitation as activeFlows/activeAgentRuns above — a
+// service-worker restart mid-crawl silently drops it; re-clicking the button starts a fresh run.
+const activeFacebookCollectRuns = new Map();
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === 'START_FACEBOOK_COLLECT') {
+    if (!activeFacebookCollectRuns.has(msg.tabId)) {
+      const run = new FacebookCollectRun(msg.tabId);
+      activeFacebookCollectRuns.set(msg.tabId, run);
+      run.run();
+    }
+    return;
+  }
+  if (msg.type === 'STOP_FACEBOOK_COLLECT') {
+    const run = activeFacebookCollectRuns.get(msg.tabId);
+    if (run) run.cancelled = true;
+    return;
+  }
+  if (msg.type === 'GET_FACEBOOK_COLLECT_STATE') {
+    const run = activeFacebookCollectRuns.get(msg.tabId);
+    sendResponse(run
+      ? { active: true, current: run.current, total: run.total, ingestedTotal: run.ingestedTotal, skippedTotal: run.skippedTotal }
+      : { active: false });
+    return true; // async-shaped for consistency, though this path resolves synchronously
   }
 });

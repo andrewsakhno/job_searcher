@@ -29,16 +29,17 @@ public class LinkedinReplyRuleManager {
     }
 
     @Transactional
-    public LinkedinReplyRule create(String situation, String guidance) {
-        return repository.save(new LinkedinReplyRule(situation, guidance));
+    public LinkedinReplyRule create(String situation, String guidance, String tone) {
+        return repository.save(new LinkedinReplyRule(situation, guidance, tone));
     }
 
     @Transactional
-    public LinkedinReplyRule update(Long id, String situation, String guidance) {
+    public LinkedinReplyRule update(Long id, String situation, String guidance, String tone) {
         LinkedinReplyRule rule = repository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("No LinkedinReplyRule with id " + id));
         rule.setSituation(situation);
         rule.setGuidance(guidance);
+        rule.setTone(tone);
         return rule;
     }
 

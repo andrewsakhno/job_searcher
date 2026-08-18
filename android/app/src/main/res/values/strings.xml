@@ -23,6 +23,7 @@
     <string name="nav_applications">Applications</string>
     <string name="nav_linkedin_notifications">LinkedIn Notifications</string>
     <string name="nav_ai_assistant">AI Assistant</string>
+    <string name="nav_fbgroups">FB Groups</string>
     <string name="nav_settings">Settings</string>
     <string name="nav_menu_desc">Menu</string>
 
@@ -46,6 +47,15 @@
     <string name="linkedin_notifications_empty">No LinkedIn assistant messages yet.</string>
     <string name="linkedin_notification_sent">Sent</string>
     <string name="linkedin_notification_pending">Pending</string>
+
+    <string name="fbgroups_empty">No Facebook group posts yet.</string>
+    <string name="fbgroups_unknown_group">Unknown group</string>
+    <string name="fbgroups_unknown_author">Unknown author</string>
+    <string name="fbgroups_translate">Translate</string>
+    <string name="fbgroups_show_original">Show original</string>
+    <string name="fbgroups_translate_failed">Translation failed — try again</string>
+    <string name="fbgroups_translate_same_language">Already in your language</string>
+    <string name="fbgroups_open_facebook">Go to Facebook</string>
 
     <string name="kb_queue_empty">No drafts to interview right now.</string>
     <string name="kb_queue_pick_skill">Which skill should we start with?</string>

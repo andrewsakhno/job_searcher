@@ -23,49 +23,13 @@
         <li class="nav-item">
             <button class="nav-link" id="tab-btn-OLLAMA" data-provider="OLLAMA">Ollama (local)</button>
         </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-CV_MATCH" data-provider="CV_MATCH">Vacancy score</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-CV_MATCH_MANUAL" data-provider="CV_MATCH_MANUAL">Vacancy score (manual)</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-CV_GENERATE" data-provider="CV_GENERATE">CV Generate</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-COVER_LETTER_GENERATE" data-provider="COVER_LETTER_GENERATE">Cover Letter</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-EMAIL_CLASSIFY" data-provider="EMAIL_CLASSIFY">Email Classify</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-TRANSLATE" data-provider="TRANSLATE">Translate</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-KB_DIALOGUE" data-provider="KB_DIALOGUE">KB Dialogue</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-KB_COMBINE" data-provider="KB_COMBINE">KB Combine</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-LINKEDIN_CHAT_REPLY" data-provider="LINKEDIN_CHAT_REPLY">LinkedIn Chat Reply</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-LINKEDIN_CV_INTENT_CLASSIFY" data-provider="LINKEDIN_CV_INTENT_CLASSIFY">LinkedIn CV Intent</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-BROWSER_AGENT_STEP" data-provider="BROWSER_AGENT_STEP">Browser Agent</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-LINKEDIN_CONTACT_SUMMARY" data-provider="LINKEDIN_CONTACT_SUMMARY">LinkedIn Contact Summary</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-SUMMARIZE_FB_POST" data-provider="SUMMARIZE_FB_POST">FB Summarize</button>
-        </li>
-        <li class="nav-item">
-            <button class="nav-link" id="tab-btn-RELEVANCE_FB_POST" data-provider="RELEVANCE_FB_POST">FB Relevance</button>
-        </li>
     </ul>
+
+    <p class="text-muted small">
+        Per-request-type model overrides moved to <a href="/prompts">/prompts</a>, alongside the prompt each one
+        drives. This page only holds provider-level config now (API keys/base URL, model catalogs, rate limiting,
+        the active-provider switch, and the shared LLM processing queue).
+    </p>
 
     <button onclick="history.back()" class="btn btn-secondary mb-3">← Вернуться</button>
 
@@ -125,7 +89,7 @@
             <div id="embeddingModelWrap" class="mb-3">
                 <label for="embeddingModel" class="form-label">Embedding model (RAG-грунтинг тегами FB Relevance)</label>
                 <input type="text" id="embeddingModel" class="form-control" autocomplete="off"
-                       placeholder="text-embedding-004">
+                       placeholder="gemini-embedding-001">
                 <div class="text-muted small mt-1">Используется <code>FacebookTopicTagEmbeddingService</code> для поиска ближайших тегов — работает только пока этот провайдер активен (кнопка "Сделать активной" выше).</div>
             </div>
 
@@ -187,47 +151,6 @@
                 Сохранить
             </button>
             <div id="saveRateLimitMsg" class="small mt-2"></div>
-        </div>
-    </div>
-
-    <div class="card shadow-sm mb-4 d-none" id="modelOverrideCard">
-        <div class="card-body">
-            <h5 class="card-title" id="modelOverrideTitle">Model override</h5>
-            <p class="text-muted small">
-                Модель, с которой начинается обработка этого типа запроса. При сбое запрос всё так же
-                спускается по каскаду к более лёгким моделям, как обычно.
-            </p>
-            <div class="mb-3 d-flex flex-wrap gap-4">
-                <div style="max-width: 400px; flex: 1 1 300px;">
-                    <label for="modelOverrideSelect" class="form-label">Модель</label>
-                    <select id="modelOverrideSelect" class="form-select">
-                        <option value="">По умолчанию (обычный каскад)</option>
-                    </select>
-                </div>
-                <div id="cascadeSliderWrap" class="d-none" style="flex: 1 1 240px; max-width: 320px;">
-                    <label for="cascadeSlider" class="form-label">Каскад (heaviest → lightest)</label>
-                    <input type="range" id="cascadeSlider" class="form-range" min="0" max="0" step="1" value="0" list="cascadeSliderTicks">
-                    <datalist id="cascadeSliderTicks"></datalist>
-                    <div class="text-center small mt-1"><strong id="cascadeSliderModelName">—</strong></div>
-                </div>
-            </div>
-            <div id="paidOnlyWrap" class="form-check mb-3 d-none">
-                <input type="checkbox" class="form-check-input" id="paidOnlyCheckbox">
-                <label class="form-check-label" for="paidOnlyCheckbox">
-                    Использовать только платную модель (игнорировать бесплатный ключ Gemini)
-                </label>
-            </div>
-            <div id="useRagWrap" class="form-check mb-3 d-none">
-                <input type="checkbox" class="form-check-input" id="useRagCheckbox">
-                <label class="form-check-label" for="useRagCheckbox">
-                    Use embedding (RAG) — грунтовать промпт релевантными записями Knowledge Bank вместо/вместе с cv_key_points
-                </label>
-            </div>
-            <button id="saveModelOverrideBtn" class="btn btn-success">
-                <span id="saveModelOverrideSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
-                Сохранить
-            </button>
-            <div id="saveModelOverrideMsg" class="small mt-2"></div>
         </div>
     </div>
 

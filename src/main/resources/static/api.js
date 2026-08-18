@@ -301,15 +301,35 @@ export async function requestCvMatchManual(description) {
     });
 }
 
-export async function pollCvMatchManual(id, {intervalMs = 3000, timeoutMs = 15 * 60 * 1000} = {}) {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-        const resp = await apiFetch('/api/jobs/cv-match/manual/poll/' + encodeURIComponent(id));
-        const data = await resp.json();
-        if (data.status !== 'PENDING') return data;
-        await new Promise(r => setTimeout(r, intervalMs));
-    }
-    return {status: 'FAILED', error: 'Timed out waiting for skill check'};
+// VectorMatchService's free, LLM-generation-free % match — synchronous throughout (no queue/poll,
+// only cached embeddings), structural sibling of requestCvMatch/getCvMatchStatus/clearCvMatch.
+export async function requestVectorMatch(jobId) {
+    return apiFetch('/api/jobs/cv-match-vector?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
+}
+
+export async function getVectorMatchStatus(jobId) {
+    const resp = await apiFetch('/api/jobs/cv-match-vector?jobId=' + encodeURIComponent(jobId));
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
+export async function clearVectorMatch(jobId) {
+    const resp = await apiFetch('/api/jobs/cv-match-vector?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+}
+
+// Manual analogue — scores a pasted vacancy description (the "vacancy skills" side is approximated
+// from the known skills vocabulary literally found in the text, see VectorMatchService#scoreManual).
+export async function requestVectorMatchManual(description) {
+    return apiFetch('/api/jobs/cv-match-vector/manual', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({description})
+    });
+}
+
+export async function pollCvMatchManual(id, {intervalMs = 3000} = {}) {
+    return pollUntilDone('/api/jobs/cv-match/manual/poll/' + encodeURIComponent(id), {intervalMs});
 }
 
 // Retrain helpers — the (bad answer → ideal answer) training-example dataset behind retrain.js.
@@ -390,15 +410,8 @@ export async function requestCvGenerate(jobId, language) {
 
 // Polls GET /api/cv-generate/poll/{id} until the generation leaves PENDING (LLM generation can
 // take minutes behind the rate-limited queue, hence the long timeout).
-export async function pollCvGenerate(id, {intervalMs = 3000, timeoutMs = 15 * 60 * 1000} = {}) {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-        const resp = await apiFetch('/api/cv-generate/poll/' + encodeURIComponent(id));
-        const data = await resp.json();
-        if (data.status !== 'PENDING') return data;
-        await new Promise(r => setTimeout(r, intervalMs));
-    }
-    return {status: 'FAILED', error: 'Timed out waiting for CV generation'};
+export async function pollCvGenerate(id, {intervalMs = 3000} = {}) {
+    return pollUntilDone('/api/cv-generate/poll/' + encodeURIComponent(id), {intervalMs});
 }
 
 export async function getGeneratedCv(jobId) {
@@ -472,15 +485,8 @@ export async function requestCoverLetter(jobId, language) {
 
 // Polls GET /api/cover-letter/poll/{id} until the generation leaves PENDING (same long timeout as
 // pollCvGenerate — generation waits behind the shared rate-limited queue).
-export async function pollCoverLetter(id, {intervalMs = 3000, timeoutMs = 15 * 60 * 1000} = {}) {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-        const resp = await apiFetch('/api/cover-letter/poll/' + encodeURIComponent(id));
-        const data = await resp.json();
-        if (data.status !== 'PENDING') return data;
-        await new Promise(r => setTimeout(r, intervalMs));
-    }
-    return {status: 'FAILED', error: 'Timed out waiting for cover letter generation'};
+export async function pollCoverLetter(id, {intervalMs = 3000} = {}) {
+    return pollUntilDone('/api/cover-letter/poll/' + encodeURIComponent(id), {intervalMs});
 }
 
 // Manual analogue of the cover-letter helpers — generates a cover letter from a pasted vacancy
@@ -639,8 +645,8 @@ export async function enqueueKbDialogueTurn(entryId, answer, skipped) {
 }
 
 // Poll the returned id with pollGeminiRequest(`/api/knowledge-bank/dialogue/poll/${id}`,
-// {intervalMs: 3000, timeoutMs: 15*60*1000}) — same shared rate-limited-queue latency as CV
-// generation, hence the long timeout.
+// {intervalMs: 3000}) — same shared rate-limited-queue latency as CV generation, so it never
+// gives up client-side (see pollUntilDone).
 
 export async function confirmKbDialogueDraft(entryId, finalText) {
     return apiFetch('/api/knowledge-bank/dialogue/confirm', {
@@ -688,6 +694,57 @@ export async function markSkillNotSkill(name) {
 
 export async function clearVacancyDeviation(jobId) {
     const resp = await apiFetch('/api/jobs/vacancy-deviation?jobId=' + encodeURIComponent(jobId), {method: 'DELETE'});
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+}
+
+export async function requestFbPostSummary(id) {
+    return apiFetch(`/api/fbgroups/${id}/summarize`, {method: 'POST'});
+}
+
+export async function getFbPostSummaryStatus(id) {
+    const resp = await apiFetch(`/api/fbgroups/${id}/summarize`);
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
+export async function clearFbPostSummary(id) {
+    const resp = await apiFetch(`/api/fbgroups/${id}/summarize`, {method: 'DELETE'});
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+}
+
+export async function requestFbPostRelevance(id) {
+    return apiFetch(`/api/fbgroups/${id}/relevance`, {method: 'POST'});
+}
+
+export async function getFbPostRelevanceStatus(id) {
+    const resp = await apiFetch(`/api/fbgroups/${id}/relevance`);
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
+export async function clearFbPostRelevance(id) {
+    const resp = await apiFetch(`/api/fbgroups/${id}/relevance`, {method: 'DELETE'});
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+}
+
+export async function fetchFbTopicTags() {
+    const resp = await apiFetch('/api/fbgroups/topics');
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
+export async function addFbTopicTag(text, positive, postText) {
+    const resp = await apiFetch('/api/fbgroups/topics', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({text, positive, postText})
+    });
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
+export async function deleteFbTopicTag(id) {
+    const resp = await apiFetch(`/api/fbgroups/topics/${id}`, {method: 'DELETE'});
     if (!resp.ok) throw new Error('Status ' + resp.status);
 }
 
@@ -768,17 +825,26 @@ export async function fetchTranslatePrompts() {
     return await resp.json();
 }
 
-// Polls a `{status: 'PENDING'|'DONE'|'FAILED', ...}` endpoint (the persisted Gemini request
-// queue) until the request leaves PENDING, then returns the final body as-is.
-export async function pollGeminiRequest(statusUrl, {intervalMs = 1000, timeoutMs = 120000} = {}) {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-        const resp = await apiFetch(statusUrl);
-        const data = await resp.json();
-        if (data.status !== 'PENDING') return data;
+// Generic poller for the async task-registry endpoints backed by RateLimiterService's persisted
+// queue (or an equivalent durable server-side job): every such request survives a restart and is
+// retried there until it succeeds or a non-retryable failure is recorded, so there is no client-side
+// timeout to guess — a slow model or a long backlog just takes as long as it takes. Same philosophy
+// as subscribeTranslateResult's SSE stream, just as a plain awaited poll for callers that don't need
+// a callback. `isDone` defaults to the shared `{status: 'PENDING'|'DONE'|'FAILED'|...}` shape used by
+// every persisted-queue endpoint; pass a different predicate for endpoints with their own shape.
+export async function pollUntilDone(url, {intervalMs = 3000, isDone = d => d.status !== 'PENDING'} = {}) {
+    while (true) {
+        const resp = await apiFetch(url);
+        const data = await resp.json().catch(() => ({}));
+        if (isDone(data)) return data;
         await new Promise(r => setTimeout(r, intervalMs));
     }
-    return {error: 'Timed out waiting for Gemini response'};
+}
+
+// Polls a `{status: 'PENDING'|'DONE'|'FAILED', ...}` endpoint (the persisted Gemini request
+// queue) until the request leaves PENDING, then returns the final body as-is.
+export async function pollGeminiRequest(statusUrl, {intervalMs = 1000} = {}) {
+    return pollUntilDone(statusUrl, {intervalMs});
 }
 
 export async function translateText(text, promptKey) {
@@ -790,6 +856,25 @@ export async function translateText(text, promptKey) {
     const data = await resp.json();
     if (!resp.ok) return data;
     return await pollGeminiRequest(`/api/translate/${data.id}`);
+}
+
+// Subscribes to the SSE push for a persisted /api/translate/{id} result (TranslateController#streamTranslate).
+// Same never-gives-up philosophy as pollGeminiRequest/pollUntilDone, pushed instead of polled: the
+// backend request keeps running (and survives a restart) whether or not anyone is listening, so a
+// slow local model just takes as long as it takes. If the connection drops (e.g. the server restarts
+// mid-translation), EventSource auto-reconnects and the backend re-subscribes against the same
+// still-persisted queue row — nothing to do here besides letting it retry. Calls onResult(data) once,
+// then closes the stream.
+export function subscribeTranslateResult(id, onResult) {
+    const source = new EventSource(`/api/translate/${id}/stream`);
+    source.addEventListener('result', (e) => {
+        source.close();
+        onResult(JSON.parse(e.data));
+    });
+    source.onerror = () => {
+        // EventSource auto-reconnects; nothing to do here besides letting the wait continue.
+    };
+    return source;
 }
 
 export async function loadNotes() {
@@ -866,9 +951,71 @@ export async function getLinkedinChatHistory(threadId) {
     return resp.json();
 }
 
+/** Auto-send settings for background-driven LinkedIn drafts (Auto-Check timeout/toggle, managed/current-user delay). */
+export async function getLinkedinAutoSendSettings() {
+    const resp = await apiFetch('/api/extension/linkedin-chat/auto-send-settings');
+    if (!resp.ok) return {};
+    return resp.json();
+}
+
+/** Seconds a background-drafted ("Current user"/managed) reply sits in the compose box before auto-send, unless cancelled. */
+export async function saveLinkedinManagedAutoSendDelay(seconds) {
+    return apiFetch('/api/extension/linkedin-chat/managed-auto-send-delay', {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({seconds})
+    });
+}
+
 /** Removes a managed contact AND its full chat history — irreversible. */
 export async function deleteLinkedinManagedContact(threadId) {
     return apiFetch('/api/extension/linkedin-chat/managed-contacts/' + encodeURIComponent(threadId), {method: 'DELETE'});
+}
+
+/** Candidate-curated key:value facts about a contact — see the LinkedIn Agent pill's tag button. */
+export async function getLinkedinContactClassifications(threadId) {
+    const resp = await apiFetch('/api/extension/linkedin-chat/classifications?threadId=' + encodeURIComponent(threadId));
+    if (!resp.ok) return [];
+    return resp.json();
+}
+
+export async function saveLinkedinContactClassification(threadId, key, value) {
+    return apiFetch('/api/extension/linkedin-chat/classifications', {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({threadId, key, value})
+    });
+}
+
+export async function deleteLinkedinContactClassification(threadId, key) {
+    return apiFetch('/api/extension/linkedin-chat/classifications?threadId=' + encodeURIComponent(threadId) + '&key=' + encodeURIComponent(key), {method: 'DELETE'});
+}
+
+/** LLM-generated, candidate-editable gist of a managed contact's transcript — the "summarize" widget on the LinkedIn Agent pill. Async request-reply, same shape as the FB post summarize widget above. */
+export async function requestLinkedinContactSummary(threadId) {
+    return apiFetch('/api/extension/linkedin-chat/summary', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({threadId})
+    });
+}
+
+export async function getLinkedinContactSummaryStatus(threadId) {
+    const resp = await apiFetch('/api/extension/linkedin-chat/summary?threadId=' + encodeURIComponent(threadId));
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
+export async function saveLinkedinContactSummary(threadId, summary) {
+    return apiFetch('/api/extension/linkedin-chat/summary', {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({threadId, summary})
+    });
+}
+
+export async function clearLinkedinContactSummary(threadId) {
+    return apiFetch('/api/extension/linkedin-chat/summary?threadId=' + encodeURIComponent(threadId), {method: 'DELETE'});
 }
 
 // Candidate-authored free-text snippets (MarkupApiController) — backs the Profile page's "Markup" tab.

@@ -420,6 +420,25 @@
     return true;
   }
 
+  /**
+   * Clears LinkedIn's compose box, but only when its current content is an exact match for
+   * `expectedText` — i.e. provably our own previously-inserted, now-stale draft (see the "already
+   * answered" branch of sendLinkedInReply below), never text the candidate is actively typing
+   * themselves. Same execCommand idiom as insertLinkedInReply, this time deleting instead of inserting.
+   */
+  function clearLinkedInComposeBoxIfMatches(expectedText) {
+    const box = document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]');
+    if (!box || (box.textContent || '').trim() !== (expectedText || '').trim()) return false;
+    box.focus();
+    const range = document.createRange();
+    range.selectNodeContents(box);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.execCommand('delete', false);
+    return true;
+  }
+
   const SEND_BUTTON_KEYWORDS = ['send', 'отправить'];
 
   /** Locates the compose form's own Send button by real markup first, then by visible text/aria-label (same "real class, then generic fallback" idiom as the rest of the LinkedIn helpers above) — scoped to the form the compose box lives in so a same-labelled button elsewhere on the page is never picked by mistake. */
@@ -488,7 +507,7 @@
    * (SEND_LINKEDIN_REPLY), which never needs to re-open anything since it only ever fires against the
    * tab that's already showing the conversation it just drafted for.
    */
-  async function sendLinkedInReply() {
+  async function sendLinkedInReply(expectedText) {
     // The candidate may have already replied themselves (typed their own message and hit LinkedIn's own
     // Send button) in the time between the draft being inserted and this auto-send firing — the compose
     // box goes empty either way, so an empty-box check alone can't tell "already answered" apart from
@@ -497,7 +516,14 @@
     // apart: if it's already 'me', the candidate answered — stop, don't retry.
     const messages = scrapeLinkedInChat();
     if (messages.length && messages[messages.length - 1].sender === 'me') {
-      return { sent: false, alreadyAnswered: true };
+      // The same unanswered message can occasionally get drafted twice (a race between two of the
+      // background watches — see ARCHITECTURE.md's "Managed contacts" section): one draft's send already
+      // landed as the real 'me' message above, but a second, differently-worded draft can still be
+      // sitting unsent in the compose box. Left alone, that text sits there forever, reading as a hang.
+      // Only clear it when it's provably that known-stale draft (exact text match) — never text the
+      // candidate is actively composing themselves.
+      const staleDraftCleared = expectedText ? clearLinkedInComposeBoxIfMatches(expectedText) : false;
+      return { sent: false, alreadyAnswered: true, staleDraftCleared };
     }
     const box = await waitUntil(() =>
       document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]'));
@@ -517,9 +543,297 @@
    * (background.js#processLinkedinAutoSend): a confident draft that's sat untouched past the configured
    * timeout gets sent as-is via this, not by re-running insertAndSendLinkedInReply.
    */
-  async function sendCurrentDraftInConversation(id, folder) {
+  async function sendCurrentDraftInConversation(id, folder, expectedText) {
     if (!(await openLinkedInThread(id, folder))) return { sent: false, alreadyAnswered: false };
-    return sendLinkedInReply();
+    return sendLinkedInReply(expectedText);
+  }
+
+  // ---- Facebook group post collector ---------------------------------------------------------------
+  // MVP, storage-only: reads whatever Facebook page is currently open — either the aggregated
+  // cross-group feed (facebook.com/groups/feed/, which shows posts from every group the account
+  // belongs to, public or private, each tagged with its source group) or a single group's own feed —
+  // into raw post rows. No relevance filtering happens here or server-side yet, see
+  // chrome-extension/ARCHITECTURE.md. `[role="article"]` is used as the primary post selector rather
+  // than any class name: Facebook's DOM uses hashed, frequently-rotated classes far more aggressively
+  // than LinkedIn's, but this ARIA role has stayed stable for years. Expect this to need live
+  // iteration via the `facebook_debug_scrape` MCP tool once tried against a real page, same as
+  // LinkedIn's own selectors did (see scrapeLinkedInChat's history above).
+
+  // Reserved first-path-segments under /groups/ that are Facebook's own pages, not a group id —
+  // without this, e.g. /groups/feed/ (the aggregated cross-group feed) is misread as a single group
+  // named "feed", which then overrides every post's real per-post group with the feed page itself.
+  const FACEBOOK_GROUPS_RESERVED_SEGMENTS = new Set(['feed', 'discover', 'joins', 'create', 'notifications', 'moderation']);
+
+  /** Group identity when the open page IS a single group's own feed (not the aggregated cross-group feed) — read once from the page itself since it isn't repeated per-post the way it is on the aggregated feed. */
+  function currentFacebookGroupFromPage() {
+    const match = location.pathname.match(/^\/groups\/([^/]+)\/?$/);
+    if (!match || FACEBOOK_GROUPS_RESERVED_SEGMENTS.has(match[1])) return null;
+    return {
+      groupUrl: `${location.origin}/groups/${match[1]}/`,
+      // document.title carries a leading "(N) " unread-notification-count badge (tab title, Chrome's
+      // own convention) ahead of the actual group name, alongside the trailing "| Facebook" suffix.
+      groupName: (document.title || '').replace(/^\(\d+\)\s*/, '').replace(/\s*\|\s*Facebook$/, '').trim()
+    };
+  }
+
+  // Facebook truncates long post bodies behind an inline "See more"-style toggle (`[role="button"]`,
+  // localized — Russian UI shows "Ещё"). Clicking it swaps in the full text in place, then relabels
+  // itself to a "Hide"-style toggle appended right after the now-full text with no separating
+  // whitespace — both label sets below, matched case-insensitively against the whole trimmed button text.
+  const FACEBOOK_SEE_MORE_LABELS = new Set(['ещё', 'показать ещё', 'see more', 'show more']);
+  const FACEBOOK_HIDE_LABELS = new Set(['скрыть', 'hide', 'see less', 'show less']);
+
+  // First-three-letters-of-the-Russian-month lookup — deliberately keyed on a 3-letter prefix so it
+  // matches both nominative ("август") and genitive ("августа") forms without needing two full lists.
+  const FACEBOOK_RU_MONTH_PREFIXES = {
+    'янв': 0, 'фев': 1, 'мар': 2, 'апр': 3, 'май': 4, 'июн': 5,
+    'июл': 6, 'авг': 7, 'сен': 8, 'окт': 9, 'ноя': 10, 'дек': 11
+  };
+
+  /** Best-effort age of a post in hours from its raw postedAtText — a short relative label ("4 ч.", "12 мин.") or a full Russian date ("Воскресенье, 16 август 2026 г. в 02:08"). Returns null when unparseable, which callers treat as "keep" (don't risk dropping real content on an uncertain parse), not "reject". Used by both the manual scrape button and the "collect all groups" crawl to only keep posts within the /fbgroups page's "За последние, ч" window (see ExtensionApiController#facebookMaxAgeHours). */
+  function facebookPostAgeHours(postedAtText) {
+    const text = (postedAtText || '').trim();
+    if (!text) return null;
+    const relative = text.match(/^(\d+)\s*(мин|ч|д|нед|мес|г)/i);
+    if (relative) {
+      const hoursPerUnit = { 'мин': 1 / 60, 'ч': 1, 'д': 24, 'нед': 24 * 7, 'мес': 24 * 30, 'г': 24 * 365 };
+      const perUnit = hoursPerUnit[relative[2].toLowerCase()];
+      if (perUnit) return parseInt(relative[1], 10) * perUnit;
+    }
+    const full = text.match(/(\d{1,2})\s+([а-яё]+)\s+(\d{4})\s*г\.?\s*в\s*(\d{1,2}):(\d{2})/i);
+    if (full) {
+      const month = FACEBOOK_RU_MONTH_PREFIXES[full[2].toLowerCase().slice(0, 3)];
+      if (month !== undefined) {
+        const date = new Date(parseInt(full[3], 10), month, parseInt(full[1], 10), parseInt(full[4], 10), parseInt(full[5], 10));
+        return (Date.now() - date.getTime()) / 3600000;
+      }
+    }
+    // Same-year posts render with no year and no "г." marker at all ("3 август в 15:38") — distinct from
+    // both the relative and full-date formats above. Assumes the current year; if that lands more than a
+    // day in the future (the post is actually from Dec of last year and today is early January), steps
+    // back one year.
+    const noYear = text.match(/(\d{1,2})\s+([а-яё]+)\s+в\s+(\d{1,2}):(\d{2})/i);
+    if (noYear) {
+      const month = FACEBOOK_RU_MONTH_PREFIXES[noYear[2].toLowerCase().slice(0, 3)];
+      if (month !== undefined) {
+        const now = new Date();
+        let date = new Date(now.getFullYear(), month, parseInt(noYear[1], 10), parseInt(noYear[3], 10), parseInt(noYear[4], 10));
+        if (date.getTime() - now.getTime() > 24 * 3600000) date.setFullYear(date.getFullYear() - 1);
+        return (Date.now() - date.getTime()) / 3600000;
+      }
+    }
+    const parsed = Date.parse(text);
+    return isNaN(parsed) ? null : (Date.now() - parsed) / 3600000;
+  }
+
+  function findFacebookToggleButton(container, labels) {
+    if (!container) return null;
+    for (const btn of container.querySelectorAll('[role="button"]')) {
+      if (labels.has((btn.textContent || '').trim().toLowerCase())) return btn;
+    }
+    return null;
+  }
+
+  const FACEBOOK_LINK_REDIRECT_HOSTS = new Set(['l.facebook.com', 'lm.facebook.com']);
+
+  /** Resolves a post-body anchor's true external target, unwrapping Facebook's l.facebook.com/lm.facebook.com
+   * click-redirect wrapper (the real target sits url-encoded in its `u` query param). Returns null for anchors
+   * that are internal Facebook links (hashtags, mentions, group/profile links) — those should keep their own
+   * display text rather than being replaced with a raw href. */
+  function resolveFacebookPostLinkUrl(a) {
+    const href = a.getAttribute('href');
+    if (!href) return null;
+    let url;
+    try {
+      url = new URL(href, location.href);
+    } catch {
+      return null;
+    }
+    if (FACEBOOK_LINK_REDIRECT_HOSTS.has(url.hostname)) {
+      const target = url.searchParams.get('u');
+      if (!target) return null;
+      try {
+        url = new URL(target);
+      } catch {
+        return null;
+      }
+    }
+    if (/(^|\.)facebook\.com$/.test(url.hostname) || /(^|\.)fb\.com$/.test(url.hostname)) return null;
+    return url.href;
+  }
+
+  /** Rebuilds a post body's plain text while swapping any external link's visible text — often truncated by
+   * Facebook itself, e.g. "example.com/.../post-title..." — for its real resolved URL, so the stored text
+   * carries a usable full URL instead of Facebook's own display truncation. Internal links (hashtags,
+   * mentions, "See more") are left as their own text since replacing them with a raw href would lose meaning. */
+  function buildFacebookPostText(container) {
+    let text = '';
+    (function walk(node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        text += node.textContent;
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      if (node.tagName === 'A') {
+        text += resolveFacebookPostLinkUrl(node) || node.textContent || '';
+        return;
+      }
+      for (const child of node.childNodes) walk(child);
+    })(container);
+    return text.trim();
+  }
+
+  /** Best-effort single-post extraction from one `[role="article"]` node. Returns null if no identifiable/dedupable permalink id is found — such a post is skipped rather than stored under a synthetic, non-stable id. Async: expands a truncated post body's "See more" toggle first, since a scraped post is otherwise silently cut off mid-sentence. */
+  async function extractFacebookPost(el, pageGroup) {
+    const links = [...el.querySelectorAll('a[href]')];
+    const permalinkLink = links.find((a) => /\/(posts|permalink)\/\d+|[?&](fbid|story_fbid)=\d+/.test(a.getAttribute('href') || ''));
+    if (!permalinkLink) return null;
+    const postUrl = new URL(permalinkLink.getAttribute('href'), location.href).href;
+    const idMatch = postUrl.match(/\/(?:posts|permalink)\/(\d+)/) || postUrl.match(/[?&](?:fbid|story_fbid)=(\d+)/);
+    const externalPostId = idMatch ? idMatch[1] : null;
+    if (!externalPostId) return null;
+
+    // Multiple links can point at the same group URL (a bare avatar link with no text, plus the actual
+    // "posted in [Group Name]" text link) — prefer whichever has visible text over the first match.
+    const groupLinks = links.filter((a) => /^\/groups\/[^/]+\/?$/.test(new URL(a.getAttribute('href'), location.href).pathname));
+    const groupLink = groupLinks.find((a) => (a.textContent || '').trim()) || groupLinks[0];
+    const group = pageGroup || (groupLink
+      ? { groupUrl: new URL(groupLink.getAttribute('href'), location.href).href, groupName: (groupLink.textContent || '').trim() }
+      : { groupUrl: '', groupName: '' });
+
+    const authorLink = links.find((a) => a !== permalinkLink && a !== groupLink && (a.textContent || '').trim()
+      && !/^\/groups\/[^/]+\/?$/.test(new URL(a.getAttribute('href'), location.href).pathname));
+    const author = authorLink ? (authorLink.textContent || '').trim() : '';
+    const authorUrl = authorLink ? new URL(authorLink.getAttribute('href'), location.href).href : '';
+
+    const messageEl = el.querySelector('[data-ad-preview="message"]');
+    const seeMoreButton = findFacebookToggleButton(messageEl || el, FACEBOOK_SEE_MORE_LABELS);
+    if (seeMoreButton) {
+      seeMoreButton.click();
+      // Facebook swaps in the full text via a React re-render, not synchronously on click.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+
+    let text = messageEl ? buildFacebookPostText(messageEl) : '';
+    if (!text) {
+      // No dedicated message container found — fall back to the longest `dir="auto"` block in the
+      // article, since Facebook wraps arbitrary text runs in these and the post body is reliably the
+      // longest one (UI chrome like "Like"/"Comment"/"Share" is short).
+      const candidates = [...el.querySelectorAll('div[dir="auto"]')].map((d) => buildFacebookPostText(d)).filter(Boolean);
+      text = candidates.sort((a, b) => b.length - a.length)[0] || '';
+    }
+    if (seeMoreButton) {
+      // The now-expanded text ends with the toggle's own relabeled "Hide" text glued on with no
+      // separator — strip it back off so it isn't scraped as if it were part of the post body.
+      for (const label of FACEBOOK_HIDE_LABELS) {
+        if (text.toLowerCase().endsWith(label)) {
+          text = text.slice(0, text.length - label.length).trim();
+          break;
+        }
+      }
+    }
+
+    const timeEl = el.querySelector('a[aria-label] abbr, abbr[aria-label]');
+    let postedAtText = timeEl ? (timeEl.getAttribute('aria-label') || timeEl.textContent || '').trim() : '';
+    if (!postedAtText) {
+      // Current Facebook markup has no <abbr> — the permalink link itself is usually the relative-time
+      // label (e.g. "4 ч."), so fall back to its own text/aria-label when short enough to plausibly be one.
+      const permalinkText = (permalinkLink.getAttribute('aria-label') || permalinkLink.textContent || '').trim();
+      if (permalinkText && permalinkText.length <= 40) postedAtText = permalinkText;
+    }
+
+    return { externalPostId, groupName: group.groupName, groupUrl: group.groupUrl, author, authorUrl, text, postUrl, postedAtText };
+  }
+
+  /** `maxAgeHours`, when given, drops any post older than that (see facebookPostAgeHours) so a scrape only keeps/ingests posts as recent as the /fbgroups page's "За последние, ч" window — both the manual "Scrape posts on this page" button and the "collect all groups" crawl pass it in, fetched fresh from ExtensionApiController#facebookMaxAgeHours before each scrape. */
+  async function scrapeFacebookPosts(maxAgeHours) {
+    const pageGroup = currentFacebookGroupFromPage();
+    const posts = [];
+    const articles = [...document.querySelectorAll('[role="article"]')].filter((el) =>
+      // Comments render as their own nested [role="article"] inside the post's article subtree, and
+      // their permalink resolves to the parent post's id (with a ?comment_id= suffix) — without this
+      // guard every comment gets scraped as if it were a duplicate/garbled top-level post.
+      !(el.parentElement && el.parentElement.closest('[role="article"]')));
+    // Sequential, not Promise.all: extractFacebookPost may click a "See more" toggle and wait for it
+    // to render, and clicking every post's toggle at once risks tripping Facebook's bot heuristics.
+    for (const el of articles) {
+      try {
+        const post = await extractFacebookPost(el, pageGroup);
+        if (!post || !post.text) continue;
+        if (maxAgeHours != null) {
+          const age = facebookPostAgeHours(post.postedAtText);
+          if (age !== null && age > maxAgeHours) continue;
+        }
+        posts.push(post);
+      } catch (e) {
+        // best-effort per post — a malformed/unexpected article shouldn't drop the whole scrape
+      }
+    }
+    return posts;
+  }
+
+  /** Reads "your groups" (facebook.com/groups/joins/) into [{groupUrl, groupName}], deduped by URL — feeds the "collect all groups" batch crawl in background.js. Same reserved-segment guard as currentFacebookGroupFromPage, since that page also links to /groups/feed/, /groups/discover/, etc. alongside real groups. */
+  function scrapeFacebookGroupList() {
+    const seen = new Set();
+    const groups = [];
+    document.querySelectorAll('a[href]').forEach((a) => {
+      let url;
+      try {
+        url = new URL(a.getAttribute('href'), location.href);
+      } catch (e) {
+        return;
+      }
+      const match = url.pathname.match(/^\/groups\/([^/]+)\/?$/);
+      if (!match || FACEBOOK_GROUPS_RESERVED_SEGMENTS.has(match[1])) return;
+      // On /groups/joins/ the anchor's own textContent concatenates the whole card with no separators
+      // (unread badge + group name + latest-message preview + reaction counts) — the group name itself
+      // is reliably the first non-empty span[dir="auto"] inside it, so prefer that over the raw blob.
+      const nameSpan = [...a.querySelectorAll('span[dir="auto"]')].map((s) => (s.textContent || '').trim()).find(Boolean);
+      const groupName = nameSpan || (a.textContent || '').trim();
+      if (!groupName) return;
+      const groupUrl = `${url.origin}${url.pathname}`;
+      if (seen.has(groupUrl)) return;
+      seen.add(groupUrl);
+      groups.push({ groupUrl, groupName });
+    });
+    return groups;
+  }
+
+  /** Scrolls to the bottom `rounds` times with a random 3-10s "reading" pause between each — same range as background.js's FacebookCollectRun#pauseBeforeNextGroup, so a scroll-then-wait-then-scroll pattern doesn't read as a fixed-interval bot any more than the between-group navigation does — so Facebook's lazy-loaded feed (both a group's post list and the groups-you're-in list) actually renders enough content for scrapeFacebookPosts/scrapeFacebookGroupList to find beyond what's visible on initial load. Capped at 10 rounds regardless of what's requested — this runs unattended during the "collect all groups" crawl, not worth risking a runaway scroll loop on a malformed request. */
+  async function scrollToLoadMorePosts(rounds) {
+    const n = Math.max(1, Math.min(rounds || 3, 10));
+    for (let i = 0; i < n; i++) {
+      window.scrollTo(0, document.body.scrollHeight);
+      const delayMs = 3000 + Math.floor(Math.random() * 7000);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  /** Diagnostic twin of scrapeFacebookPosts, same purpose as debugScrapeLinkedInChat above — reports raw article count and a per-post extraction sample (including failures) so a scraping gap can be diagnosed without separate browser automation. */
+  async function debugScrapeFacebookPosts() {
+    const pageGroup = currentFacebookGroupFromPage();
+    const articles = document.querySelectorAll('[role="article"]');
+    const topLevelArticles = [...articles].filter((el) => !(el.parentElement && el.parentElement.closest('[role="article"]')));
+    const sample = [];
+    for (const el of topLevelArticles.slice(0, 5)) {
+      let extracted = null;
+      let error = null;
+      try {
+        extracted = await extractFacebookPost(el, pageGroup);
+      } catch (e) {
+        error = e.message;
+      }
+      sample.push({ textPreview: (el.textContent || '').trim().slice(0, 150), extracted, error });
+    }
+    return {
+      url: location.href,
+      isFacebookGroupsFeedUrl: /\/groups\/feed\/?$/.test(location.pathname),
+      isFacebookSingleGroupUrl: !!pageGroup,
+      articleCount: articles.length,
+      topLevelArticleCount: topLevelArticles.length,
+      sample,
+      scrapeFacebookPostsResult: await scrapeFacebookPosts()
+    };
   }
 
   // ---- Browser agent action layer -----------------------------------------------------------------
@@ -644,6 +958,22 @@
       sendResponse(debugFindLinkedInSendButton());
       return;
     }
+    if (msg.type === 'SCRAPE_FACEBOOK_POSTS') {
+      scrapeFacebookPosts(msg.maxAgeHours).then((posts) => sendResponse({ posts }));
+      return true; // async — keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'DEBUG_SCRAPE_FACEBOOK_POSTS') {
+      debugScrapeFacebookPosts().then(sendResponse);
+      return true; // async — keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'SCRAPE_FACEBOOK_GROUP_LIST') {
+      sendResponse({ groups: scrapeFacebookGroupList() });
+      return;
+    }
+    if (msg.type === 'FACEBOOK_SCROLL_LOAD_MORE') {
+      scrollToLoadMorePosts(msg.rounds).then(() => sendResponse({ done: true }));
+      return true; // async — keep the message channel open for the sendResponse above
+    }
     if (msg.type === 'INSERT_LINKEDIN_REPLY') {
       sendResponse({ ok: insertLinkedInReply(msg.text) });
       return;
@@ -665,11 +995,11 @@
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'SEND_CURRENT_DRAFT_IN_CONVERSATION') {
-      sendCurrentDraftInConversation(msg.id, msg.folder).then((res) => sendResponse(res));
+      sendCurrentDraftInConversation(msg.id, msg.folder, msg.text).then((res) => sendResponse(res));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'SEND_LINKEDIN_REPLY') {
-      sendLinkedInReply().then((res) => sendResponse(res));
+      sendLinkedInReply(msg.text).then((res) => sendResponse(res));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'AGENT_READ_PAGE') {

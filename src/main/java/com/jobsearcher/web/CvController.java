@@ -10,11 +10,15 @@ import com.jobsearcher.service.ApplicationEmailMatchService;
 import com.jobsearcher.service.CoverLetterGenerationService;
 import com.jobsearcher.service.CvGenerationService;
 import com.jobsearcher.service.CvMatchService;
+import com.jobsearcher.service.FacebookPostRelevanceService;
+import com.jobsearcher.service.FacebookPostSummaryService;
 import com.jobsearcher.service.KnowledgeBankCombineService;
 import com.jobsearcher.service.BrowserAgentService;
 import com.jobsearcher.service.LinkedinChatReplyService;
 import com.jobsearcher.service.PushNotificationService;
+import com.jobsearcher.service.SkillExtractionService;
 import com.jobsearcher.service.VacancyDeviationService;
+import com.jobsearcher.service.VectorMatchService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -27,6 +31,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -40,13 +45,16 @@ public class CvController {
     private final DefaultValuesConfig defaultValuesConfig;
     private final JobSearcherProperties props;
     private final LinkedinReplyRuleManager linkedinReplyRuleManager;
+    private final VectorMatchService vectorMatchService;
 
     public CvController(JsPropertyManager jsPropertyManager, DefaultValuesConfig defaultValuesConfig,
-                         JobSearcherProperties props, LinkedinReplyRuleManager linkedinReplyRuleManager) {
+                         JobSearcherProperties props, LinkedinReplyRuleManager linkedinReplyRuleManager,
+                         VectorMatchService vectorMatchService) {
         this.jsPropertyManager = jsPropertyManager;
         this.defaultValuesConfig = defaultValuesConfig;
         this.props = props;
         this.linkedinReplyRuleManager = linkedinReplyRuleManager;
+        this.vectorMatchService = vectorMatchService;
     }
 
     @GetMapping("/prompts")
@@ -109,6 +117,25 @@ public class CvController {
         return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getCvMatchPrompt()));
     }
 
+    @GetMapping("/api/cv-match-vector-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getCvMatchVectorSettings() {
+        return ResponseEntity.ok(Map.of("threshold", vectorMatchService.getThreshold()));
+    }
+
+    @PutMapping("/api/cv-match-vector-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveCvMatchVectorSettings(@RequestBody Map<String, Object> body) {
+        double threshold;
+        try {
+            threshold = Double.parseDouble(String.valueOf(body.get("threshold")));
+        } catch (Exception e) {
+            threshold = VectorMatchService.DEFAULT_THRESHOLD;
+        }
+        jsPropertyManager.save(new JsProperty(VectorMatchService.THRESHOLD_KEY, String.valueOf(threshold)));
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/api/cv-match-manual-settings")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> getCvMatchManualSettings() {
@@ -165,6 +192,93 @@ public class CvController {
     @ResponseBody
     public ResponseEntity<Map<String, String>> getVacancyDeviationSettingsDefault() {
         return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getVacancyDeviationPrompt()));
+    }
+
+    @GetMapping("/api/fbgroups-summary-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getFbGroupsSummarySettings() {
+        String defaultPrompt = defaultValuesConfig.getFacebookPostSummaryPrompt();
+        String prompt = jsPropertyManager.findById(FacebookPostSummaryService.PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/fbgroups-summary-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveFbGroupsSummarySettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(FacebookPostSummaryService.PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the FB Groups summarize prompt — the `default-values.yml` text, never the saved one. */
+    @GetMapping("/api/fbgroups-summary-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getFbGroupsSummarySettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getFacebookPostSummaryPrompt()));
+    }
+
+    @GetMapping("/api/fbgroups-relevance-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getFbGroupsRelevanceSettings() {
+        String defaultPrompt = defaultValuesConfig.getFacebookPostRelevancePrompt();
+        String prompt = jsPropertyManager.findById(FacebookPostRelevanceService.PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/fbgroups-relevance-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveFbGroupsRelevanceSettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(FacebookPostRelevanceService.PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the FB Groups relevance prompt — the `default-values.yml` text, never the saved one. */
+    @GetMapping("/api/fbgroups-relevance-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getFbGroupsRelevanceSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getFacebookPostRelevancePrompt()));
+    }
+
+    @GetMapping("/api/candidate-skill-extraction-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getCandidateSkillExtractionSettings() {
+        String defaultPrompt = defaultValuesConfig.getCandidateSkillExtractionPrompt();
+        String prompt = jsPropertyManager.findById(SkillExtractionService.PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/candidate-skill-extraction-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveCandidateSkillExtractionSettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(SkillExtractionService.PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the Skills tab's extraction prompt — the `default-values.yml` text, never the saved one. */
+    @GetMapping("/api/candidate-skill-extraction-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getCandidateSkillExtractionSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getCandidateSkillExtractionPrompt()));
     }
 
     @GetMapping("/api/cv-generate-settings")
@@ -433,7 +547,7 @@ public class CvController {
     @ResponseBody
     public ResponseEntity<List<Map<String, Object>>> getLinkedinReplyRules() {
         List<Map<String, Object>> rules = linkedinReplyRuleManager.findAll().stream()
-                .map(r -> Map.<String, Object>of("id", r.getId(), "situation", r.getSituation(), "guidance", r.getGuidance()))
+                .map(CvController::linkedinReplyRuleJson)
                 .toList();
         return ResponseEntity.ok(rules);
     }
@@ -443,11 +557,12 @@ public class CvController {
     public ResponseEntity<Map<String, Object>> createLinkedinReplyRule(@RequestBody Map<String, String> body) {
         String situation = String.valueOf(body.getOrDefault("situation", "")).trim();
         String guidance = String.valueOf(body.getOrDefault("guidance", "")).trim();
+        String tone = String.valueOf(body.getOrDefault("tone", "")).trim();
         if (situation.isEmpty() || guidance.isEmpty()) {
             return ResponseEntity.badRequest().build();
         }
-        LinkedinReplyRule rule = linkedinReplyRuleManager.create(situation, guidance);
-        return ResponseEntity.ok(Map.of("id", rule.getId(), "situation", rule.getSituation(), "guidance", rule.getGuidance()));
+        LinkedinReplyRule rule = linkedinReplyRuleManager.create(situation, guidance, tone);
+        return ResponseEntity.ok(linkedinReplyRuleJson(rule));
     }
 
     @PutMapping("/api/linkedin-reply-rules/{id}")
@@ -455,11 +570,21 @@ public class CvController {
     public ResponseEntity<Map<String, Object>> updateLinkedinReplyRule(@PathVariable Long id, @RequestBody Map<String, String> body) {
         String situation = String.valueOf(body.getOrDefault("situation", "")).trim();
         String guidance = String.valueOf(body.getOrDefault("guidance", "")).trim();
+        String tone = String.valueOf(body.getOrDefault("tone", "")).trim();
         if (situation.isEmpty() || guidance.isEmpty()) {
             return ResponseEntity.badRequest().build();
         }
-        LinkedinReplyRule rule = linkedinReplyRuleManager.update(id, situation, guidance);
-        return ResponseEntity.ok(Map.of("id", rule.getId(), "situation", rule.getSituation(), "guidance", rule.getGuidance()));
+        LinkedinReplyRule rule = linkedinReplyRuleManager.update(id, situation, guidance, tone);
+        return ResponseEntity.ok(linkedinReplyRuleJson(rule));
+    }
+
+    private static Map<String, Object> linkedinReplyRuleJson(LinkedinReplyRule r) {
+        Map<String, Object> json = new HashMap<>();
+        json.put("id", r.getId());
+        json.put("situation", r.getSituation());
+        json.put("guidance", r.getGuidance());
+        json.put("tone", r.getTone() == null ? "" : r.getTone());
+        return json;
     }
 
     @DeleteMapping("/api/linkedin-reply-rules/{id}")

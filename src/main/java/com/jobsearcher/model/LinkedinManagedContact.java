@@ -51,6 +51,14 @@ public class LinkedinManagedContact {
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
+    /**
+     * Candidate-editable LLM-generated gist of this thread's transcript so far, produced on demand from
+     * the Profile page's "Recent activity" pill ({@code LinkedinContactSummaryService}) — null until the
+     * candidate first requests one. Overwritten wholesale on regeneration or a manual edit; no history kept.
+     */
+    @Column(name = "summary_text", columnDefinition = "TEXT")
+    private String summaryText;
+
     protected LinkedinManagedContact() {}
 
     public LinkedinManagedContact(String threadId, String threadUrl, String contactName) {
@@ -81,4 +89,7 @@ public class LinkedinManagedContact {
     public void setLastMessageAt(LocalDateTime lastMessageAt) { this.lastMessageAt = lastMessageAt; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
+
+    public String getSummaryText() { return summaryText; }
+    public void setSummaryText(String summaryText) { this.summaryText = summaryText; }
 }

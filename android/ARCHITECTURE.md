@@ -19,6 +19,12 @@
 
 ---
 
+## FB Groups tab
+
+A read-only bottom-nav tab (`FacebookPostsFragment`/`FacebookPostAdapter`, `nav_fbgroups`) mirroring the webapp's `/fbgroups` page (see `../chrome-extension/ARCHITECTURE.md`'s "Facebook group post collector" for the scrape/ingest side). `SyncService#buildFacebookPosts` sends a full snapshot (not a delta) of `FacebookPostManager#findRecent(FACEBOOK_POSTS_SYNC_HOURS)` — a wider 72h window than the webapp page's own 24h default, since a phone that skips a day of background syncs shouldn't miss a post — as `SyncResponse#facebookPosts` (`FacebookPostDto`), newest first. Android mirrors it wholesale into one Room table (`facebook_posts`, `FacebookPostEntity`/`Dao`, plain deleteAll+insertAll on every sync — `SyncManager#applyFacebookPosts`, no diffing needed since there's no local per-item state, same idiom as `emailMatches`). `FacebookPostAdapter` renders one row shape only: group/author pills plus the post body text, pill-styled like `VacancyAdapter`/`LinkedinNotificationAdapter`'s read-only rows. The card itself isn't clickable; a "Go to Facebook" link at the bottom of the row (`tv_post_link`, hidden when `postUrl` is empty) opens `postUrl` in the browser — kept separate from the row tap so taps on the body text or the translate pill don't accidentally navigate. The other per-item action is a translate pill (blue circular icon, appended to the header row whenever `post.text` is non-empty) — tapping it shares the post text via an explicit-package `ACTION_SEND` to the on-device Google Translate app (`com.google.android.apps.translate`, declared in `AndroidManifest.xml`'s `<queries>` for Android 11+ package visibility, same explicit-package-then-chooser-fallback idiom as `AiAssistantFragment#launchTraining`'s Gemini hand-off), falling back to a generic chooser if Translate isn't installed. No swipe-to-dismiss, no request-side sync fields — this tab is otherwise entirely read-only. Room schema: `MIGRATION_14_15` creates `facebook_posts` (version 15).
+
+---
+
 ## LinkedIn Assistant — Android surfaces
 
 The LinkedIn Assistant / Browser Agent feature itself (drafting, auto-send, managed contacts) lives in the Chrome extension and backend, documented as one unit in `../chrome-extension/ARCHITECTURE.md`. These are its Android-side consumers:

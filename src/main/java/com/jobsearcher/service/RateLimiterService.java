@@ -97,7 +97,7 @@ public class RateLimiterService {
     public static final String ACTIVE_PROVIDER_KEY = "llm_active_provider";
     public static final LlmProvider DEFAULT_ACTIVE_PROVIDER = LlmProvider.GEMINI;
 
-    public enum RequestType { CV_MATCH, CV_MATCH_MANUAL, VACANCY_DEVIATION, TRANSLATE, VERIFY_KEY, CV_GENERATE, COVER_LETTER_GENERATE, EMAIL_CLASSIFY, KB_DIALOGUE, KB_COMBINE, LINKEDIN_CHAT_REPLY, BROWSER_AGENT_STEP }
+    public enum RequestType { CV_MATCH, CV_MATCH_MANUAL, VACANCY_DEVIATION, TRANSLATE, VERIFY_KEY, CV_GENERATE, COVER_LETTER_GENERATE, EMAIL_CLASSIFY, KB_DIALOGUE, KB_COMBINE, LINKEDIN_CHAT_REPLY, LINKEDIN_CHAT_REPLY_REPHRASE, LINKEDIN_CV_INTENT_CLASSIFY, BROWSER_AGENT_STEP, SUMMARIZE_FB_POST, LINKEDIN_CONTACT_SUMMARY, RELEVANCE_FB_POST, SKILL_EXTRACT }
 
     /**
      * Sentinel key a {@link RequestHandler} may put ({@code -> Boolean.TRUE}) in its returned map to
@@ -224,6 +224,12 @@ public class RateLimiterService {
      */
     public String enqueuePersisted(RequestType type, String id, Map<String, String> payload) {
         resultCache.remove(id);
+        // Diagnostic trail for "why is the LLM queue busy right now" — every caller is expected to set
+        // "source" describing which application layer triggered this request and why (e.g. a Chrome
+        // extension background watch, a webapp button, an automatic pipeline step). Falls back to
+        // "unspecified" rather than failing so a caller that forgets to set it doesn't lose the request.
+        log.info("LLM enqueue: type={} id={} jobId={} source={}", type, id, payload.get("jobId"),
+                payload.getOrDefault("source", "unspecified"));
         try {
             queueManager.enqueue(id, type.name(), payload.get("jobId"), objectMapper.writeValueAsString(payload));
         } catch (Exception e) {

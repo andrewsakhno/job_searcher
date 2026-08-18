@@ -17,7 +17,7 @@ class SkillGapServiceTest {
     @Test
     void collapsesSuffixedTokensIntoOneCount() {
         var result = service.compute(List.of(
-                occ("java"), occ("java:advanced"), occ("java:nth"), occ("Java")), "");
+                occ("java"), occ("java:advanced"), occ("java:nth"), occ("Java")), List.of());
 
         assertThat(result.missing()).hasSize(1);
         assertThat(result.missing().get(0).skill()).isEqualTo("java");
@@ -28,7 +28,7 @@ class SkillGapServiceTest {
     @Test
     void candidateSkillMatchIsCaseInsensitive() {
         var result = service.compute(List.of(
-                occ("Spring"), occ("spring:intermediate"), occ("Docker")), "SPRING");
+                occ("Spring"), occ("spring:intermediate"), occ("Docker")), List.of("SPRING"));
 
         assertThat(result.covered()).extracting("skill").containsExactly("spring");
         assertThat(result.missing()).extracting("skill").containsExactly("docker");
@@ -46,7 +46,7 @@ class SkillGapServiceTest {
     void missingSortedByCountDescending() {
         var result = service.compute(List.of(
                 occ("java"), occ("docker"), occ("docker"),
-                occ("docker"), occ("kotlin"), occ("kotlin")), "");
+                occ("docker"), occ("kotlin"), occ("kotlin")), List.of());
 
         assertThat(result.missing()).extracting("skill").containsExactly("docker", "kotlin", "java");
     }
@@ -56,7 +56,7 @@ class SkillGapServiceTest {
         var result = service.compute(List.of(
                 new SkillGapService.SkillOccurrence("java", "Newest posting", "Newest description"),
                 new SkillGapService.SkillOccurrence("java", "Older posting", "Older description"),
-                new SkillGapService.SkillOccurrence("java:advanced", "Older posting", "Older description")), "");
+                new SkillGapService.SkillOccurrence("java:advanced", "Older posting", "Older description")), List.of());
 
         assertThat(result.missing().get(0).jobTitle()).isEqualTo("Newest posting");
         assertThat(result.missing().get(0).jobDescription()).isEqualTo("Newest description");
@@ -64,7 +64,7 @@ class SkillGapServiceTest {
 
     @Test
     void jobTitleIsNullWhenOccurrenceCarriesNone() {
-        var result = service.compute(List.of(new SkillGapService.SkillOccurrence("java", null, null)), "");
+        var result = service.compute(List.of(new SkillGapService.SkillOccurrence("java", null, null)), List.of());
 
         assertThat(result.missing().get(0).jobTitle()).isNull();
         assertThat(result.missing().get(0).jobDescription()).isNull();

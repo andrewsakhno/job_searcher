@@ -3,11 +3,13 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Package visibility (Android 11+) for AiAssistantFragment#launchTraining's explicit-package
-         ACTION_SEND to the Gemini app — without this, resolveActivity() against that package always
-         returns null even when Gemini is installed, so the code would always fall through to the
-         generic chooser instead of opening Gemini directly. -->
+         ACTION_SEND to the Gemini app, and FacebookPostAdapter#launchTranslate's explicit-package
+         ACTION_SEND to Google Translate — without this, resolveActivity() against those packages
+         always returns null even when the app is installed, so the code would always fall through
+         to the generic chooser instead of opening the target app directly. -->
     <queries>
         <package android:name="com.google.android.apps.bard" />
+        <package android:name="com.google.android.apps.translate" />
     </queries>
 
     <uses-permission android:name="android.permission.INTERNET" />

@@ -4,6 +4,7 @@ import com.jobsearcher.model.LinkedinChatMessage;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface LinkedinChatMessageRepository extends JpaRepository<LinkedinChatMessage, Long> {
 
@@ -12,4 +13,6 @@ public interface LinkedinChatMessageRepository extends JpaRepository<LinkedinCha
     long countByThreadId(String threadId);
 
     void deleteByThreadId(String threadId);
+
+    Optional<LinkedinChatMessage> findByThreadIdAndPosition(String threadId, int position);
 }

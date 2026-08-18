@@ -30,6 +30,9 @@ import java.util.Map;
  *   <li>{@code kb_combine_prompt} — the Knowledge Bank "Combine" merge prompt</li>
  *   <li>{@code linkedin_chat_reply_prompt} — the Chrome extension's LinkedIn chat reply-drafting prompt</li>
  *   <li>{@code browser_agent_prompt} — the Chrome extension's goal-directed Browser Agent next-action-decision prompt</li>
+ *   <li>{@code facebook_post_summary_prompt} — the FB Groups "summarize" 3-6 word post gist prompt</li>
+ *   <li>{@code facebook_post_relevance_prompt} — the FB Groups "analyze relevance" 0-100 needed-score prompt</li>
+ *   <li>{@code candidate_skill_extraction_prompt} — the {@code /profile} Skills tab's "Import from Master CV" extraction prompt</li>
  * </ul>
  */
 @Component
@@ -51,6 +54,9 @@ public class DefaultValuesConfig {
     private String kbCombinePrompt = "";
     private String linkedinChatReplyPrompt = "";
     private String browserAgentPrompt = "";
+    private String facebookPostSummaryPrompt = "";
+    private String facebookPostRelevancePrompt = "";
+    private String candidateSkillExtractionPrompt = "";
 
     public DefaultValuesConfig(@Value("classpath:default-values.yml") Resource resource) {
         try {
@@ -75,6 +81,9 @@ public class DefaultValuesConfig {
                 kbCombinePrompt = String.valueOf(data.getOrDefault("kb_combine_prompt", ""));
                 linkedinChatReplyPrompt = String.valueOf(data.getOrDefault("linkedin_chat_reply_prompt", ""));
                 browserAgentPrompt = String.valueOf(data.getOrDefault("browser_agent_prompt", ""));
+                facebookPostSummaryPrompt = String.valueOf(data.getOrDefault("facebook_post_summary_prompt", ""));
+                facebookPostRelevancePrompt = String.valueOf(data.getOrDefault("facebook_post_relevance_prompt", ""));
+                candidateSkillExtractionPrompt = String.valueOf(data.getOrDefault("candidate_skill_extraction_prompt", ""));
             }
         } catch (Exception e) {
             log.error("Error loading default-values.yml", e);
@@ -135,5 +144,17 @@ public class DefaultValuesConfig {
 
     public String getBrowserAgentPrompt() {
         return browserAgentPrompt;
+    }
+
+    public String getFacebookPostSummaryPrompt() {
+        return facebookPostSummaryPrompt;
+    }
+
+    public String getFacebookPostRelevancePrompt() {
+        return facebookPostRelevancePrompt;
+    }
+
+    public String getCandidateSkillExtractionPrompt() {
+        return candidateSkillExtractionPrompt;
     }
 }

@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="ru" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FB Groups</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+    <link href="vacancies.css" rel="stylesheet">
+    <link href="fbgroups.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>
+</head>
+<body>
+
+<nav class="navbar navbar-dark bg-dark mb-4">
+    <div class="container-fluid">
+        <a class="navbar-brand fw-bold text-decoration-none text-white" href="/vacancies">Job Search Agent</a>
+    </div>
+</nav>
+
+<div class="container-fluid" style="max-width: 1300px;">
+
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h4 class="mb-0">FB Groups</h4>
+        <form method="get" class="d-flex align-items-center gap-2">
+            <div class="form-check mb-0">
+                <input type="checkbox" class="form-check-input" name="showDeleted" id="showDeletedCheckbox" value="true" th:checked="${showDeleted}">
+                <label class="form-check-label small text-nowrap" for="showDeletedCheckbox">Показать удаленные</label>
+            </div>
+            <button type="submit" class="btn btn-sm btn-outline-secondary">Обновить</button>
+        </form>
+    </div>
+
+    <div class="alert alert-info py-2 small" role="alert">
+        Посты собираются вручную через боковую панель расширения (кнопка "Scrape posts on this page" на странице группы
+        или на facebook.com/groups/feed/) — здесь всё, что было собрано. Иконка со шкалой в колонке "Опубликовано"
+        оценивает "нужность" поста (0-100) на основе тегов из таблицы "Ключевые темы" ниже.
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-body py-2">
+            <form method="get" class="d-flex align-items-center gap-2 mb-0 flex-wrap">
+                <label for="hoursInput" class="form-label mb-0 small text-nowrap">За последние, ч:</label>
+                <input type="number" min="1" name="hours" id="hoursInput" class="form-control form-control-sm" style="width:5.5rem;" th:value="${hours}">
+                <div class="form-check form-switch mb-0 ms-2" title="Скрывать посты с релевантностью ниже заданного значения">
+                    <input type="checkbox" class="form-check-input" role="switch" id="relevanceFilterEnabledCheckbox" th:checked="${relevanceFilterEnabled}">
+                    <label class="form-check-label small text-nowrap" for="relevanceFilterEnabledCheckbox">Мин. релевантность:</label>
+                </div>
+                <input type="number" min="0" max="100" name="relevanceFilterMinScore" id="relevanceFilterMinScoreInput" class="form-control form-control-sm" style="width:5.5rem;" th:value="${relevanceFilterMinScore}">
+                <!-- GET forms omit an unchecked checkbox entirely, which would be indistinguishable from "not submitted at all" for
+                     resolveRelevanceFilterEnabled's persist-on-explicit-value logic — mirrored into this hidden field on every
+                     checkbox change instead (see fbgroups.js), so the submitted value always reflects the checkbox's actual state. -->
+                <input type="hidden" name="relevanceFilterEnabled" id="relevanceFilterEnabledHidden" th:value="${relevanceFilterEnabled}">
+                <input type="hidden" name="showDeleted" th:value="${showDeleted}">
+                <button type="submit" class="btn btn-sm btn-primary">Сохранить</button>
+            </form>
+        </div>
+    </div>
+
+    <div class="mb-2 d-flex gap-2 align-items-center">
+        <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
+                data-filter="fbGroups" data-popup="fbGroupsFilterPopup">Groups: +0 | -0</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
+                data-filter="fbAuthors" data-popup="fbAuthorsFilterPopup">Authors: +0 | -0</button>
+        <span id="fbPostsStats" class="text-muted small">
+            Showing <strong th:text="${posts.size()}"></strong> of <strong th:text="${totalElements}"></strong> posts
+        </span>
+    </div>
+
+    <div class="card shadow-sm mb-4">
+        <div class="card-body p-0">
+            <div id="fbPostsTable" class="table-responsive"
+                 th:attr="data-current-page=${currentPage},data-total-pages=${totalPages}">
+                <table class="table table-sm table-hover align-middle mb-0">
+                    <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>Группа / Автор</th>
+                        <th>Текст</th>
+                        <th>Опубликовано</th>
+                        <th>Собрано</th>
+                        <th class="text-end">Ссылка</th>
+                    </tr>
+                    </thead>
+                    <tbody id="fbPostsTableBody">
+                    <tr th:if="${posts.empty}">
+                        <td colspan="6" class="text-muted small p-3">Постов не найдено — откройте группу в браузере и нажмите "Scrape posts on this page" в боковой панели.</td>
+                    </tr>
+                    <tr th:each="post : ${posts}" th:classappend="${post.deleted} ? 'fbpost-deleted-row' : ''">
+                        <td class="small text-muted">
+                            <span th:text="${post.id}">0</span>
+                            <div class="text-nowrap" title="Facebook post id" th:text="${post.externalPostId}">fb_id</div>
+                        </td>
+                        <td class="fbgroup-author-cell">
+                            <div class="clickable-fbgroup" th:attr="data-group=${post.groupName}">
+                                <span class="fbgroup-badge" th:classappend="${post.preferredGroup} ? ' preferred-badge' : ''"
+                                      th:text="${post.groupName}">Group</span>
+                                <a th:if="${post.groupUrl}" th:href="${post.groupUrl}" target="_blank" rel="noopener"
+                                   class="ms-1 text-decoration-none" title="Open group"><i class="bi bi-box-arrow-up-right"></i></a>
+                            </div>
+                            <div class="clickable-fbauthor" th:attr="data-author=${post.author}">
+                                <span class="fbauthor-badge" th:classappend="${post.preferredAuthor} ? ' preferred-badge' : ''"
+                                      th:text="${post.author}">Author</span>
+                                <a th:if="${post.authorUrl}" th:href="${post.authorUrl}" target="_blank" rel="noopener"
+                                   class="ms-1 text-decoration-none" title="Open author"><i class="bi bi-box-arrow-up-right"></i></a>
+                            </div>
+                        </td>
+                        <td class="fbpost-text-cell" style="max-width: 420px; white-space: pre-wrap;"
+                            th:attr="data-id=${post.id},data-task-id=${post.translateTaskId}">
+                            <button type="button" class="btn btn-sm btn-link p-0 me-1 fbpost-translate-btn" title="Перевести на русский"
+                                    th:disabled="${post.translateTaskId != null}"><i th:class="${post.translateTaskId != null} ? 'spinner-border spinner-border-sm' : 'bi bi-translate'"></i></button><button type="button" class="btn btn-sm btn-link p-0 me-1 text-danger fbpost-delete-btn" title="Удалить" th:if="${!post.deleted}"><i class="bi bi-trash"></i></button><span class="fbpost-text" th:text="${post.translatedText != null ? post.translatedText : post.text}">Text</span>
+                        </td>
+                        <td class="fbpost-summary-cell" th:attr="data-id=${post.id}">
+                            <span class="small text-muted" th:text="${post.postedAtText}">—</span>
+                            <div class="fbpost-widgets-row">
+                                <span th:if="${post.summaryText != null}" class="fbpost-summary-panel" th:attr="data-text=${post.summaryText},data-post-text=${post.translatedText != null ? post.translatedText : post.text}">
+                                    <span class="fbpost-summary-tag fbpost-summary-tag-plus" title="Тема релевантна"><i class="bi bi-plus-circle-fill"></i></span>
+                                    <span class="fbpost-summary-tag fbpost-summary-tag-minus" title="Тема нерелевантна"><i class="bi bi-dash-circle-fill"></i></span>
+                                    <span class="fbpost-summary-text" th:text="${post.summaryText}">summary</span>
+                                    <span class="fbpost-summary-clear" title="Удалить">&times;</span>
+                                </span>
+                                <button type="button" th:if="${post.summaryText == null}"
+                                        class="btn btn-sm btn-link p-0 fbpost-summarize-btn"
+                                        th:classappend="${post.summaryError != null} ? ' text-danger' : ''"
+                                        th:title="${post.summaryError != null ? post.summaryError : 'Summarize'}"
+                                        th:disabled="${post.summaryQueued}">
+                                    <i th:if="${post.summaryQueued}" class="spinner-border spinner-border-sm"></i>
+                                    <i th:if="${!post.summaryQueued and post.summaryError != null}" class="bi bi-exclamation-triangle"></i>
+                                    <i th:if="${!post.summaryQueued and post.summaryError == null}" class="bi bi-stars"></i>
+                                </button>
+                                <span th:if="${post.relevanceScore != null}" class="fbpost-relevance-badge"
+                                      th:classappend="${post.relevanceScore >= 70} ? ' fbpost-relevance-high' : (${post.relevanceScore >= 40} ? ' fbpost-relevance-mid' : ' fbpost-relevance-low')"
+                                      th:title="${post.relevanceReason}">
+                                    <span class="fbpost-relevance-score" th:text="${post.relevanceScore}">50</span>
+                                    <span class="fbpost-relevance-clear" title="Удалить">&times;</span>
+                                </span>
+                                <button type="button" th:if="${post.relevanceScore == null}"
+                                        class="btn btn-sm btn-link p-0 fbpost-relevance-btn"
+                                        th:classappend="${post.relevanceError != null} ? ' text-danger' : ''"
+                                        th:title="${post.relevanceError != null ? post.relevanceError : 'Analyze relevance'}"
+                                        th:disabled="${post.relevanceQueued}">
+                                    <i th:if="${post.relevanceQueued}" class="spinner-border spinner-border-sm"></i>
+                                    <i th:if="${!post.relevanceQueued and post.relevanceError != null}" class="bi bi-exclamation-triangle"></i>
+                                    <i th:if="${!post.relevanceQueued and post.relevanceError == null}" class="bi bi-speedometer2"></i>
+                                </button>
+                            </div>
+                        </td>
+                        <td class="small text-muted" th:text="${post.scrapedAt}">01.01.2026 00:00</td>
+                        <td class="text-end">
+                            <a th:if="${post.postUrl}" th:href="${post.postUrl}" target="_blank" rel="noopener"
+                               class="btn btn-sm btn-outline-secondary"><i class="bi bi-box-arrow-up-right"></i></a>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div id="infiniteScrollStatus" class="text-center text-muted small py-2" style="display:none;"></div>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-4">
+        <div class="card-header py-2">
+            <strong>Ключевые темы</strong>
+            <span class="text-muted small ms-2">— наведите на тему у поста, нажмите + (релевантно) или − (нерелевантно)</span>
+        </div>
+        <div class="card-body p-0">
+            <table class="table table-sm mb-0">
+                <thead>
+                <tr>
+                    <th>Тема</th>
+                    <th>Текст поста</th>
+                    <th></th>
+                </tr>
+                </thead>
+                <tbody id="fbTopicTagsTableBody">
+                <tr class="fbtopic-empty-row"><td colspan="3" class="text-muted small">Загрузка…</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <button onclick="history.back()" class="btn btn-secondary mb-4">← Вернуться</button>
+
+</div>
+
+<!-- Cell filter modal (group / author) — shared markup+behavior with vacancies.html's showCellModal() -->
+<div id="skillModalBackdrop" style="display: none;"></div>
+<div id="skillModalDialog" style="display: none;">
+    <div class="modal-header" id="skillModalHeader"></div>
+    <div class="modal-body">Add to filter: <strong id="skillModalTitleBold"></strong></div>
+    <div style="display:flex;">
+        <button type="button" id="skillModalInclude"
+                class="btn btn-success"
+                style="flex:1;border-radius:0;">&#10003; Include</button>
+        <button type="button" id="skillModalNotSkill"
+                class="btn btn-outline-secondary"
+                style="flex:1;border-radius:0;display:none;">Not a skill</button>
+        <button type="button" id="skillModalExclude"
+                class="btn btn-danger"
+                style="flex:1;border-radius:0;">&#10007; Exclude</button>
+    </div>
+</div>
+
+<!-- Filter popups (draggable, resizable) -->
+<div id="fbGroupsFilterPopup" class="filter-popup" style="display:none;" data-filter="fbGroups">
+    <div class="filter-popup-header">
+        <span>Groups</span>
+        <button class="filter-popup-close" title="Close">&times;</button>
+    </div>
+    <div class="filter-popup-search">
+        <input type="text" class="filter-popup-search-input" placeholder="Search...">
+        <button type="button" class="filter-popup-search-clear" style="visibility:hidden;">&times;</button>
+    </div>
+    <div class="filter-popup-body">
+        <div id="fbGroupsFilterPills" class="d-flex gap-1 flex-wrap"></div>
+    </div>
+    <div class="filter-popup-footer">
+        <button type="button" id="clearFbGroupsFilterBtn" class="btn btn-sm btn-link text-danger p-0">Clear all</button>
+    </div>
+</div>
+
+<div id="fbAuthorsFilterPopup" class="filter-popup" style="display:none;" data-filter="fbAuthors">
+    <div class="filter-popup-header">
+        <span>Authors</span>
+        <button class="filter-popup-close" title="Close">&times;</button>
+    </div>
+    <div class="filter-popup-search">
+        <input type="text" class="filter-popup-search-input" placeholder="Search...">
+        <button type="button" class="filter-popup-search-clear" style="visibility:hidden;">&times;</button>
+    </div>
+    <div class="filter-popup-body">
+        <div id="fbAuthorsFilterPills" class="d-flex gap-1 flex-wrap"></div>
+    </div>
+    <div class="filter-popup-footer">
+        <button type="button" id="clearFbAuthorsFilterBtn" class="btn btn-sm btn-link text-danger p-0">Clear all</button>
+    </div>
+</div>
+
+<!-- Loading panel (fixed position) -->
+<div id="loadingPanel" class="loading-panel" style="display:none;">
+    <div class="loading-spinner">
+        <div class="spinner-border text-primary me-2"></div>
+        <span>Loading posts...</span>
+    </div>
+</div>
+
+<script type="module">
+    import './api.js';
+    import './filters.js';
+    import './fbgroups.js';
+</script>
+</body>
+</html>

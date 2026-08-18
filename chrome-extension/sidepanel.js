@@ -16,9 +16,16 @@ const FlowState = Object.freeze({
 });
 
 // Kept open for as long as this side panel document is alive — background.js listens for its
-// connect/disconnect to know whether the panel is actually open, and goes fully inert (no LinkedIn
-// alarm ticks, no current-user tab tracking) the moment it disconnects (panel closed/hidden).
-chrome.runtime.connect({ name: 'sidepanel' });
+// connect/disconnect to know whether the panel is actually open, and goes inert for THIS window (no
+// current-user tab tracking, no managed-contact continuation) the moment it disconnects (panel closed/
+// hidden). The side panel is per-window (no per-tab sidePanel.setOptions here), so a candidate can have
+// it open in several windows at once (e.g. one on LinkedIn, one on Facebook) — the port announces its
+// own windowId right after connecting so background.js can track "open in window X" as a set rather
+// than a single flag, and closing one window's panel doesn't wrongly disarm another window's.
+const sidepanelPort = chrome.runtime.connect({ name: 'sidepanel' });
+chrome.windows.getCurrent().then((win) => {
+  sidepanelPort.postMessage({ type: 'ANNOUNCE_WINDOW', windowId: win.id });
+}).catch(() => {});
 
 // Fast poll for LinkedIn drafts approved for immediate send from the webapp or the Android
 // Notification tab (see PushNotificationService/LinkedinReadyDraft) — while this panel is open, check
@@ -50,6 +57,13 @@ let flowResumeJobId = null;
 let flowWaitingForCv = null;
 // jobId the currently-shown "Start Processing" button (FlowState.READY) belongs to.
 let currentFlowJobId = null;
+
+// Declared here (not next to the "Current user" auto-send section further below that owns it) because
+// refreshManagedAutoSendCountdown() is called eagerly at script load (see the LINKEDIN_DRAFTS_UPDATED
+// listener setup below) — a `let` declared later in the file would still be in its temporal dead zone
+// at that point and throw "Cannot access 'autoSendTimer' before initialization" the moment the panel
+// loads, since that synchronous check runs before the function's first `await`.
+let autoSendTimer = null;
 
 // Synthetic block for the file-attachment field: not part of the server's data blocks (it has no
 // text value), but mapped through the same Pick-mode -> ExtensionFieldSelector flow as every other
@@ -87,6 +101,7 @@ const agentModeRadios = document.querySelectorAll('input[name="agentMode"]');
 const agentStartBtn = document.getElementById('agentStartBtn');
 const agentStopBtn = document.getElementById('agentStopBtn');
 const agentStatus = document.getElementById('agentStatus');
+const agentLlmPendingStatus = document.getElementById('agentLlmPendingStatus');
 const agentConfirmWrap = document.getElementById('agentConfirmWrap');
 const agentConfirmText = document.getElementById('agentConfirmText');
 const agentApproveBtn = document.getElementById('agentApproveBtn');
@@ -100,6 +115,16 @@ const agentInterpretation = document.getElementById('agentInterpretation');
 const agentProposedInput = document.getElementById('agentProposedInput');
 const agentProposedSubmitBtn = document.getElementById('agentProposedSubmitBtn');
 const agentSaveAsRuleCheckbox = document.getElementById('agentSaveAsRuleCheckbox');
+const linkedinPendingQuestionsPanel = document.getElementById('linkedinPendingQuestionsPanel');
+const linkedinPendingQuestionsList = document.getElementById('linkedinPendingQuestionsList');
+const facebookPanel = document.getElementById('facebookPanel');
+const facebookScrapeBtn = document.getElementById('facebookScrapeBtn');
+const facebookStatus = document.getElementById('facebookStatus');
+const facebookCollectAllBtn = document.getElementById('facebookCollectAllBtn');
+const facebookCollectStopBtn = document.getElementById('facebookCollectStopBtn');
+// Fallback only, used if the settings fetch fails — mirrors background.js's own constant of the same name.
+const FACEBOOK_POST_MAX_AGE_HOURS_FALLBACK = 24;
+const facebookCollectStatus = document.getElementById('facebookCollectStatus');
 
 let currentPageMarkupFields = [];
 
@@ -115,8 +140,8 @@ function escapeHtml(s) {
 }
 
 /** Checks the active tab's domain for Markup-mapped fields and shows the "Page markups" + Apply panel if any exist — independent of loading a vacancy by jobId. */
-async function loadPageMarkups() {
-  const tab = await getActiveTab();
+async function loadPageMarkups(tab) {
+  tab = tab || await getActiveTab();
   let domain;
   try {
     domain = tab?.url ? new URL(tab.url).hostname : null;
@@ -422,6 +447,15 @@ loadAgentMode();
 // pushed AGENT_STATE payload directly, so switching tabs always reflects whichever run (if any)
 // belongs to the tab now active.
 
+// Counter, not a boolean — startLinkedinAutoReply's own request and a background.js watch can both be
+// in flight at once (e.g. Start clicked on one thread while a managed thread drafts in another tab), so
+// the line must only hide once every outstanding request has actually resolved.
+let llmRequestsInFlight = 0;
+function setLlmRequestPending(pending) {
+  llmRequestsInFlight = Math.max(0, llmRequestsInFlight + (pending ? 1 : -1));
+  agentLlmPendingStatus.style.display = llmRequestsInFlight > 0 ? 'block' : 'none';
+}
+
 let currentAgentTabId = null;
 // Conversation transcript kept between the first (no-answer) draft attempt and a follow-up call
 // once the candidate types their own answer into agentProposedInput — see startLinkedinAutoReply.
@@ -508,9 +542,9 @@ function linkedinThreadId(url) {
 }
 
 /** Called alongside the panel's other tab-change hooks: if a proposed-answer box is showing and the candidate has since switched to a different LinkedIn conversation (or navigated away from LinkedIn), that draft no longer applies to what's on screen — discard it rather than risk phrasing a stale answer into the wrong person's chat. */
-async function checkLinkedinConversationChanged() {
+async function checkLinkedinConversationChanged(tab) {
   if (agentProposedWrap.style.display === 'none' || !agentPendingThreadId) return;
-  const tab = await getActiveTab();
+  tab = tab || await getActiveTab();
   const currentThreadId = tab?.url ? linkedinThreadId(tab.url) : null;
   if (currentThreadId === agentPendingThreadId) return;
   agentProposedWrap.style.display = 'none';
@@ -541,6 +575,141 @@ async function refreshManagedStartVisibility(tab) {
   }
 }
 
+// ---- Facebook group post collector --------------------------------------------------------------
+// MVP: manual, one tab at a time, storage-only — no relevance filtering or LLM call yet (see
+// chrome-extension/ARCHITECTURE.md). The candidate opens either a single group's feed or the
+// aggregated cross-group feed (facebook.com/groups/feed/, covers every group — public or private —
+// the account belongs to, without visiting each one) and clicks the button; content.js scrapes
+// whatever's currently rendered and this posts the raw batch to the backend for dedup/storage.
+
+function isFacebookUrl(url) {
+  try {
+    return new URL(url).hostname.endsWith('facebook.com');
+  } catch (e) {
+    return false;
+  }
+}
+
+/** Mirrors the "collect all groups" run's own fetchFacebookMaxAgeHours (background.js) so the button
+ * label always shows the /fbgroups page's actual "За последние, ч" setting instead of a stale hardcoded
+ * number — the run itself already re-fetches this fresh per click, only the label lagged behind. */
+async function refreshFacebookCollectAllLabel() {
+  let hours = FACEBOOK_POST_MAX_AGE_HOURS_FALLBACK;
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/facebook/max-age-hours`);
+    if (res.ok) hours = (await res.json()).hours || hours;
+  } catch (e) {
+    // best-effort — keep showing the fallback rather than blocking the panel on a backend hiccup
+  }
+  facebookCollectAllBtn.textContent = `Collect all my groups (last ${hours}h)`;
+}
+
+async function refreshFacebookPanelVisibility(tab) {
+  tab = tab || await getActiveTab();
+  const visible = tab?.url && isFacebookUrl(tab.url);
+  facebookPanel.style.display = visible ? '' : 'none';
+  if (visible) refreshFacebookCollectAllLabel();
+}
+
+async function scrapeAndIngestFacebookPosts() {
+  const tab = await getActiveTab();
+  if (!tab?.id || !isFacebookUrl(tab.url || '')) {
+    facebookStatus.textContent = 'Open a Facebook group, or the groups feed, first';
+    return;
+  }
+  facebookScrapeBtn.disabled = true;
+  facebookStatus.textContent = 'Loading more posts…';
+  try {
+    // Facebook virtualizes off-screen posts as empty [role="article"] placeholders until scrolled
+    // into view, so scraping immediately misses anything below the fold — same reason
+    // FacebookCollectRun scrolls before each scrape (background.js).
+    await chrome.tabs.sendMessage(tab.id, { type: 'FACEBOOK_SCROLL_LOAD_MORE', rounds: 3 });
+    facebookStatus.textContent = 'Scraping…';
+    // Same window as the /fbgroups page's "За последние, ч" setting (ExtensionApiController#facebookMaxAgeHours),
+    // so a manual scrape only keeps posts as recent as the webapp is currently configured to show —
+    // mirrors FacebookCollectRun's own fetchFacebookMaxAgeHours call in background.js.
+    let maxAgeHours = null;
+    try {
+      const settingsRes = await fetch(`${API_BASE}/api/extension/facebook/max-age-hours`);
+      if (settingsRes.ok) maxAgeHours = (await settingsRes.json()).hours;
+    } catch (e) {
+      // best-effort — an unreachable backend degrades to "no age filter" rather than blocking the scrape
+    }
+    const scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_FACEBOOK_POSTS', maxAgeHours });
+    const posts = scrapeRes?.posts || [];
+    if (!posts.length) {
+      facebookStatus.textContent = 'No posts found on this page';
+      return;
+    }
+    facebookStatus.textContent = `Scraped ${posts.length}, storing…`;
+    const res = await fetch(`${API_BASE}/api/extension/facebook/posts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ posts })
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { ingested, skipped } = await res.json();
+    facebookStatus.textContent = `Scraped ${posts.length} — ${ingested} new, ${skipped} already seen`;
+  } catch (e) {
+    facebookStatus.textContent = 'Failed: ' + e.message;
+  } finally {
+    facebookScrapeBtn.disabled = false;
+  }
+}
+
+facebookScrapeBtn.onclick = scrapeAndIngestFacebookPosts;
+
+// ---- "Collect all groups" batch crawl -----------------------------------------------------------
+// Candidate-triggered only, drives background.js's FacebookCollectRun (see its own header comment) —
+// navigates the active tab through facebook.com/groups/joins/ then every group in it, capped in
+// breadth (FACEBOOK_COLLECT_MAX_GROUPS) and filtered to posts within the /fbgroups page's "За последние, ч"
+// window, all in background.js. This button owns no navigation/scrolling logic itself, only starts/stops
+// the run and renders progress; its label is kept in sync with that window by refreshFacebookCollectAllLabel.
+
+async function startFacebookCollectAll() {
+  const tab = await getActiveTab();
+  if (!tab?.id || !isFacebookUrl(tab.url || '')) {
+    facebookCollectStatus.textContent = 'Open Facebook first';
+    return;
+  }
+  facebookCollectAllBtn.disabled = true;
+  facebookCollectStopBtn.style.display = '';
+  facebookCollectStatus.textContent = 'Opening your groups list…';
+  chrome.runtime.sendMessage({ type: 'START_FACEBOOK_COLLECT', tabId: tab.id });
+}
+
+function stopFacebookCollectAll() {
+  chrome.runtime.sendMessage({ type: 'STOP_FACEBOOK_COLLECT', tabId: currentFacebookCollectTabId });
+  facebookCollectStatus.textContent += ' — stopping…';
+}
+
+facebookCollectAllBtn.onclick = startFacebookCollectAll;
+facebookCollectStopBtn.onclick = stopFacebookCollectAll;
+
+let currentFacebookCollectTabId = null;
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === 'FACEBOOK_COLLECT_PROGRESS') {
+    currentFacebookCollectTabId = msg.tabId;
+    if (msg.phase === 'listed') {
+      facebookCollectStatus.textContent = `Found ${msg.total} group(s), collecting…`;
+    } else if (msg.phase === 'group') {
+      facebookCollectStatus.textContent = `Group ${msg.current}/${msg.total}: ${msg.groupName}…`;
+    } else if (msg.phase === 'group-done') {
+      facebookCollectStatus.textContent = `Group ${msg.current}/${msg.total}: ${msg.groupName} (${msg.foundOnPage} found) — ${msg.ingestedTotal} new, ${msg.skippedTotal} seen so far`;
+    } else if (msg.phase === 'group-error') {
+      facebookCollectStatus.textContent = `Group ${msg.current}/${msg.total}: ${msg.groupName} — skipped (${msg.error})`;
+    }
+  }
+  if (msg.type === 'FACEBOOK_COLLECT_DONE') {
+    facebookCollectAllBtn.disabled = false;
+    facebookCollectStopBtn.style.display = 'none';
+    facebookCollectStatus.textContent = msg.error
+      ? `Failed: ${msg.error}`
+      : `Done — ${msg.current}/${msg.total} groups, ${msg.ingestedTotal} new, ${msg.skippedTotal} already seen`;
+  }
+});
+
 // ---- "Current user" mode auto-send countdown ---------------------------------------------------
 // Only the 'currentUser' mode label promises auto-send ("Manual" explicitly promises "review, hit Send
 // yourself" — see sidepanel.html). Once a confident reply lands in the compose box (see
@@ -549,10 +718,10 @@ async function refreshManagedStartVisibility(tab) {
 // edits or clears the box in the meantime is always respected. Ticks off Date.now() against a fixed
 // deadline (not a decrementing counter) so it stays correct even if a tick is delayed.
 const AUTO_SEND_DELAY_MS = 60000;
-let autoSendTimer = null;
 let autoSendDeadline = null;
 let autoSendTabId = null;
 let autoSendThreadId = null;
+let autoSendReplyText = null;
 
 function cancelAutoSendCountdown() {
   if (autoSendTimer) clearInterval(autoSendTimer);
@@ -560,6 +729,7 @@ function cancelAutoSendCountdown() {
   autoSendDeadline = null;
   autoSendTabId = null;
   autoSendThreadId = null;
+  autoSendReplyText = null;
   agentAutoSendWrap.style.display = 'none';
 }
 
@@ -588,8 +758,9 @@ async function tickAutoSendCountdown() {
     return;
   }
   const tabId = autoSendTabId;
+  const replyText = autoSendReplyText;
   cancelAutoSendCountdown();
-  const result = await chrome.tabs.sendMessage(tabId, { type: 'SEND_LINKEDIN_REPLY' })
+  const result = await chrome.tabs.sendMessage(tabId, { type: 'SEND_LINKEDIN_REPLY', text: replyText })
     .catch(() => ({ sent: false, alreadyAnswered: false }));
   agentStatus.textContent = result?.sent
     ? 'Reply sent'
@@ -598,11 +769,12 @@ async function tickAutoSendCountdown() {
       : 'Auto-send timer elapsed, but could not find the Send button — send it yourself';
 }
 
-function startAutoSendCountdown(tabId, threadId) {
+function startAutoSendCountdown(tabId, threadId, replyText) {
   cancelAutoSendCountdown();
   stopManagedAutoSendCountdown(); // this widget can only show one countdown at a time
   autoSendTabId = tabId;
   autoSendThreadId = threadId;
+  autoSendReplyText = replyText;
   autoSendDeadline = Date.now() + AUTO_SEND_DELAY_MS;
   agentAutoSendWrap.style.display = 'block';
   tickAutoSendCountdown();
@@ -647,8 +819,10 @@ function tickManagedAutoSendCountdown() {
     agentAutoSendText.textContent = `Sending to ${managedAutoSendPending.name || 'contact'} in ${Math.ceil(remaining / 1000)}s — review the compose box, or cancel below`;
     return;
   }
-  // Deadline reached — background.js's own processLinkedinAutoSend sends it on its next tick, this panel
-  // never sends directly for this path. Just stop showing a countdown that's no longer accurate.
+  // Deadline reached — nudge background.js to send right now instead of waiting for
+  // LINKEDIN_DRAFT_POLL_ALARM's next 1-minute tick (processLinkedinAutoSend is idempotent, so this is
+  // safe even if that alarm already handled it, or fires again a moment later).
+  chrome.runtime.sendMessage({ type: 'TRIGGER_LINKEDIN_AUTO_SEND' }).catch(() => {});
   stopManagedAutoSendCountdown();
   agentAutoSendWrap.style.display = 'none';
 }
@@ -725,7 +899,8 @@ async function startLinkedinAutoReply() {
     postLinkedinChatHistory(agentPendingThreadId, messages);
     await markLinkedinContactManaged(agentPendingThreadId, tab.url, agentPendingName);
     agentStatus.textContent = 'Drafting a reply…';
-    const draft = await draftLinkedinReply(messages, undefined, agentPendingName, tab.url);
+    const draft = await draftLinkedinReply(messages, undefined, agentPendingName, tab.url,
+      'chrome-extension:sidepanel.js#startLinkedinAutoReply (candidate clicked Start)');
     await applyLinkedinDraft(tab.id, draft, agentPendingThreadId);
   } catch (e) {
     agentStatus.textContent = 'Failed: ' + e.message;
@@ -749,27 +924,33 @@ async function startLinkedinAutoReply() {
  * logged server-side, visible in the webapp's LinkedIn Agent tab, even though this call already gave up
  * and threw.
  */
-async function draftLinkedinReply(messages, candidateAnswer, name, threadUrl) {
-  const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      messages, candidateAnswer: candidateAnswer || undefined, name: name || undefined,
-      threadId: threadUrl ? linkedinThreadId(threadUrl) : undefined, threadUrl: threadUrl || undefined
-    })
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const { id } = await res.json();
-  const deadline = Date.now() + 180000;
-  while (Date.now() < deadline) {
-    const pollRes = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply/poll/${encodeURIComponent(id)}`);
-    const data = pollRes.ok ? await pollRes.json() : { status: 'FAILED' };
-    if (data.status === 'DONE') return data;
-    if (data.status === 'FAILED') throw new Error(data.error || 'draft failed');
-    await new Promise((r) => setTimeout(r, 700));
+async function draftLinkedinReply(messages, candidateAnswer, name, threadUrl, source) {
+  setLlmRequestPending(true);
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages, candidateAnswer: candidateAnswer || undefined, name: name || undefined,
+        threadId: threadUrl ? linkedinThreadId(threadUrl) : undefined, threadUrl: threadUrl || undefined,
+        source: source || 'chrome-extension:sidepanel.js#draftLinkedinReply (unspecified caller)'
+      })
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { id } = await res.json();
+    const deadline = Date.now() + 180000;
+    while (Date.now() < deadline) {
+      const pollRes = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply/poll/${encodeURIComponent(id)}`);
+      const data = pollRes.ok ? await pollRes.json() : { status: 'FAILED' };
+      if (data.status === 'DONE') return data;
+      if (data.status === 'FAILED') throw new Error(data.error || 'draft failed');
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    chrome.runtime.sendMessage({ type: 'REGISTER_PENDING_LINKEDIN_DRAFT', id, threadUrl, name }).catch(() => {});
+    throw new Error('still queued behind other requests — it\'ll be inserted here (or logged in the webapp\'s LinkedIn Agent tab) once ready, no need to retry');
+  } finally {
+    setLlmRequestPending(false);
   }
-  chrome.runtime.sendMessage({ type: 'REGISTER_PENDING_LINKEDIN_DRAFT', id, threadUrl, name }).catch(() => {});
-  throw new Error('still queued behind other requests — it\'ll be inserted here (or logged in the webapp\'s LinkedIn Agent tab) once ready, no need to retry');
 }
 
 /**
@@ -795,7 +976,7 @@ async function applyLinkedinDraft(tabId, draft, threadId) {
   if (draft.confident && draft.reply) {
     const insertRes = await chrome.tabs.sendMessage(tabId, { type: 'INSERT_LINKEDIN_REPLY', text: draft.reply });
     if (insertRes?.ok && currentAgentMode !== 'manual') {
-      startAutoSendCountdown(tabId, threadId);
+      startAutoSendCountdown(tabId, threadId, draft.reply);
       agentStatus.textContent = 'Reply drafted and inserted';
     } else {
       agentStatus.textContent = insertRes?.ok ? 'Reply drafted and inserted — review and hit Send yourself' : 'Drafted, but could not find the compose box';
@@ -839,11 +1020,12 @@ agentProposedSubmitBtn.onclick = async () => {
   agentProposedSubmitBtn.disabled = true;
   agentStatus.textContent = 'Phrasing your answer…';
   try {
-    const draft = await draftLinkedinReply(agentPendingMessages, answer, agentPendingName, tab.url);
+    const draft = await draftLinkedinReply(agentPendingMessages, answer, agentPendingName, tab.url,
+      'chrome-extension:sidepanel.js#submitProposedAnswer (candidate answered the low-confidence proposed-answer box)');
     // The candidate supplied the content this time — always insert, don't loop back into "not confident".
     const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: draft.reply });
     if (insertRes?.ok && currentAgentMode !== 'manual') {
-      startAutoSendCountdown(tab.id, agentPendingThreadId);
+      startAutoSendCountdown(tab.id, agentPendingThreadId, draft.reply);
       agentStatus.textContent = 'Reply inserted';
     } else {
       agentStatus.textContent = insertRes?.ok ? 'Reply inserted — review and hit Send yourself' : 'Drafted, but could not find the compose box';
@@ -867,6 +1049,93 @@ agentProposedSubmitBtn.onclick = async () => {
     agentProposedSubmitBtn.disabled = false;
   }
 };
+
+// ---- Unattended low-confidence questions (answerable here or from the Android app — whichever the
+// candidate reaches first; the backend resolves the same LinkedinReadyDraft row for both, so the
+// second answer to arrive just gets a 404) --------------------------------------------------------
+// Backed by the same server-side LinkedinReadyDraft rows the Android LinkedIn Notifications tab reads
+// (see LinkedinChatReplyService#recordPendingQuestion) — GET .../ready-drafts already returns every
+// not-yet-sent row, question or ordinary draft, so no dedicated backend endpoint is needed here, just
+// a client-side filter on needsAnswer.
+let linkedinPendingQuestionsInFlight = false;
+
+async function pollLinkedinPendingQuestions() {
+  if (linkedinPendingQuestionsInFlight) return;
+  linkedinPendingQuestionsInFlight = true;
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/ready-drafts`);
+    if (!res.ok) return;
+    const drafts = await res.json();
+    renderLinkedinPendingQuestions(drafts.filter((d) => d.needsAnswer));
+  } catch (e) {
+    // best-effort — retried on the next tick
+  } finally {
+    linkedinPendingQuestionsInFlight = false;
+  }
+}
+
+function renderLinkedinPendingQuestions(questions) {
+  if (!questions.length) {
+    linkedinPendingQuestionsPanel.style.display = 'none';
+    linkedinPendingQuestionsList.innerHTML = '';
+    return;
+  }
+  linkedinPendingQuestionsPanel.style.display = '';
+  linkedinPendingQuestionsList.innerHTML = '';
+  for (const q of questions) {
+    const wrap = document.createElement('div');
+    wrap.className = 'agent-proposed';
+    const who = document.createElement('div');
+    who.textContent = q.contactName || 'Unknown contact';
+    who.style.fontWeight = '600';
+    const interpretation = document.createElement('div');
+    interpretation.className = 'agent-interpretation';
+    interpretation.textContent = q.interpretation || '';
+    const input = document.createElement('textarea');
+    input.rows = 3;
+    input.placeholder = 'What do you want to say? Any language — the agent will phrase it as a reply.';
+    input.style.width = '100%';
+    input.style.boxSizing = 'border-box';
+    input.style.fontFamily = 'inherit';
+    input.style.resize = 'vertical';
+    input.style.marginBottom = '6px';
+    const submitBtn = document.createElement('button');
+    submitBtn.className = 'apply-btn';
+    submitBtn.textContent = 'Use this answer';
+    const status = document.createElement('div');
+    status.className = 'status';
+    submitBtn.onclick = async () => {
+      const answer = input.value.trim();
+      if (!answer) return;
+      submitBtn.disabled = true;
+      status.textContent = 'Sending…';
+      try {
+        const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/ready-drafts/${q.id}/answer`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ answer })
+        });
+        if (res.status === 404) {
+          // Already answered from the phone (or elsewhere) in the meantime — not an error, just lost the race.
+          status.textContent = 'Already answered elsewhere';
+          setTimeout(pollLinkedinPendingQuestions, 1000);
+          return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        status.textContent = 'Answer sent — drafting the reply now';
+        setTimeout(pollLinkedinPendingQuestions, 1000);
+      } catch (e) {
+        status.textContent = 'Failed: ' + e.message;
+        submitBtn.disabled = false;
+      }
+    };
+    wrap.append(who, interpretation, input, submitBtn, status);
+    linkedinPendingQuestionsList.appendChild(wrap);
+  }
+}
+
+pollLinkedinPendingQuestions();
+setInterval(pollLinkedinPendingQuestions, 5000);
 
 function stopAgent() {
   if (currentAgentTabId == null) return;
@@ -1213,6 +1482,14 @@ chrome.runtime.onMessage.addListener((msg) => {
     });
     return;
   }
+  // background.js's watches (checkManagedContinuation/checkCurrentUserConversation/runLinkedinCheck)
+  // broadcast this right before/after their own POST to /reply, same as draftLinkedinReply below does
+  // for the Start-button flow — a single counter (not per-thread) since the panel only needs "is
+  // something in flight right now", not which conversation it belongs to.
+  if (msg.type === 'LINKEDIN_LLM_REQUEST_PENDING') {
+    setLlmRequestPending(msg.pending);
+    return;
+  }
   // The "Flow" auto-apply button (background.js) paused because a mapped field has no Markup/CV
   // value to fill it with — reuse the same pick panel so the candidate resolves it exactly like a
   // manual pick, then resume the flow instead of just closing the panel.
@@ -1327,10 +1604,17 @@ pickBtn.onclick = togglePickMode;
 pageMarkupsApplyBtn.onclick = applyPageMarkups;
 
 // Re-check for Markup-mapped fields whenever the panel's view of the active tab could have changed —
-// switching tabs, navigating, or first opening the panel.
-chrome.tabs.onActivated.addListener(() => {
-  loadPageMarkups(); loadAgentState(); checkLinkedinConversationChanged(); checkAutoSendConversationChanged();
-  refreshManagedStartVisibility();
+// switching tabs, navigating, or first opening the panel. Resolves the tab from activeInfo.tabId
+// (same as background.js's own onActivated listeners) rather than re-querying getActiveTab()'s
+// currentWindow:true — that query resolves against whichever window currently has OS focus, so just
+// alt-tabbing to an unrelated browser window (no real tab/conversation change) made it read a
+// different window's active tab and wrongly reset every one of these, e.g. showing the Start button
+// again for a LinkedIn thread that never stopped being managed.
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  chrome.tabs.get(tabId).then((tab) => {
+    loadPageMarkups(tab); loadAgentState(); checkLinkedinConversationChanged(tab); checkAutoSendConversationChanged();
+    refreshManagedStartVisibility(tab); refreshFacebookPanelVisibility(tab);
+  }).catch(() => {});
 });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete' && tab.active) {
@@ -1345,7 +1629,33 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     checkLinkedinConversationChanged();
     checkAutoSendConversationChanged();
   }
-  if (tab.active && (changeInfo.status === 'complete' || changeInfo.url)) refreshManagedStartVisibility(tab);
+  if (tab.active && (changeInfo.status === 'complete' || changeInfo.url)) {
+    refreshManagedStartVisibility(tab);
+    refreshFacebookPanelVisibility(tab);
+  }
 });
 loadPageMarkups();
 refreshManagedStartVisibility();
+refreshFacebookPanelVisibility();
+
+// The side panel document isn't destroyed and reloaded just from being hidden (browser
+// minimized/restored, switching away without disconnecting the 'sidepanel' port above) — only
+// closing the panel does that, per the port-connect comment at the top of this file. So while
+// hidden, every one-shot load above just sits on whatever it last fetched; on becoming visible
+// again, re-read everything that could have drifted meanwhile instead of trusting stale state —
+// the same settings/tab resync the onActivated hook below already does on a tab switch, plus the
+// settings that are otherwise only ever read once at script load.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  refreshWebappConnection();
+  loadLinkedinCheckInterval();
+  loadAgentMode();
+  loadAgentState();
+  getActiveTab().then((tab) => {
+    loadPageMarkups(tab);
+    checkLinkedinConversationChanged(tab);
+    checkAutoSendConversationChanged(tab);
+    refreshManagedStartVisibility(tab);
+    refreshFacebookPanelVisibility(tab);
+  }).catch(() => {});
+});

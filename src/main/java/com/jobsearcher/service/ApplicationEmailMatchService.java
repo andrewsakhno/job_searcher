@@ -172,6 +172,7 @@ public class ApplicationEmailMatchService {
                     modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
             Map<String, String> payload = new HashMap<>();
             payload.put("matchId", String.valueOf(row.getId()));
+            payload.put("source", "webapp:ApplicationEmailMatchService (Gmail reply auto-matched to a vacancy, classifying reply type)");
             if (!override[0].isEmpty()) {
                 payload.put("llmProvider", override[0]);
                 payload.put("llmModel", override[1]);

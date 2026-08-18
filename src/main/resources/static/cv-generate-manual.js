@@ -28,7 +28,8 @@ import {
     getCachedManualCv, clearCachedManualCv,
     requestCoverLetterManual, pollCoverLetter, downloadManualCoverLetterPdf,
     getCachedManualCoverLetter, clearCachedManualCoverLetter,
-    requestCvMatchManual, pollCvMatchManual, upsertKnowledgeBankEntry
+    requestCvMatchManual, pollCvMatchManual, upsertKnowledgeBankEntry,
+    requestVectorMatchManual
 } from './api.js';
 import { escapeHtml, escapeAttr } from './utils.js';
 import { openKnowledgeBankInterviewDialog } from './knowledge-bank-dialog.js';
@@ -69,6 +70,10 @@ function openInputModal() {
                         <button type="button" class="btn btn-outline-info btn-sm ms-auto" id="cvGenManualCheckSkillsBtn">
                             <i class="bi bi-clipboard-check"></i> Check skills
                         </button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="cvGenManualVectorCheckBtn"
+                                title="Free — no LLM call, compares known-skill mentions to your candidate_skills via embeddings">
+                            <i class="bi bi-diagram-3"></i> Vector check (free)
+                        </button>
                         <button type="button" class="btn btn-outline-secondary btn-sm" id="cvGenManualClearBtn">Очистить</button>
                     </div>
                     <div id="cvGenManualSkillsError" class="alert alert-danger py-2 mt-2 d-none"></div>
@@ -98,6 +103,7 @@ function openInputModal() {
     const modal = new bootstrap.Modal(el);
     el.querySelector('#cvGenManualStartBtn').addEventListener('click', () => startGeneration(el, modal));
     el.querySelector('#cvGenManualCheckSkillsBtn').addEventListener('click', () => checkSkills(el));
+    el.querySelector('#cvGenManualVectorCheckBtn').addEventListener('click', () => checkSkillsVector(el));
     el.querySelector('#cvGenManualClearBtn').addEventListener('click', () => {
         const previousText = textarea.value;
         const language = el.querySelector('#cvGenManualLanguage').value;
@@ -146,6 +152,39 @@ async function checkSkills(el) {
         const result = await pollCvMatchManual(data.id);
         if (result.status !== 'DONE') throw new Error(result.error || 'Skill check failed');
         renderUnmatchedSkills(el, result.differences || []);
+    } catch (err) {
+        errorBox.textContent = err.message;
+        errorBox.classList.remove('d-none');
+    } finally {
+        btn.disabled = false;
+        pending.classList.add('d-none');
+    }
+}
+
+// Free, synchronous analogue of checkSkills — no LLM call, no queue/poll. VectorMatchService
+// approximates "vacancy skills" as known-vocabulary names literally found in the pasted text, then
+// compares them to candidate_skills via cached embeddings (see cv-match-vector-settings threshold on
+// /prompts). Reuses the same pills area/labels as checkSkills — both produce an "unmatched skills" list.
+async function checkSkillsVector(el) {
+    const description = el.querySelector('#cvGenManualText').value.trim();
+    const errorBox = el.querySelector('#cvGenManualSkillsError');
+    const pending = el.querySelector('#cvGenManualSkillsPending');
+    const area = el.querySelector('#cvGenManualSkillsArea');
+    errorBox.classList.add('d-none');
+    if (!description) {
+        errorBox.textContent = 'Paste the vacancy description text first.';
+        errorBox.classList.remove('d-none');
+        return;
+    }
+    const btn = el.querySelector('#cvGenManualVectorCheckBtn');
+    btn.disabled = true;
+    area.classList.add('d-none');
+    pending.classList.remove('d-none');
+    try {
+        const resp = await requestVectorMatchManual(description);
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || 'Status ' + resp.status);
+        renderUnmatchedSkills(el, data.missingSkills || []);
     } catch (err) {
         errorBox.textContent = err.message;
         errorBox.classList.remove('d-none');

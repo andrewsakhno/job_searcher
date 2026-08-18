@@ -2,17 +2,21 @@ package com.jobsearcher.web;
 
 import com.jobsearcher.manager.ExtensionFieldSelectorManager;
 import com.jobsearcher.manager.ExtensionSiteManager;
+import com.jobsearcher.manager.FacebookPostManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.LinkedinBotLogManager;
 import com.jobsearcher.manager.LinkedinChatMessageManager;
+import com.jobsearcher.manager.LinkedinContactClassificationManager;
 import com.jobsearcher.manager.LinkedinManagedContactManager;
 import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.manager.MarkupManager;
 import com.jobsearcher.model.ExtensionFieldSelector;
 import com.jobsearcher.model.ExtensionSite;
+import com.jobsearcher.model.FacebookPost;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.model.LinkedinBotLog;
 import com.jobsearcher.model.LinkedinChatMessage;
+import com.jobsearcher.model.LinkedinContactClassification;
 import com.jobsearcher.model.LinkedinManagedContact;
 import com.jobsearcher.model.LinkedinReadyDraft;
 import com.jobsearcher.model.Markup;
@@ -20,8 +24,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.service.BrowserAgentService;
 import com.jobsearcher.service.ExtensionDataService;
 import com.jobsearcher.service.ExtensionDebugCommandService;
+import com.jobsearcher.service.FacebookPostRelevanceService;
+import com.jobsearcher.service.FacebookPostSummaryService;
 import com.jobsearcher.service.LinkedinAgentStatusService;
 import com.jobsearcher.service.LinkedinChatReplyService;
+import com.jobsearcher.service.LinkedinContactSummaryService;
+import com.jobsearcher.service.LinkedinCvIntentClassifierService;
 import com.jobsearcher.service.RateLimiterService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -42,6 +50,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -65,11 +74,17 @@ public class ExtensionApiController {
     private final LinkedinBotLogManager botLogManager;
     private final LinkedinManagedContactManager managedContactManager;
     private final LinkedinChatMessageManager chatMessageManager;
+    private final LinkedinContactClassificationManager classificationManager;
+    private final LinkedinCvIntentClassifierService cvIntentClassifierService;
+    private final LinkedinContactSummaryService contactSummaryService;
     private final LinkedinAgentStatusService agentStatusService;
     private final BrowserAgentService browserAgentService;
     private final RateLimiterService rateLimiterService;
     private final JsPropertyManager jsPropertyManager;
     private final ExtensionDebugCommandService debugCommandService;
+    private final FacebookPostManager facebookPostManager;
+    private final FacebookPostRelevanceService facebookPostRelevanceService;
+    private final FacebookPostSummaryService facebookPostSummaryService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public ExtensionApiController(ExtensionDataService extensionDataService,
@@ -81,11 +96,17 @@ public class ExtensionApiController {
                                    LinkedinBotLogManager botLogManager,
                                    LinkedinManagedContactManager managedContactManager,
                                    LinkedinChatMessageManager chatMessageManager,
+                                   LinkedinContactClassificationManager classificationManager,
+                                   LinkedinCvIntentClassifierService cvIntentClassifierService,
+                                   LinkedinContactSummaryService contactSummaryService,
                                    LinkedinAgentStatusService agentStatusService,
                                    BrowserAgentService browserAgentService,
                                    RateLimiterService rateLimiterService,
                                    JsPropertyManager jsPropertyManager,
-                                   ExtensionDebugCommandService debugCommandService) {
+                                   ExtensionDebugCommandService debugCommandService,
+                                   FacebookPostManager facebookPostManager,
+                                   FacebookPostRelevanceService facebookPostRelevanceService,
+                                   FacebookPostSummaryService facebookPostSummaryService) {
         this.extensionDataService = extensionDataService;
         this.selectorManager = selectorManager;
         this.siteManager = siteManager;
@@ -95,11 +116,17 @@ public class ExtensionApiController {
         this.botLogManager = botLogManager;
         this.managedContactManager = managedContactManager;
         this.chatMessageManager = chatMessageManager;
+        this.classificationManager = classificationManager;
+        this.cvIntentClassifierService = cvIntentClassifierService;
+        this.contactSummaryService = contactSummaryService;
         this.agentStatusService = agentStatusService;
         this.browserAgentService = browserAgentService;
         this.rateLimiterService = rateLimiterService;
         this.jsPropertyManager = jsPropertyManager;
         this.debugCommandService = debugCommandService;
+        this.facebookPostManager = facebookPostManager;
+        this.facebookPostRelevanceService = facebookPostRelevanceService;
+        this.facebookPostSummaryService = facebookPostSummaryService;
     }
 
     public record MarkupFieldView(String xpath, String label, String value) {}
@@ -213,7 +240,11 @@ public class ExtensionApiController {
         String threadUrl = body.get("threadUrl") == null ? null : String.valueOf(body.get("threadUrl"));
         String folder = body.get("folder") == null ? null : String.valueOf(body.get("folder"));
         boolean unattended = Boolean.TRUE.equals(body.get("unattended"));
-        String id = linkedinChatReplyService.enqueue(messages, instructions, candidateAnswer, name, threadId, threadUrl, folder, unattended, null);
+        // Set by the Chrome extension caller (background.js/sidepanel.js) so the server-side diagnostic
+        // log (RateLimiterService#enqueuePersisted) can show which watch/button triggered this draft —
+        // see e.g. checkManagedContinuation/checkCurrentUserConversation/runLinkedinCheck/draftLinkedinReply.
+        String source = body.get("source") == null ? "chrome-extension:unspecified /reply caller" : String.valueOf(body.get("source"));
+        String id = linkedinChatReplyService.enqueue(messages, instructions, candidateAnswer, name, threadId, threadUrl, folder, unattended, null, source);
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
     }
 
@@ -274,14 +305,22 @@ public class ExtensionApiController {
                     "sender", sender == null ? "" : String.valueOf(sender),
                     "text", text == null ? "" : String.valueOf(text)));
         }
-        int appended = chatMessageManager.appendNew(threadId, messages);
+        List<LinkedinChatMessage> newRows = chatMessageManager.appendNew(threadId, messages);
         // A genuinely new message (either side) is fresh engagement — resets the staleness clock that
         // gates LinkedinManagedContactManager#isManaged, so this thread doesn't go stale between now and
         // whenever the candidate actually reads/replies to it.
-        if (appended > 0) {
+        if (!newRows.isEmpty()) {
             managedContactManager.touchLastMessage(threadId);
         }
-        return ResponseEntity.ok(Map.of("appended", appended));
+        // POC: tag every new message from the contact (not the candidate's own) with whether they're
+        // asking for a CV — see LinkedinCvIntentClassifierService. Fire-and-forget, same as this whole
+        // endpoint; the classified transcript is what's being validated, nothing downstream consumes it yet.
+        for (LinkedinChatMessage row : newRows) {
+            if (!"me".equals(row.getSender())) {
+                cvIntentClassifierService.enqueue(threadId, row.getPosition(), messages.subList(0, row.getPosition() + 1));
+            }
+        }
+        return ResponseEntity.ok(Map.of("appended", newRows.size()));
     }
 
     public record ChatMessageView(String sender, String text, String createdAt) {
@@ -297,26 +336,116 @@ public class ExtensionApiController {
     }
 
     public record ManagedContactView(Long id, String threadId, String threadUrl, String contactName,
-                                      boolean inService, String lastSeenAt, String lastMessageAt, String createdAt) {
-        static ManagedContactView of(LinkedinManagedContact c) {
+                                      boolean inService, String lastSeenAt, String lastMessageAt, String createdAt,
+                                      String summaryText, boolean summaryQueued, String summaryError) {
+        static ManagedContactView of(LinkedinManagedContact c, boolean summaryQueued, String summaryError) {
             return new ManagedContactView(c.getId(), c.getThreadId(), c.getThreadUrl(), c.getContactName(),
                     c.isInService(), c.getLastSeenAt() == null ? null : c.getLastSeenAt().toString(),
                     c.getLastMessageAt() == null ? null : c.getLastMessageAt().toString(),
-                    c.getCreatedAt() == null ? null : c.getCreatedAt().toString());
+                    c.getCreatedAt() == null ? null : c.getCreatedAt().toString(),
+                    c.getSummaryText(), summaryQueued, summaryError);
         }
     }
 
-    /** Every managed contact, most recently active first — backs the Profile page's LinkedIn Agent "Recent activity" chat view (left-hand contact list). */
+    /**
+     * Every managed contact, most recently active first — backs the Profile page's LinkedIn Agent "Recent
+     * activity" chat view (left-hand contact list). {@code summaryQueued} is fetched once per page render
+     * (see {@link LinkedinContactSummaryService#queuedThreadIds()}) rather than per row, so restoring the
+     * "waiting…" summarize-widget state on a page load costs one extra query, not N — same idiom as
+     * {@code FacebookGroupsController}'s summarize column.
+     */
     @GetMapping("/api/extension/linkedin-chat/managed-contacts")
     public ResponseEntity<List<ManagedContactView>> managedContacts() {
-        return ResponseEntity.ok(managedContactManager.findAll().stream().map(ManagedContactView::of).toList());
+        Set<String> summaryQueuedIds = contactSummaryService.queuedThreadIds();
+        return ResponseEntity.ok(managedContactManager.findAll().stream()
+                .map(c -> ManagedContactView.of(c, summaryQueuedIds.contains(c.getThreadId()), contactSummaryService.getLastError(c.getThreadId())))
+                .toList());
+    }
+
+    /**
+     * Enqueues a {@link LinkedinContactSummaryService} gist of a managed contact's transcript so far — the
+     * "summarize" widget on the Profile page's "Recent activity" pill. Async request-reply: the client
+     * polls {@link #contactSummaryStatus} until {@code queued} turns false, see {@code profile.js}.
+     */
+    @PostMapping("/api/extension/linkedin-chat/summary")
+    public ResponseEntity<Map<String, Object>> summarizeContact(@RequestBody Map<String, String> body) {
+        String threadId = body.get("threadId");
+        if (threadId == null || threadId.isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
+        contactSummaryService.enqueue(threadId);
+        return ResponseEntity.accepted().body(Map.of("queued", true));
+    }
+
+    @GetMapping("/api/extension/linkedin-chat/summary")
+    public ResponseEntity<Map<String, Object>> contactSummaryStatus(@RequestParam String threadId) {
+        Optional<LinkedinManagedContact> contact = managedContactManager.findByThreadId(threadId);
+        Map<String, Object> body = new HashMap<>();
+        body.put("summary", contact.map(LinkedinManagedContact::getSummaryText).orElse(null));
+        body.put("queued", contactSummaryService.isQueued(threadId));
+        body.put("error", contactSummaryService.getLastError(threadId));
+        return ResponseEntity.ok(body);
+    }
+
+    /** Body {@code {threadId, summary}} — overwrites the stored summary verbatim, either the candidate's own edit or a re-save of the LLM's text. */
+    @PutMapping("/api/extension/linkedin-chat/summary")
+    public ResponseEntity<Void> saveContactSummary(@RequestBody Map<String, String> body) {
+        String threadId = body.get("threadId");
+        if (threadId == null || threadId.isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
+        managedContactManager.saveSummary(threadId, body.getOrDefault("summary", ""));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Clears the stored summary (and any queued-but-not-run request) — lets the widget go back to its button state and be regenerated. */
+    @DeleteMapping("/api/extension/linkedin-chat/summary")
+    public ResponseEntity<Void> clearContactSummary(@RequestParam String threadId) {
+        contactSummaryService.clear(threadId);
+        return ResponseEntity.noContent().build();
     }
 
     /** Candidate-initiated removal from the Profile page's chat view — deletes the contact AND its full {@link LinkedinChatMessage} history, unlike every other write in this class which never hard-deletes a managed contact. */
     @DeleteMapping("/api/extension/linkedin-chat/managed-contacts/{threadId}")
     public ResponseEntity<Void> deleteManagedContact(@PathVariable String threadId) {
         chatMessageManager.deleteHistory(threadId);
+        classificationManager.deleteAll(threadId);
         managedContactManager.delete(threadId);
+        return ResponseEntity.noContent().build();
+    }
+
+    public record ClassificationView(String key, String value, String createdAt) {
+        static ClassificationView of(LinkedinContactClassification c) {
+            return new ClassificationView(c.getKey(), c.getValue(), c.getCreatedAt() == null ? null : c.getCreatedAt().toString());
+        }
+    }
+
+    /**
+     * Candidate-curated {@code key: value} facts about a contact — set manually from the Profile page's
+     * LinkedIn Agent "Recent activity" pill, see {@link LinkedinContactClassification}. Replaces the
+     * disabled automatic classifier ({@link LinkedinCvIntentClassifierService#ENABLED}) as the intended
+     * (still early) source of RAG/context data for future drafting.
+     */
+    @GetMapping("/api/extension/linkedin-chat/classifications")
+    public ResponseEntity<List<ClassificationView>> classifications(@RequestParam String threadId) {
+        return ResponseEntity.ok(classificationManager.findByThreadId(threadId).stream().map(ClassificationView::of).toList());
+    }
+
+    /** Body {@code {threadId, key, value}} — upserts by {@code (threadId, key)}. */
+    @PutMapping("/api/extension/linkedin-chat/classifications")
+    public ResponseEntity<ClassificationView> saveClassification(@RequestBody Map<String, String> body) {
+        String threadId = body.get("threadId");
+        String key = body.get("key");
+        if (threadId == null || threadId.isBlank() || key == null || key.isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
+        String value = body.get("value") == null ? "" : body.get("value");
+        return ResponseEntity.ok(ClassificationView.of(classificationManager.upsert(threadId, key.trim(), value)));
+    }
+
+    @DeleteMapping("/api/extension/linkedin-chat/classifications")
+    public ResponseEntity<Void> deleteClassification(@RequestParam String threadId, @RequestParam String key) {
+        classificationManager.delete(threadId, key);
         return ResponseEntity.noContent().build();
     }
 
@@ -384,7 +513,8 @@ public class ExtensionApiController {
             return ResponseEntity.unprocessableEntity().build();
         }
         String requestId = linkedinChatReplyService.enqueue(messages, null, answer, question.getContactName(),
-                question.getThreadId(), question.getThreadUrl(), question.getFolder(), false, id);
+                question.getThreadId(), question.getThreadUrl(), question.getFolder(), false, id,
+                "backend:ExtensionApiController#answerLinkedinQuestion (candidate answered a pending question from Android/webapp)");
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", requestId));
     }
 
@@ -494,7 +624,31 @@ public class ExtensionApiController {
                 .orElse(LinkedinChatReplyService.DEFAULT_AUTO_SEND_TIMEOUT_SECONDS);
         boolean autoAnswerEnabled = jsPropertyManager.findById(LinkedinChatReplyService.AUTO_ANSWER_ENABLED_KEY)
                 .map(JsProperty::getValue).map(Boolean::parseBoolean).orElse(false);
-        return ResponseEntity.ok(Map.of("timeoutSeconds", timeoutSeconds, "autoAnswerEnabled", autoAnswerEnabled));
+        int managedAutoSendDelaySeconds = jsPropertyManager.findById(LinkedinChatReplyService.MANAGED_AUTO_SEND_DELAY_SECONDS_KEY)
+                .map(JsProperty::getValue)
+                .flatMap(this::parsePositiveInt)
+                .orElse(LinkedinChatReplyService.DEFAULT_MANAGED_AUTO_SEND_DELAY_SECONDS);
+        return ResponseEntity.ok(Map.of(
+                "timeoutSeconds", timeoutSeconds,
+                "autoAnswerEnabled", autoAnswerEnabled,
+                "managedAutoSendDelaySeconds", managedAutoSendDelaySeconds
+        ));
+    }
+
+    /**
+     * Dedicated setter for {@link LinkedinChatReplyService#MANAGED_AUTO_SEND_DELAY_SECONDS_KEY} — kept
+     * separate from the combined webapp settings PUT ({@code CvController#saveLinkedinChatSettings})
+     * so {@code /profile}'s "LinkedIn Agent" tab can save this one field without having to round-trip
+     * every other LinkedIn Chat Reply setting, same precedent as {@link #saveLinkedinCheckInterval}.
+     */
+    @PutMapping("/api/extension/linkedin-chat/managed-auto-send-delay")
+    public ResponseEntity<Void> saveLinkedinManagedAutoSendDelay(@RequestBody Map<String, Object> body) {
+        Optional<Integer> seconds = parsePositiveInt(String.valueOf(body.get("seconds")));
+        if (seconds.isEmpty()) {
+            return ResponseEntity.badRequest().build();
+        }
+        jsPropertyManager.save(new JsProperty(LinkedinChatReplyService.MANAGED_AUTO_SEND_DELAY_SECONDS_KEY, String.valueOf(seconds.get())));
+        return ResponseEntity.noContent().build();
     }
 
     /**
@@ -558,6 +712,63 @@ public class ExtensionApiController {
         return debugCommandService.complete(id, result)
                 ? ResponseEntity.noContent().build()
                 : ResponseEntity.notFound().build();
+    }
+
+    /**
+     * Ingests a raw batch of Facebook group posts scraped by {@code content.js#scrapeFacebookPosts} —
+     * backs the side panel's "Facebook Groups" panel. Body {@code {posts: [{externalPostId, groupName,
+     * groupUrl, author, authorUrl, text, postUrl, postedAtText}]}}. Storage is a straight pass-through
+     * to {@link FacebookPostManager}; every genuinely new post then gets queued for background
+     * relevance scoring ({@link FacebookPostRelevanceService#enqueueIfEligible}) and summarizing
+     * ({@link FacebookPostSummaryService#enqueueIfEligible}) — no user click required, see
+     * {@code ARCHITECTURE_WEBAPP.md}.
+     */
+    @PostMapping("/api/extension/facebook/posts")
+    public ResponseEntity<Map<String, Integer>> ingestFacebookPosts(@RequestBody Map<String, Object> body) {
+        Object rawPosts = body.get("posts");
+        if (!(rawPosts instanceof List<?> rawList) || rawList.isEmpty()) {
+            return ResponseEntity.badRequest().build();
+        }
+        List<Map<String, String>> posts = new ArrayList<>();
+        for (Object o : rawList) {
+            if (!(o instanceof Map<?, ?> m)) continue;
+            Map<String, String> post = new HashMap<>();
+            for (String key : List.of("externalPostId", "groupName", "groupUrl", "author", "authorUrl", "text", "postUrl", "postedAtText")) {
+                Object value = m.get(key);
+                if (value != null) post.put(key, String.valueOf(value));
+            }
+            posts.add(post);
+        }
+        FacebookPostManager.IngestResult result = facebookPostManager.ingest(posts);
+        result.newPostIds().forEach(id -> {
+            facebookPostRelevanceService.enqueueIfEligible(id);
+            facebookPostSummaryService.enqueueIfEligible(id);
+        });
+        return ResponseEntity.ok(Map.of("ingested", result.ingested(), "skipped", result.skipped()));
+    }
+
+    public record FacebookPostView(Long id, String externalPostId, String groupName, String groupUrl,
+                                    String author, String authorUrl, String text, String postUrl,
+                                    String postedAtText, String scrapedAt) {
+        static FacebookPostView of(FacebookPost p) {
+            return new FacebookPostView(p.getId(), p.getExternalPostId(), p.getGroupName(), p.getGroupUrl(),
+                    p.getAuthor(), p.getAuthorUrl(), p.getText(), p.getPostUrl(), p.getPostedAtText(),
+                    p.getScrapedAt() == null ? null : p.getScrapedAt().toString());
+        }
+    }
+
+    /** Posts collected within the last {@code hours} (default 24), most recently scraped first. */
+    @GetMapping("/api/extension/facebook/posts")
+    public ResponseEntity<List<FacebookPostView>> recentFacebookPosts(@RequestParam(defaultValue = "24") int hours) {
+        return ResponseEntity.ok(facebookPostManager.findRecent(hours).stream().map(FacebookPostView::of).toList());
+    }
+
+    /** The {@code /fbgroups} page's "За последние, ч" window — read fresh by {@code background.js}/{@code sidepanel.js} before every scrape so the extension only keeps/ingests posts as recent as the webapp is currently configured to show, instead of everything found on the page. */
+    @GetMapping("/api/extension/facebook/max-age-hours")
+    public ResponseEntity<Map<String, Integer>> facebookMaxAgeHours() {
+        int hours = jsPropertyManager.findById(FacebookPostManager.MAX_AGE_HOURS_KEY)
+                .map(JsProperty::getValue).map(Integer::parseInt).orElse(FacebookPostManager.DEFAULT_MAX_AGE_HOURS);
+        return ResponseEntity.ok(Map.of("hours", hours));
     }
 
     private Optional<Integer> parsePositiveInt(String raw) {

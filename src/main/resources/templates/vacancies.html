@@ -112,6 +112,7 @@
                     <button type="button" class="btn btn-sm btn-outline-secondary filter-summary-btn"
                             data-filter="subSources" data-popup="subSourcesFilterPopup">Sub-sources: +0 | -0</button>
                     <a href="/applications" class="btn btn-sm btn-outline-secondary">Applications</a>
+                    <a href="/fbgroups" class="btn btn-sm btn-outline-secondary">FB Groups</a>
                     <a href="/prompts" class="btn btn-sm btn-outline-secondary">Prompts &amp; CV</a>
                     <a href="/device-log" class="btn btn-sm btn-outline-secondary">Device log</a>
                     <div class="position-relative d-inline-block">
@@ -283,17 +284,35 @@
                                target="_blank" rel="noopener noreferrer"
                                class="skill-filter-pill title-pill text-decoration-none"
                                th:classappend="${preferredTitleMatchJobIds.contains(job.jobId)} ? ' preferred' : ''"></a>
+                            <i th:if="${job.linkStatus != null and job.linkStatus.name() == 'GONE'}"
+                               class="bi bi-x-octagon-fill link-status-icon text-danger"
+                               title="Ссылка не работает — вакансия удалена"></i>
+                            <i th:if="${job.linkStatus != null and job.linkStatus.name() == 'CLOSED'}"
+                               class="bi bi-door-closed-fill link-status-icon text-warning"
+                               title="Вакансия закрыта"></i>
+                            <i th:if="${job.linkStatus != null and job.linkStatus.name() == 'NOT_ACCEPTING'}"
+                               class="bi bi-slash-circle link-status-icon text-warning"
+                               title="Больше не принимает отклики"></i>
                             <div class="mt-1">
                                 <button type="button" class="title-filter-btn"
                                         th:attr="data-title=${job.title}" title="Add to filter">&#9660;</button>
                                 <button type="button" class="cv-match-btn"
-                                        th:with="cvQueued=${cvMatchQueuedJobIds.contains(job.jobId)}"
-                                        th:classappend="${cvQueued} ? ' waiting' : (${job.cvMatchScore != null} ? (${job.cvMatchScore > cvMatchThresholdGreen} ? ' score-green' : (${job.cvMatchScore > cvMatchThresholdYellowLow and job.cvMatchScore < cvMatchThresholdYellowHigh} ? ' score-yellow' : ' score-red')) : '')"
+                                        th:with="cvQueued=${cvMatchQueuedJobIds.contains(job.jobId)}, cached=${!cvQueued and job.cvMatchScore != null and job.cvMatchFromCache != null and job.cvMatchFromCache}, scoreCls=${job.cvMatchScore != null} ? ((${job.cvMatchScore > cvMatchThresholdGreen} ? ' score-green' : (${job.cvMatchScore > cvMatchThresholdYellowLow and job.cvMatchScore < cvMatchThresholdYellowHigh} ? ' score-yellow' : ' score-red')) + (${cached} ? ' from-cache' : '')) : ''"
+                                        th:classappend="${cvQueued} ? ' waiting' : ${scoreCls}"
                                         th:attr="data-id=${job.jobId}"
-                                        th:title="${cvQueued} ? ${cvMatchQueueTooltips.get(job.jobId)} : 'CV match score'">
+                                        th:title="${cvQueued} ? ${cvMatchQueueTooltips.get(job.jobId)} : (${cached} ? 'Оценка взята из похожей ранее оценённой вакансии (semantic cache), не свежий вызов LLM' : 'CV match score')">
                                     <i th:if="${cvQueued}" class="bi bi-hourglass-split"></i>
                                     <i th:if="${!cvQueued and job.cvMatchScore == null}" class="bi bi-percent"></i>
                                     <span th:if="${!cvQueued and job.cvMatchScore != null}" th:text="${job.cvMatchScore + '%'}"></span>
+                                    <i th:if="${cached}" class="bi bi-arrow-repeat cv-match-cache-icon"></i>
+                                </button>
+                                <button type="button" class="vector-match-btn"
+                                        th:with="vScoreCls=${job.cvMatchVectorScore != null} ? (${job.cvMatchVectorScore >= 70} ? ' score-green' : (${job.cvMatchVectorScore >= 40} ? ' score-yellow' : ' score-red')) : ''"
+                                        th:classappend="${vScoreCls}"
+                                        th:attr="data-id=${job.jobId}"
+                                        title="Vector match (free, no LLM) — skills only">
+                                    <i th:if="${job.cvMatchVectorScore == null}" class="bi bi-diagram-3"></i>
+                                    <span th:if="${job.cvMatchVectorScore != null}" th:text="${job.cvMatchVectorScore + '%'}"></span>
                                 </button>
                             </div>
                             <div th:if="${job.salary != null and !#strings.isEmpty(job.salary)}" class="mt-1">
@@ -601,6 +620,7 @@
     import './filters.js';
     import './main.js';
     import './cv-match.js';
+    import './vector-match.js';
     import './vacancy-deviation.js';
     import './cv-generate.js';
     import './cv-generate-manual.js';

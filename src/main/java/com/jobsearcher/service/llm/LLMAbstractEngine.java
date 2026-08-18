@@ -70,8 +70,12 @@ public abstract class LLMAbstractEngine {
     /** Cascade order, heaviest first, lightest last. Empty means nothing configured. */
     protected abstract List<String> configuredModels();
 
-    /** Sends the actual request for {@code model} and returns the parsed JSON response body. */
-    protected abstract Map<String, Object> callModel(String model, List<ConversationTurn> turns) throws Exception;
+    /**
+     * Sends the actual request for {@code model} and returns the parsed JSON response body.
+     * {@code options} is {@code null} for every call site that doesn't need to override the
+     * provider's own default sampling — see {@link SamplingOptions}.
+     */
+    protected abstract Map<String, Object> callModel(String model, List<ConversationTurn> turns, SamplingOptions options) throws Exception;
 
     /**
      * Flattens a multi-turn conversation into one prompt string, for a provider whose call has no
@@ -93,6 +97,17 @@ public abstract class LLMAbstractEngine {
 
     /** Pulls the model's answer text out of {@link #callModel}'s response. */
     protected abstract String extractText(Map<String, Object> response);
+
+    /**
+     * Embeds {@code text} into this provider's vector space for {@code com.jobsearcher.service.VacancyScoreCacheService}'s
+     * semantic cache — a direct, unpaced call (unlike {@link #submit}) since embedding calls are cheap
+     * and callers already treat a failure here as "cache unavailable, fall back to a normal LLM score"
+     * rather than something worth retrying/queuing.
+     */
+    public abstract float[] embed(String text) throws Exception;
+
+    /** Which embedding model {@link #embed} currently uses — part of the semantic cache's lookup key, since vectors from different models aren't comparable. */
+    public abstract String getEmbeddingModelId();
 
     /** Whether a failure is transient and worth retrying/stepping down through the cascade rather than failing the whole call immediately. */
     protected abstract boolean isRetryable(Throwable e);
@@ -251,7 +266,7 @@ public abstract class LLMAbstractEngine {
      * returning the extracted answer text. Starts the cascade on the heaviest configured model.
      */
     public final String submit(String prompt) throws Exception {
-        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), null, false)).text();
+        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), null, false, null)).text();
     }
 
     /**
@@ -272,7 +287,7 @@ public abstract class LLMAbstractEngine {
      * starting point, reusing {@link #runCascade}'s existing step logic unchanged.
      */
     public final String submitPreferLightest(String prompt) throws Exception {
-        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), null, true)).text();
+        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), null, true, null)).text();
     }
 
     /**
@@ -287,7 +302,7 @@ public abstract class LLMAbstractEngine {
 
     /** Same as {@link #submitFrom(String, String)} but falls back to {@code preferLightest} (see {@link #submitPreferLightest}) instead of always the heaviest model when {@code preferredModel} is blank or not currently configured — used by EMAIL_CLASSIFY's model override, which otherwise prefers the lightest model. */
     public final String submitFrom(String prompt, String preferredModel, boolean preferLightest) throws Exception {
-        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), preferredModel, preferLightest)).text();
+        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), preferredModel, preferLightest, null)).text();
     }
 
     /**
@@ -298,7 +313,18 @@ public abstract class LLMAbstractEngine {
      * moved, which is exactly the case a fine-tuning dataset must not get wrong.
      */
     public final LlmAnswer submitFromWithModel(String prompt, String preferredModel) throws Exception {
-        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), preferredModel, false));
+        return submitFromWithModel(prompt, preferredModel, null);
+    }
+
+    /**
+     * Same as {@link #submitFromWithModel(String, String)}, but pins the provider's sampling to
+     * {@code options} instead of its own default — see {@link SamplingOptions}. Used by callers
+     * (currently {@code FacebookPostRelevanceService}) scoring the same input repeatably, where the
+     * provider's default (non-zero) temperature would otherwise make identical repeat calls return
+     * different answers.
+     */
+    public final LlmAnswer submitFromWithModel(String prompt, String preferredModel, SamplingOptions options) throws Exception {
+        return runOnLane(() -> runCascade(List.of(ConversationTurn.user(prompt)), preferredModel, false, options));
     }
 
     /**
@@ -309,12 +335,12 @@ public abstract class LLMAbstractEngine {
      * Bank AI-assistant dialogue, the only currently multi-turn caller.
      */
     public final String submitFrom(List<ConversationTurn> turns, String preferredModel) throws Exception {
-        return runOnLane(() -> runCascade(turns, preferredModel, false)).text();
+        return runOnLane(() -> runCascade(turns, preferredModel, false, null)).text();
     }
 
     /** Multi-turn analogue of {@link #submitFromWithModel(String, String)} — see {@link #submitFrom(List, String)}. */
     public final LlmAnswer submitFromWithModel(List<ConversationTurn> turns, String preferredModel) throws Exception {
-        return runOnLane(() -> runCascade(turns, preferredModel, false));
+        return runOnLane(() -> runCascade(turns, preferredModel, false, null));
     }
 
     private interface CascadeCall {
@@ -341,7 +367,7 @@ public abstract class LLMAbstractEngine {
      *                       stepping through the remaining models, the final probe once the starting
      *                       direction's models are exhausted) is unchanged either way.
      */
-    private LlmAnswer runCascade(List<ConversationTurn> turns, String preferredModel, boolean preferLightest) throws Exception {
+    private LlmAnswer runCascade(List<ConversationTurn> turns, String preferredModel, boolean preferLightest, SamplingOptions options) throws Exception {
         List<String> models = configuredModels();
         if (models.isEmpty()) {
             throw new IllegalStateException("No model configured for " + getProviderId());
@@ -361,7 +387,7 @@ public abstract class LLMAbstractEngine {
             String model = models.get(level);
             Lane lane = laneFor(model);
             try {
-                Map<String, Object> response = lane.callAttempt(() -> callModel(model, turns));
+                Map<String, Object> response = lane.callAttempt(() -> callModel(model, turns, options));
                 onModelSucceeded(model);
                 return new LlmAnswer(extractText(response), model);
             } catch (Exception e) {

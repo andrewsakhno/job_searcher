@@ -3,7 +3,10 @@
 import { apiFetch, upsertKnowledgeBankEntry, previewCombineKnowledgeBankEntries, confirmCombineKnowledgeBankEntries, revertKnowledgeBankEntry, renameKnowledgeBankSkill, pollGeminiRequest,
     getExtensionSites, getExtensionSelectors, renameExtensionSelector, deleteExtensionSelector,
     getMarkups, updateMarkup, deleteMarkup, getMarkupMacros,
-    getLinkedinManagedContacts, getLinkedinChatHistory, deleteLinkedinManagedContact } from './api.js';
+    getLinkedinManagedContacts, getLinkedinChatHistory, deleteLinkedinManagedContact,
+    getLinkedinContactClassifications, saveLinkedinContactClassification, deleteLinkedinContactClassification,
+    requestLinkedinContactSummary, getLinkedinContactSummaryStatus, saveLinkedinContactSummary, clearLinkedinContactSummary,
+    getLinkedinAutoSendSettings, saveLinkedinManagedAutoSendDelay } from './api.js';
 import { escapeAttr } from './utils.js';
 import { openKnowledgeBankInterviewDialog } from './knowledge-bank-dialog.js';
 
@@ -314,6 +317,225 @@ loadCvGenerateSettings();
 
 loadProfile();
 loadSkillGap();
+
+// --- Skills tab: extraction prompt, model override, candidate skills table ---
+
+async function loadSkillExtractSettings() {
+    const resp = await apiFetch('/api/candidate-skill-extraction-settings');
+    const data = await resp.json();
+    document.getElementById('skillExtractPrompt').value = data.prompt || '';
+}
+
+async function saveSkillExtractPrompt(prompt) {
+    const btn = document.getElementById('saveSkillExtractPromptBtn');
+    const spinner = document.getElementById('saveSkillExtractPromptSpinner');
+    const msg = document.getElementById('saveSkillExtractPromptMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/candidate-skill-extraction-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadSkillExtractSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveSkillExtractPromptBtn').addEventListener('click', () =>
+    saveSkillExtractPrompt(document.getElementById('skillExtractPrompt').value));
+
+document.getElementById('resetSkillExtractPromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить промпт извлечения скиллов дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/candidate-skill-extraction-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveSkillExtractPrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadSkillExtractSettings();
+
+// Model override — same PROVIDER|MODEL mechanism as the "Model override" cards on /llm-config, scoped
+// to just the skill-extraction request type (see LlmConfigController#MODEL_OVERRIDE_KEYS).
+async function loadSkillExtractModelOverride() {
+    const resp = await apiFetch('/api/llm-config/model-override/SKILL_EXTRACT');
+    const data = await resp.json();
+    const select = document.getElementById('skillExtractModelSelect');
+    const models = data.models || [];
+    const groups = new Map();
+    for (const m of models) {
+        if (!groups.has(m.provider)) groups.set(m.provider, []);
+        groups.get(m.provider).push(m);
+    }
+    let html = '<option value="">По умолчанию (обычный каскад)</option>';
+    for (const [provider, entries] of groups) {
+        html += `<optgroup label="${escapeHtml(provider)}">`;
+        html += entries.map(e => `<option value="${e.provider}|${e.model}">${escapeHtml(e.model)}</option>`).join('');
+        html += '</optgroup>';
+    }
+    select.innerHTML = html;
+    select.value = (data.selectedProvider && data.selectedModel) ? `${data.selectedProvider}|${data.selectedModel}` : '';
+}
+
+document.getElementById('saveSkillExtractModelBtn').addEventListener('click', async () => {
+    const msg = document.getElementById('skillExtractModelMsg');
+    const [provider, model] = document.getElementById('skillExtractModelSelect').value.split('|');
+    try {
+        const resp = await apiFetch('/api/llm-config/model-override/SKILL_EXTRACT', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({provider: provider || '', model: model || ''})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        msg.className = 'small text-success';
+        msg.textContent = 'Saved';
+        setTimeout(() => { msg.textContent = ''; }, 2000);
+    } catch (err) {
+        msg.className = 'small text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    }
+});
+
+loadSkillExtractModelOverride();
+
+// Candidate skills table — infinite scroll, PAGE_SIZE=10 (see CandidateSkillManager.PAGE_SIZE).
+let skillsScrollState = {page: 0, totalPages: 1, loading: false};
+
+function renderSkillRow(s) {
+    const tr = document.createElement('tr');
+    const added = s.createdAt ? new Date(s.createdAt).toLocaleDateString() : '—';
+    tr.innerHTML = '<td>' + escapeHtml(s.skill) + '</td><td class="text-muted small">' + escapeHtml(added) + '</td>';
+    return tr;
+}
+
+function updateSkillsScrollStatus() {
+    const el = document.getElementById('skillsInfiniteScrollStatus');
+    if (!el) return;
+    el.style.display = skillsScrollState.loading ? 'block' : 'none';
+    el.textContent = skillsScrollState.loading ? 'Loading more…' : '';
+}
+
+async function loadSkillsPage(page) {
+    const resp = await apiFetch('/api/candidate-skills/page?page=' + page);
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return await resp.json();
+}
+
+async function refreshSkillsTable() {
+    const tbody = document.getElementById('skillsTableBody');
+    try {
+        const data = await loadSkillsPage(0);
+        tbody.innerHTML = '';
+        if ((data.content || []).length === 0) {
+            tbody.innerHTML = '<tr><td colspan="2" class="text-muted small">No skills yet — use "Import from Master CV" below.</td></tr>';
+        } else {
+            data.content.forEach(s => tbody.appendChild(renderSkillRow(s)));
+        }
+        skillsScrollState = {page: 0, totalPages: data.totalPages, loading: false};
+        await fillSkillsViewportIfNeeded();
+    } catch (err) {
+        tbody.innerHTML = '<tr><td colspan="2" class="text-danger small">Failed to load: ' + escapeHtml(err.message) + '</td></tr>';
+    }
+}
+
+async function loadMoreSkillsIfNeeded() {
+    if (skillsScrollState.loading) return;
+    if (skillsScrollState.page + 1 >= skillsScrollState.totalPages) return;
+    const container = document.getElementById('skillsTable');
+    if (container.scrollTop + container.clientHeight < container.scrollHeight - 100) return;
+    await loadNextSkillsPage();
+    await fillSkillsViewportIfNeeded();
+}
+
+async function loadNextSkillsPage() {
+    skillsScrollState.loading = true;
+    updateSkillsScrollStatus();
+    const nextPage = skillsScrollState.page + 1;
+    try {
+        const data = await loadSkillsPage(nextPage);
+        const tbody = document.getElementById('skillsTableBody');
+        data.content.forEach(s => tbody.appendChild(renderSkillRow(s)));
+        skillsScrollState.page = nextPage;
+        skillsScrollState.totalPages = data.totalPages;
+    } catch (err) {
+        console.error('[profile] loadNextSkillsPage failed', err);
+    } finally {
+        skillsScrollState.loading = false;
+        updateSkillsScrollStatus();
+    }
+}
+
+// With only PAGE_SIZE=10 rows per fetch, a single page often doesn't overflow the scroll area, so no
+// 'scroll' event ever fires to pull in the rest. Keep pulling pages right after render until either the
+// content overflows (scroll takes over) or every page has been loaded.
+async function fillSkillsViewportIfNeeded() {
+    const container = document.getElementById('skillsTable');
+    while (skillsScrollState.page + 1 < skillsScrollState.totalPages
+            && container.scrollHeight <= container.clientHeight) {
+        await loadNextSkillsPage();
+    }
+}
+
+document.getElementById('skillsTable').addEventListener('scroll', loadMoreSkillsIfNeeded);
+
+document.getElementById('importSkillsBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('importSkillsBtn');
+    const spinner = document.getElementById('importSkillsSpinner');
+    const status = document.getElementById('importSkillsStatus');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    status.textContent = 'Extracting...';
+    try {
+        const resp = await apiFetch('/api/candidate-skills/extract', {method: 'POST'});
+        if (!resp.ok) {
+            const data = await resp.json().catch(() => ({}));
+            throw new Error(data.error || 'Status ' + resp.status);
+        }
+        const {id} = await resp.json();
+        const data = await pollGeminiRequest(`/api/candidate-skills/extract/poll/${id}`);
+        if (data.status === 'FAILED' || data.error) throw new Error(data.error || 'Extraction failed');
+
+        status.textContent = 'Extracted ' + (data.extracted ?? 0) + ', added ' + (data.added ?? 0) + ' new';
+        setTimeout(() => { status.textContent = ''; }, 4000);
+        await refreshSkillsTable();
+        await loadSkillGap();
+    } catch (err) {
+        status.textContent = '';
+        alert('Failed to import skills: ' + err.message);
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+});
+
+document.getElementById('clearSkillsBtn').addEventListener('click', async () => {
+    if (!confirm('Очистить всю таблицу skills?')) return;
+    try {
+        const resp = await apiFetch('/api/candidate-skills', {method: 'DELETE'});
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await refreshSkillsTable();
+        await loadSkillGap();
+    } catch (err) {
+        alert('Failed to clear skills: ' + err.message);
+    }
+});
+
+refreshSkillsTable();
 
 // --- Skill autocomplete in the Master CV textarea, triggered by '**' ---
 //
@@ -766,7 +988,7 @@ document.getElementById('kbCombineBtn').addEventListener('click', async () => {
         const enqueued = await previewCombineKnowledgeBankEntries(ids, skill);
         if (enqueued.error || !enqueued.id) throw new Error(enqueued.error || 'Failed to start combine');
         const preview = await pollGeminiRequest(`/api/knowledge-bank/combine/poll/${encodeURIComponent(enqueued.id)}`,
-            {intervalMs: 2000, timeoutMs: 5 * 60 * 1000});
+            {intervalMs: 2000});
         if (preview.status !== 'DONE') throw new Error(preview.error || 'Combine failed');
         return preview.mergedText;
     });
@@ -962,6 +1184,41 @@ function renderLinkedinAgentStatus(event) {
 
 let linkedinSelectedThreadId = null;
 
+async function loadLinkedinAutoSendDelay() {
+    const input = document.getElementById('linkedinAutoSendDelayInput');
+    const status = document.getElementById('linkedinAutoSendDelayStatus');
+    try {
+        const settings = await getLinkedinAutoSendSettings();
+        input.value = settings.managedAutoSendDelaySeconds ?? 60;
+    } catch (e) {
+        status.textContent = 'Failed to load: ' + e.message;
+        status.className = 'small ms-2 text-danger';
+    }
+}
+
+function initLinkedinAutoSendDelay() {
+    document.getElementById('linkedinAutoSendDelaySaveBtn').addEventListener('click', async () => {
+        const input = document.getElementById('linkedinAutoSendDelayInput');
+        const status = document.getElementById('linkedinAutoSendDelayStatus');
+        const seconds = parseInt(input.value, 10);
+        if (!Number.isInteger(seconds) || seconds < 1) {
+            status.textContent = 'Enter a whole number of seconds (1 or more)';
+            status.className = 'small ms-2 text-danger';
+            return;
+        }
+        try {
+            const resp = await saveLinkedinManagedAutoSendDelay(seconds);
+            if (!resp.ok) throw new Error('status ' + resp.status);
+            status.textContent = 'Saved';
+            status.className = 'small ms-2 text-success';
+        } catch (e) {
+            status.textContent = 'Save failed: ' + e.message;
+            status.className = 'small ms-2 text-danger';
+        }
+    });
+    loadLinkedinAutoSendDelay();
+}
+
 async function loadLinkedinContacts() {
     const list = document.getElementById('linkedinContactsList');
     try {
@@ -973,17 +1230,27 @@ async function loadLinkedinContacts() {
         list.innerHTML = contacts.map(c => {
             const active = c.threadId === linkedinSelectedThreadId;
             const when = (c.lastMessageAt || c.createdAt || '').replace('T', ' ').slice(0, 16);
-            return `<div class="list-group-item la-contact-item d-flex justify-content-between align-items-start${active ? ' active' : ''}" data-thread-id="${escapeAttr(c.threadId)}">
-                <div class="flex-grow-1 min-w-0" data-thread-id="${escapeAttr(c.threadId)}">
-                    <div class="fw-semibold text-truncate">${escapeHtml(c.contactName || c.threadId)}</div>
-                    <div class="small ${active ? '' : 'text-muted'}">${escapeHtml(when)}${c.inService ? ' • online' : ''}</div>
+            return `<div class="list-group-item la-contact-item${active ? ' active' : ''}" data-thread-id="${escapeAttr(c.threadId)}">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div class="flex-grow-1 min-w-0 la-contact-select" data-thread-id="${escapeAttr(c.threadId)}">
+                        <div class="fw-semibold text-truncate">${escapeHtml(c.contactName || c.threadId)}</div>
+                        <div class="small ${active ? '' : 'text-muted'}">${escapeHtml(when)}${c.inService ? ' • online' : ''}</div>
+                    </div>
+                    <div class="d-flex align-items-start ms-2">
+                        ${contactSummaryWidgetHtml(c)}
+                        <button type="button" class="btn btn-sm btn-link la-contact-tag p-0 me-1" data-thread-id="${escapeAttr(c.threadId)}" title="Add/edit classification tags">
+                            <i class="bi bi-tag"></i>
+                        </button>
+                        <button type="button" class="btn btn-sm btn-link text-danger la-contact-delete p-0" data-thread-id="${escapeAttr(c.threadId)}" title="Delete contact and chat history">
+                            <i class="bi bi-trash"></i>
+                        </button>
+                    </div>
                 </div>
-                <button type="button" class="btn btn-sm btn-link text-danger la-contact-delete p-0 ms-2" data-thread-id="${escapeAttr(c.threadId)}" title="Delete contact and chat history">
-                    <i class="bi bi-trash"></i>
-                </button>
+                <div class="la-contact-tags-panel small mt-2" data-thread-id="${escapeAttr(c.threadId)}" style="display:none;"></div>
+                <div class="la-contact-summary-panel small mt-2" data-thread-id="${escapeAttr(c.threadId)}" style="display:none;"></div>
             </div>`;
         }).join('');
-        list.querySelectorAll('.la-contact-item > div[data-thread-id]').forEach(el => {
+        list.querySelectorAll('.la-contact-select').forEach(el => {
             el.addEventListener('click', () => selectLinkedinContact(el.dataset.threadId));
         });
         list.querySelectorAll('.la-contact-delete').forEach(btn => {
@@ -992,6 +1259,29 @@ async function loadLinkedinContacts() {
                 deleteLinkedinContact(btn.dataset.threadId);
             });
         });
+        list.querySelectorAll('.la-contact-tag').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panel = list.querySelector('.la-contact-tags-panel[data-thread-id="' + CSS.escape(btn.dataset.threadId) + '"]');
+                toggleContactTagsPanel(btn.dataset.threadId, panel);
+            });
+        });
+        list.querySelectorAll('.la-contact-summarize').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                startContactSummarize(btn.dataset.threadId);
+            });
+        });
+        list.querySelectorAll('.la-contact-summary-ready').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panel = list.querySelector('.la-contact-summary-panel[data-thread-id="' + CSS.escape(btn.dataset.threadId) + '"]');
+                toggleContactSummaryPanel(btn.dataset.threadId, panel);
+            });
+        });
+        // Resubscribes any summarize widget left in the "waiting…" state — the initial server-rendered
+        // list carries summaryQueued from LinkedinContactSummaryService#queuedThreadIds, see contactSummaryWidgetHtml.
+        contacts.filter(c => c.summaryQueued).forEach(c => pollContactSummary(c.threadId));
     } catch (err) {
         list.innerHTML = '<div class="p-3 text-danger small">Failed to load: ' + escapeHtml(err.message) + '</div>';
     }
@@ -1040,6 +1330,159 @@ async function deleteLinkedinContact(threadId) {
     }
 }
 
+let linkedinTagsOpenThreadId = null;
+
+/** Toggles the manually-curated key:value classification panel open/closed for one contact's pill. */
+async function toggleContactTagsPanel(threadId, panelEl) {
+    if (linkedinTagsOpenThreadId === threadId) {
+        linkedinTagsOpenThreadId = null;
+        panelEl.style.display = 'none';
+        panelEl.innerHTML = '';
+        return;
+    }
+    linkedinTagsOpenThreadId = threadId;
+    panelEl.style.display = '';
+    panelEl.innerHTML = '<div class="text-muted">Loading...</div>';
+    await renderContactTagsPanel(threadId, panelEl);
+}
+
+async function renderContactTagsPanel(threadId, panelEl) {
+    let entries = [];
+    try {
+        entries = await getLinkedinContactClassifications(threadId);
+    } catch (err) {
+        panelEl.innerHTML = '<div class="text-danger">Failed to load: ' + escapeHtml(err.message) + '</div>';
+        return;
+    }
+    const tagsHtml = entries.map(e => `
+        <span class="badge bg-secondary-subtle text-dark border me-1 mb-1 fw-normal">
+            ${escapeHtml(e.key)}: ${escapeHtml(e.value || '')}
+            <a href="#" class="la-tag-delete text-danger ms-1" data-key="${escapeAttr(e.key)}" title="Remove">&times;</a>
+        </span>`).join('') || '<span class="text-muted">No tags yet.</span>';
+    panelEl.innerHTML = `
+        <div class="mb-1">${tagsHtml}</div>
+        <div class="input-group input-group-sm">
+            <input type="text" class="form-control la-tag-key" placeholder="key" style="max-width:90px;">
+            <input type="text" class="form-control la-tag-value" placeholder="value">
+            <button class="btn btn-outline-primary la-tag-save" type="button">Add</button>
+        </div>`;
+    panelEl.querySelectorAll('.la-tag-delete').forEach(a => {
+        a.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            await deleteLinkedinContactClassification(threadId, a.dataset.key);
+            await renderContactTagsPanel(threadId, panelEl);
+        });
+    });
+    panelEl.querySelector('.la-tag-save').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const keyInput = panelEl.querySelector('.la-tag-key');
+        const valueInput = panelEl.querySelector('.la-tag-value');
+        const key = keyInput.value.trim();
+        if (!key) return;
+        await saveLinkedinContactClassification(threadId, key, valueInput.value.trim());
+        await renderContactTagsPanel(threadId, panelEl);
+    });
+}
+
+// ---- Contact transcript summarize (async request-reply, mirrors fbgroups.js's post-summarize widget) ----
+
+let linkedinSummaryOpenThreadId = null;
+
+/** Renders the pill's summarize widget for its current state — a button that morphs from "Summarize" to a spinner to a highlighted "summary ready" toggle, mirroring fbgroups.js's summaryWidgetHtml. */
+function contactSummaryWidgetHtml(c) {
+    if (c.summaryText) {
+        return `<button type="button" class="btn btn-sm btn-link la-contact-summary-ready text-success p-0 me-1" data-thread-id="${escapeAttr(c.threadId)}" title="View/edit summary">
+            <i class="bi bi-file-text-fill"></i>
+        </button>`;
+    }
+    if (c.summaryQueued) {
+        return `<button type="button" class="btn btn-sm btn-link p-0 me-1" disabled title="Summarizing…">
+            <span class="spinner-border spinner-border-sm"></span>
+        </button>`;
+    }
+    const errCls = c.summaryError ? ' text-danger' : '';
+    const title = escapeAttr(c.summaryError || 'Summarize conversation');
+    const icon = c.summaryError ? '<i class="bi bi-exclamation-triangle"></i>' : '<i class="bi bi-stars"></i>';
+    return `<button type="button" class="btn btn-sm btn-link la-contact-summarize${errCls} p-0 me-1" data-thread-id="${escapeAttr(c.threadId)}" title="${title}">${icon}</button>`;
+}
+
+/** Enqueues a summary for one contact, then reloads the pill list so its widget picks up the new "queued" state and starts polling. */
+async function startContactSummarize(threadId) {
+    try {
+        await requestLinkedinContactSummary(threadId);
+    } catch (err) {
+        alert('Failed to start summarize: ' + err.message);
+        return;
+    }
+    await loadLinkedinContacts();
+}
+
+/** Polls until the summarize job finishes (or fails), then reloads the pill list so the widget shows its final state. */
+async function pollContactSummary(threadId) {
+    try {
+        const data = await getLinkedinContactSummaryStatus(threadId);
+        if (data.queued) {
+            setTimeout(() => pollContactSummary(threadId), 2000);
+            return;
+        }
+        await loadLinkedinContacts();
+    } catch (err) {
+        console.error('[profile] linkedin contact summary poll failed', err);
+        setTimeout(() => pollContactSummary(threadId), 2000);
+    }
+}
+
+/** Toggles the editable summary panel open/closed for one contact's pill — same open/close idiom as toggleContactTagsPanel. */
+async function toggleContactSummaryPanel(threadId, panelEl) {
+    if (linkedinSummaryOpenThreadId === threadId) {
+        linkedinSummaryOpenThreadId = null;
+        panelEl.style.display = 'none';
+        panelEl.innerHTML = '';
+        return;
+    }
+    linkedinSummaryOpenThreadId = threadId;
+    panelEl.style.display = '';
+    panelEl.innerHTML = '<div class="text-muted">Loading...</div>';
+    await renderContactSummaryPanel(threadId, panelEl);
+}
+
+async function renderContactSummaryPanel(threadId, panelEl) {
+    let data;
+    try {
+        data = await getLinkedinContactSummaryStatus(threadId);
+    } catch (err) {
+        panelEl.innerHTML = '<div class="text-danger">Failed to load: ' + escapeHtml(err.message) + '</div>';
+        return;
+    }
+    panelEl.innerHTML = `
+        <textarea class="form-control form-control-sm la-summary-edit" rows="3">${escapeHtml(data.summary || '')}</textarea>
+        <div class="mt-1 d-flex gap-1">
+            <button class="btn btn-sm btn-outline-primary la-summary-save" type="button">Save</button>
+            <button class="btn btn-sm btn-outline-secondary la-summary-regenerate" type="button">Regenerate</button>
+            <button class="btn btn-sm btn-outline-danger la-summary-clear" type="button">Clear</button>
+        </div>`;
+    panelEl.querySelector('.la-summary-save').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const text = panelEl.querySelector('.la-summary-edit').value;
+        await saveLinkedinContactSummary(threadId, text);
+        linkedinSummaryOpenThreadId = null;
+        await loadLinkedinContacts();
+    });
+    panelEl.querySelector('.la-summary-regenerate').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await requestLinkedinContactSummary(threadId);
+        linkedinSummaryOpenThreadId = null;
+        await loadLinkedinContacts();
+    });
+    panelEl.querySelector('.la-summary-clear').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await clearLinkedinContactSummary(threadId);
+        linkedinSummaryOpenThreadId = null;
+        await loadLinkedinContacts();
+    });
+}
+
 function subscribeLinkedinAgentStream() {
     const source = new EventSource('/api/extension/linkedin-chat/agent-stream');
     source.addEventListener('agent-status', (e) => {
@@ -1062,3 +1505,4 @@ function subscribeLinkedinAgentStream() {
 
 loadLinkedinContacts();
 subscribeLinkedinAgentStream();
+initLinkedinAutoSendDelay();

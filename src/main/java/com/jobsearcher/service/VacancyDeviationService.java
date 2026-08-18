@@ -74,7 +74,8 @@ public class VacancyDeviationService {
             return;
         }
         if (rateLimiterService.isJobQueued(jobId, RateLimiterService.RequestType.VACANCY_DEVIATION)) return;
-        rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.VACANCY_DEVIATION, jobId, Map.of("jobId", jobId));
+        rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.VACANCY_DEVIATION, jobId,
+                Map.of("jobId", jobId, "source", "webapp:VacancyDeviationService#enqueue (per-vacancy deviation-from-CV check)"));
     }
 
     public boolean isQueued(String jobId) {

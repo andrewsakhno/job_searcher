@@ -40,4 +40,6 @@ public class SyncResponse {
      * Send/edit controls, actioned/sent rows render read-only).
      */
     @SerializedName("linkedinNotifications") public List<LinkedinReadyDraftDto> linkedinNotifications;
+    /** Full current snapshot (not a delta) of recent Facebook group posts, newest first — backs the bottom-nav "FB Groups" tab. */
+    @SerializedName("facebookPosts") public List<FacebookPostDto> facebookPosts;
 }

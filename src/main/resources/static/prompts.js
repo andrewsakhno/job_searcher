@@ -2,6 +2,7 @@
 
 import { apiFetch } from './api.js';
 import { escapeHtml, escapeAttr } from './utils.js';
+import { initModelOverrideWidget } from './model-override-widget.js';
 
 async function loadCvText() {
     const resp = await apiFetch('/api/cv');
@@ -90,6 +91,12 @@ document.getElementById('resetCvMatchPromptBtn').addEventListener('click', async
 
 loadCvMatchSettings();
 
+initModelOverrideWidget(document.getElementById('cvMatchModelOverride'), 'CV_MATCH', {
+    title: 'CV Match — model override',
+    showCascadeSlider: true,
+    showUseRag: true,
+});
+
 async function loadCvMatchManualSettings() {
     const resp = await apiFetch('/api/cv-match-manual-settings');
     const data = await resp.json();
@@ -140,6 +147,45 @@ document.getElementById('resetCvMatchManualPromptBtn').addEventListener('click',
 
 loadCvMatchManualSettings();
 
+initModelOverrideWidget(document.getElementById('cvMatchManualModelOverride'), 'CV_MATCH_MANUAL', {
+    title: 'CV Match (manual paste) — model override',
+});
+
+async function loadCvMatchVectorSettings() {
+    const resp = await apiFetch('/api/cv-match-vector-settings');
+    const data = await resp.json();
+    document.getElementById('cvMatchVectorThreshold').value = data.threshold ?? 0.25;
+}
+
+document.getElementById('saveCvMatchVectorSettingsBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('saveCvMatchVectorSettingsBtn');
+    const spinner = document.getElementById('saveCvMatchVectorSettingsSpinner');
+    const msg = document.getElementById('saveCvMatchVectorSettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/cv-match-vector-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({threshold: parseFloat(document.getElementById('cvMatchVectorThreshold').value)})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadCvMatchVectorSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+});
+
+loadCvMatchVectorSettings();
+
 async function loadVacancyDeviationSettings() {
     const resp = await apiFetch('/api/vacancy-deviation-settings');
     const data = await resp.json();
@@ -189,6 +235,114 @@ document.getElementById('resetVacancyDeviationPromptBtn').addEventListener('clic
 });
 
 loadVacancyDeviationSettings();
+
+async function loadFbGroupsSummarySettings() {
+    const resp = await apiFetch('/api/fbgroups-summary-settings');
+    const data = await resp.json();
+    document.getElementById('fbGroupsSummaryPrompt').value = data.prompt || '';
+}
+
+async function saveFbGroupsSummaryPrompt(prompt) {
+    const btn = document.getElementById('saveFbGroupsSummarySettingsBtn');
+    const spinner = document.getElementById('saveFbGroupsSummarySettingsSpinner');
+    const msg = document.getElementById('saveFbGroupsSummarySettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/fbgroups-summary-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadFbGroupsSummarySettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveFbGroupsSummarySettingsBtn').addEventListener('click', () =>
+    saveFbGroupsSummaryPrompt(document.getElementById('fbGroupsSummaryPrompt').value));
+
+document.getElementById('resetFbGroupsSummaryPromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт саммари постов дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/fbgroups-summary-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveFbGroupsSummaryPrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadFbGroupsSummarySettings();
+
+initModelOverrideWidget(document.getElementById('fbGroupsSummaryModelOverride'), 'SUMMARIZE_FB_POST', {
+    title: 'FB Post Summary — model override',
+});
+
+async function loadFbGroupsRelevanceSettings() {
+    const resp = await apiFetch('/api/fbgroups-relevance-settings');
+    const data = await resp.json();
+    document.getElementById('fbGroupsRelevancePrompt').value = data.prompt || '';
+}
+
+async function saveFbGroupsRelevancePrompt(prompt) {
+    const btn = document.getElementById('saveFbGroupsRelevanceSettingsBtn');
+    const spinner = document.getElementById('saveFbGroupsRelevanceSettingsSpinner');
+    const msg = document.getElementById('saveFbGroupsRelevanceSettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/fbgroups-relevance-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadFbGroupsRelevanceSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveFbGroupsRelevanceSettingsBtn').addEventListener('click', () =>
+    saveFbGroupsRelevancePrompt(document.getElementById('fbGroupsRelevancePrompt').value));
+
+document.getElementById('resetFbGroupsRelevancePromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт оценки релевантности постов дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/fbgroups-relevance-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveFbGroupsRelevancePrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadFbGroupsRelevanceSettings();
+
+initModelOverrideWidget(document.getElementById('fbGroupsRelevanceModelOverride'), 'RELEVANCE_FB_POST', {
+    title: 'FB Post Relevance — model override',
+});
 
 async function loadCvGenerateSettings() {
     const resp = await apiFetch('/api/cv-generate-settings');
@@ -243,6 +397,10 @@ document.getElementById('resetCvGeneratePromptBtn').addEventListener('click', as
 });
 
 loadCvGenerateSettings();
+
+initModelOverrideWidget(document.getElementById('cvGenerateModelOverride'), 'CV_GENERATE', {
+    title: 'CV Generation — model override',
+});
 
 async function loadCvGenerateReviewerSettings() {
     const resp = await apiFetch('/api/cv-generate-reviewer-settings');
@@ -394,6 +552,10 @@ document.getElementById('resetCoverLetterPromptBtn').addEventListener('click', a
 
 loadCoverLetterSettings();
 
+initModelOverrideWidget(document.getElementById('coverLetterModelOverride'), 'COVER_LETTER_GENERATE', {
+    title: 'Cover Letter — model override',
+});
+
 async function loadKbDialogueSettings() {
     const resp = await apiFetch('/api/knowledge-bank/dialogue/settings');
     const data = await resp.json();
@@ -443,6 +605,10 @@ document.getElementById('resetKbDialoguePromptBtn').addEventListener('click', as
 });
 
 loadKbDialogueSettings();
+
+initModelOverrideWidget(document.getElementById('kbDialogueModelOverride'), 'KB_DIALOGUE', {
+    title: 'AI Assistant (KB dialogue) — model override',
+});
 
 async function loadKbQuizSettings() {
     const resp = await apiFetch('/api/knowledge-bank/quiz/settings');
@@ -544,6 +710,10 @@ document.getElementById('resetEmailClassifyPromptBtn').addEventListener('click',
 
 loadEmailClassifySettings();
 
+initModelOverrideWidget(document.getElementById('emailClassifyModelOverride'), 'EMAIL_CLASSIFY', {
+    title: 'Email Classify — model override',
+});
+
 async function loadKbCombineSettings() {
     const resp = await apiFetch('/api/kb-combine-settings');
     const data = await resp.json();
@@ -593,6 +763,10 @@ document.getElementById('resetKbCombinePromptBtn').addEventListener('click', asy
 });
 
 loadKbCombineSettings();
+
+initModelOverrideWidget(document.getElementById('kbCombineModelOverride'), 'KB_COMBINE', {
+    title: 'KB Combine — model override',
+});
 
 async function loadLinkedinChatSettings() {
     const resp = await apiFetch('/api/linkedin-chat-settings');
@@ -654,11 +828,17 @@ document.getElementById('resetLinkedinChatPromptBtn').addEventListener('click', 
 
 loadLinkedinChatSettings();
 
+initModelOverrideWidget(document.getElementById('linkedinChatModelOverride'), 'LINKEDIN_CHAT_REPLY', {
+    title: 'LinkedIn Chat Reply — model override',
+    showPaidOnly: true,
+});
+
 function renderLinkedinReplyRuleRow(rule) {
     const tr = document.createElement('tr');
     tr.innerHTML = `
         <td>${escapeHtml(rule.situation)}</td>
         <td>${escapeHtml(rule.guidance)}</td>
+        <td>${escapeHtml(rule.tone || '')}</td>
         <td class="text-nowrap">
             <button class="btn btn-sm btn-outline-secondary" data-action="edit">Изменить</button>
             <button class="btn btn-sm btn-outline-danger" data-action="delete">Удалить</button>
@@ -673,17 +853,19 @@ function startEditLinkedinReplyRule(tr, rule) {
     tr.innerHTML = `
         <td><textarea class="form-control form-control-sm" rows="2">${escapeHtml(rule.situation)}</textarea></td>
         <td><textarea class="form-control form-control-sm" rows="2">${escapeHtml(rule.guidance)}</textarea></td>
+        <td><textarea class="form-control form-control-sm" rows="2" placeholder="e.g. warm, brief">${escapeHtml(rule.tone || '')}</textarea></td>
         <td class="text-nowrap">
             <button class="btn btn-sm btn-success" data-action="save">Сохранить</button>
             <button class="btn btn-sm btn-outline-secondary" data-action="cancel">Отмена</button>
         </td>
     `;
-    const [situationEl, guidanceEl] = tr.querySelectorAll('textarea');
-    tr.querySelector('[data-action="save"]').addEventListener('click', () => saveLinkedinReplyRule(rule.id, situationEl.value.trim(), guidanceEl.value.trim()));
+    const [situationEl, guidanceEl, toneEl] = tr.querySelectorAll('textarea');
+    tr.querySelector('[data-action="save"]').addEventListener('click',
+        () => saveLinkedinReplyRule(rule.id, situationEl.value.trim(), guidanceEl.value.trim(), toneEl.value.trim()));
     tr.querySelector('[data-action="cancel"]').addEventListener('click', () => tr.replaceWith(renderLinkedinReplyRuleRow(rule)));
 }
 
-async function saveLinkedinReplyRule(id, situation, guidance) {
+async function saveLinkedinReplyRule(id, situation, guidance, tone) {
     if (!situation || !guidance) {
         alert('Both fields are required');
         return;
@@ -692,7 +874,7 @@ async function saveLinkedinReplyRule(id, situation, guidance) {
         const resp = await apiFetch('/api/linkedin-reply-rules/' + id, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({situation, guidance})
+            body: JSON.stringify({situation, guidance, tone})
         });
         if (!resp.ok) throw new Error('Status ' + resp.status);
         await loadLinkedinReplyRules();
@@ -725,9 +907,11 @@ async function deleteLinkedinReplyRule(id) {
 document.getElementById('addLinkedinReplyRuleBtn').addEventListener('click', async () => {
     const situationEl = document.getElementById('linkedinReplyRuleSituation');
     const guidanceEl = document.getElementById('linkedinReplyRuleGuidance');
+    const toneEl = document.getElementById('linkedinReplyRuleTone');
     const msg = document.getElementById('linkedinReplyRulesMsg');
     const situation = situationEl.value.trim();
     const guidance = guidanceEl.value.trim();
+    const tone = toneEl.value.trim();
     if (!situation || !guidance) {
         msg.className = 'small ms-2 text-danger';
         msg.textContent = 'Both fields are required';
@@ -737,11 +921,12 @@ document.getElementById('addLinkedinReplyRuleBtn').addEventListener('click', asy
         const resp = await apiFetch('/api/linkedin-reply-rules', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({situation, guidance})
+            body: JSON.stringify({situation, guidance, tone})
         });
         if (!resp.ok) throw new Error('Status ' + resp.status);
         situationEl.value = '';
         guidanceEl.value = '';
+        toneEl.value = '';
         msg.className = 'small ms-2 text-success';
         msg.textContent = 'Added';
         await loadLinkedinReplyRules();
@@ -752,6 +937,13 @@ document.getElementById('addLinkedinReplyRuleBtn').addEventListener('click', asy
 });
 
 loadLinkedinReplyRules();
+
+// Rephrase model override — same shared widget as every other override on this page
+// (LinkedinChatReplyService.REPHRASE_MODEL_OVERRIDE_KEY via RequestType.LINKEDIN_CHAT_REPLY_REPHRASE),
+// scoped to just this sub-feature (the "known response policies" rephrase pass).
+initModelOverrideWidget(document.getElementById('linkedinChatRephraseModelOverride'), 'LINKEDIN_CHAT_REPLY_REPHRASE', {
+    defaultOptionLabel: 'По умолчанию (та же модель, что и черновик ответа)',
+});
 
 async function loadBrowserAgentSettings() {
     const resp = await apiFetch('/api/browser-agent-settings');
@@ -802,6 +994,10 @@ document.getElementById('resetBrowserAgentPromptBtn').addEventListener('click', 
 });
 
 loadBrowserAgentSettings();
+
+initModelOverrideWidget(document.getElementById('browserAgentModelOverride'), 'BROWSER_AGENT_STEP', {
+    title: 'Browser Agent — model override',
+});
 
 // Translate has several named prompts (per language/style) instead of one — render one
 // textarea+save+reset per prompt, keyed by its `key`.
@@ -874,3 +1070,15 @@ async function loadTranslateSettings() {
 }
 
 loadTranslateSettings();
+
+initModelOverrideWidget(document.getElementById('translateModelOverride'), 'TRANSLATE', {
+    title: 'Model override',
+});
+
+// No user-editable prompt for these two — see the "Other model overrides" tab.
+initModelOverrideWidget(document.getElementById('linkedinContactSummaryModelOverride'), 'LINKEDIN_CONTACT_SUMMARY', {
+    title: 'Model override',
+});
+initModelOverrideWidget(document.getElementById('linkedinCvIntentModelOverride'), 'LINKEDIN_CV_INTENT_CLASSIFY', {
+    title: 'Model override',
+});

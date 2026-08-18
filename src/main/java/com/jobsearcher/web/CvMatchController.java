@@ -35,7 +35,7 @@ public class CvMatchController {
         // Fire-and-forget: the refresh-before-score fetch and the Gemini call both happen
         // asynchronously in CvMatchService's queue worker, not on this request thread, so a
         // flaky/slow external fetch never surfaces as an error on the button click.
-        cvMatchService.enqueue(jobId);
+        cvMatchService.enqueue(jobId, "webapp:CvMatchController#requestScore (per-vacancy Score button)");
         return Map.of("queued", true);
     }
 

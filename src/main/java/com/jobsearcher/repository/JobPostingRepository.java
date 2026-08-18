@@ -1,6 +1,7 @@
 package com.jobsearcher.repository;
 
 import com.jobsearcher.model.JobPosting;
+import com.jobsearcher.model.LinkStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -111,17 +112,25 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
             """, nativeQuery = true)
     int canonicalizeRoleCasing();
 
+    /**
+     * A row counts as the same vacancy only when its {@code url} — the real page on the company's
+     * site or aggregator the posting was pulled from, see {@link com.jobsearcher.model.JobPosting#getUrl()}
+     * — matches after stripping the query string/fragment and any trailing slash, case-insensitively.
+     * Title+company is deliberately NOT matched on: the same company can post genuinely distinct
+     * openings (different teams/requisitions) under an identical title, which title+company matching
+     * flagged as false-positive duplicates.
+     */
     @Query(value = """
             SELECT job_id FROM job_postings
-            WHERE LOWER(title) = LOWER(:title)
-              AND LOWER(company) = LOWER(:company)
-              AND job_id <> :jobId
+            WHERE job_id <> :jobId
               AND duplicate_of IS NULL
+              AND url IS NOT NULL AND url <> '' AND :url IS NOT NULL AND :url <> ''
+              AND LOWER(regexp_replace(regexp_replace(url, '[?#].*$', ''), '/+$', '')) =
+                  LOWER(regexp_replace(regexp_replace(:url, '[?#].*$', ''), '/+$', ''))
             ORDER BY discovered_at ASC
             LIMIT 1
             """, nativeQuery = true)
-    Optional<String> findPrimaryId(@Param("title") String title,
-                                   @Param("company") String company,
+    Optional<String> findPrimaryId(@Param("url") String url,
                                    @Param("jobId") String jobId);
 
     @Query("SELECT j.jobId FROM JobPosting j WHERE j.jobId IN :ids")
@@ -268,4 +277,24 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
             DELETE FROM job_postings WHERE id IN (SELECT id FROM old)
             """, nativeQuery = true)
     int deleteOlderThan(@Param("cutoff") LocalDateTime cutoff);
+
+    /**
+     * Batch for {@code LinkCheckerService}: active (not dismissed, not applied) rows never checked
+     * or last checked before {@code staleBefore}, oldest/never-checked first so a backlog drains in
+     * order instead of the same few rows starving the rest.
+     */
+    @Query("""
+            SELECT j FROM JobPosting j
+            WHERE (j.dismissed IS NULL OR j.dismissed = false)
+              AND j.appliedAt IS NULL
+              AND (j.linkCheckedAt IS NULL OR j.linkCheckedAt < :staleBefore)
+            ORDER BY j.linkCheckedAt ASC NULLS FIRST
+            """)
+    List<JobPosting> findStaleLinkChecks(@Param("staleBefore") LocalDateTime staleBefore, Pageable pageable);
+
+    /** Bulk JPQL update — bypasses {@code JobPosting.markPendingAndroidSync} so a routine link check never forces an Android resync (see that method's doc). */
+    @Modifying
+    @Transactional
+    @Query("UPDATE JobPosting j SET j.linkStatus = :status, j.linkCheckedAt = :checkedAt WHERE j.id = :id")
+    void updateLinkStatus(@Param("id") Long id, @Param("status") LinkStatus status, @Param("checkedAt") LocalDateTime checkedAt);
 }

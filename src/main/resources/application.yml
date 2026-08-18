@@ -137,6 +137,26 @@ job-searcher:
       # expires, same manual-seed fallback Indeed's cookie config supports.
       # cookie: "cf_clearance=...; __cf_bm=...; ..."
 
+    remoteok:
+      enabled: true
+      # Public JSON feed of the latest ~100 remote jobs (all categories). The API's tags/category
+      # query params don't filter server-side (verified live) — relevance is applied client-side
+      # against each job's tags (java/kotlin/spring/backend). No urls needed; default is used.
+
+    weworkremotely:
+      enabled: true
+      urls:
+        # Public per-category RSS feeds — already IT-scoped, so no extra keyword filter needed.
+        # Add more category feeds (see weworkremotely.com/categories) for broader coverage.
+        - "https://weworkremotely.com/categories/remote-programming-jobs.rss"
+
+    himalayas:
+      enabled: true
+      max-age-days: 14   # stop paginating once postings are older than this many days
+      # Public JSON feed, newest-first, all-remote. limit is hard-capped at 20 server-side and
+      # searchTerm/category(ies) don't filter (verified live) — relevance is applied client-side
+      # against each job's categories/title (java/kotlin/spring), paginated via offset.
+
   location-normalization:
     Remote:
       - "W całości"
@@ -152,6 +172,13 @@ job-searcher:
   cleanup:
     enabled: true
     retention-days: 30  # physically delete job_postings older than this many days on manual search
+
+  link-check:
+    enabled: true
+    interval: 300000        # how often a batch runs (default: 5 minutes)
+    stale-after: 3600000    # re-check a row once its last check is older than this (default: 1 hour)
+    batch-size: 40          # rows checked per run
+    timeout-ms: 10000
 
   schedule:
     enabled: true
@@ -173,3 +200,6 @@ job-searcher:
       to-polish:
         label: "Translate to Polish"
         text: "Translate the following text into Polish. Return ONLY the translation:"
+      to-russian:
+        label: "Translate to Russian"
+        text: "Translate the following text into Russian. Return ONLY the translation:"

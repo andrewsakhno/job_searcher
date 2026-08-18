@@ -2,6 +2,7 @@ package com.jobsearcher.service;
 
 import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.AppliedVacancyManager;
+import com.jobsearcher.manager.FacebookPostManager;
 import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.manager.GeneratedCvManager;
 import com.jobsearcher.manager.JobApplicationEmailMatchManager;
@@ -45,6 +46,9 @@ public class SyncService {
      */
     private static final long SYNC_CURSOR_SAFETY_BUFFER_SECONDS = 60;
 
+    /** How far back {@link #buildFacebookPosts} looks — wider than the webapp's own {@code /fbgroups} default (24h) so a phone that skips a day of background syncs doesn't miss a post entirely. */
+    private static final int FACEBOOK_POSTS_SYNC_HOURS = 72;
+
     private final JobPostingManager jobPostingManager;
     private final AppliedVacancyManager appliedVacancyManager;
     private final NoteManager noteManager;
@@ -57,6 +61,7 @@ public class SyncService {
     private final LLMGeminiEngine geminiEngine;
     private final JsPropertyManager jsPropertyManager;
     private final DefaultValuesConfig defaultValuesConfig;
+    private final FacebookPostManager facebookPostManager;
 
     public SyncService(JobPostingManager jobPostingManager,
                        AppliedVacancyManager appliedVacancyManager,
@@ -69,7 +74,8 @@ public class SyncService {
                        LinkedinReadyDraftManager linkedinReadyDraftManager,
                        LLMGeminiEngine geminiEngine,
                        JsPropertyManager jsPropertyManager,
-                       DefaultValuesConfig defaultValuesConfig) {
+                       DefaultValuesConfig defaultValuesConfig,
+                       FacebookPostManager facebookPostManager) {
         this.jobPostingManager = jobPostingManager;
         this.appliedVacancyManager = appliedVacancyManager;
         this.noteManager = noteManager;
@@ -82,6 +88,7 @@ public class SyncService {
         this.geminiEngine = geminiEngine;
         this.jsPropertyManager = jsPropertyManager;
         this.defaultValuesConfig = defaultValuesConfig;
+        this.facebookPostManager = facebookPostManager;
     }
 
     public SyncResponse sync(SyncRequest request) {
@@ -117,7 +124,8 @@ public class SyncService {
             currentKbDialoguePrompt(),
             currentKbQuizPrompt(),
             buildKnowledgeBankDrafts(),
-            buildLinkedinNotifications()
+            buildLinkedinNotifications(),
+            buildFacebookPosts()
         );
     }
 
@@ -405,6 +413,26 @@ public class SyncService {
             dto.setSentAt(formatDateTime(d.getSentAt()));
             dto.setNeedsAnswer(d.isNeedsAnswer());
             dto.setInterpretation(d.getInterpretation());
+            return dto;
+        }).collect(Collectors.toList());
+    }
+
+    /**
+     * Recent Facebook group posts for the Android "FB Groups" tab — full snapshot of the last
+     * {@link #FACEBOOK_POSTS_SYNC_HOURS} hours (not a delta), read-only, mirroring {@link #buildEmailMatches}.
+     */
+    private List<FacebookPostDto> buildFacebookPosts() {
+        return facebookPostManager.findRecent(FACEBOOK_POSTS_SYNC_HOURS).stream().map(p -> {
+            FacebookPostDto dto = new FacebookPostDto();
+            dto.setId(p.getId());
+            dto.setGroupName(p.getGroupName());
+            dto.setGroupUrl(p.getGroupUrl());
+            dto.setAuthor(p.getAuthor());
+            dto.setAuthorUrl(p.getAuthorUrl());
+            dto.setText(p.getText());
+            dto.setPostUrl(p.getPostUrl());
+            dto.setPostedAtText(p.getPostedAtText());
+            dto.setScrapedAt(formatDateTime(p.getScrapedAt()));
             return dto;
         }).collect(Collectors.toList());
     }

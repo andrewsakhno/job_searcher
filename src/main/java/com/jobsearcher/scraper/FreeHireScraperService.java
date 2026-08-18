@@ -40,9 +40,10 @@ import java.util.Set;
  *
  * {@code @Order(LOWEST_PRECEDENCE)} makes this the last bean in the injected
  * {@code List<JobScraper>}, so it drains last in {@code JobSearchAgentService.drainStaging}.
- * Cross-source dedup there (title+company match) makes the FIRST-saved row primary — draining
- * last means an already-scraped duplicate from a more specific scraper wins as primary, and
- * this scraper's copy is the one recorded as {@code duplicate_of} it, not the other way round.
+ * Cross-source dedup there (real-URL match, see {@code JobPostingRepository.findPrimaryId})
+ * makes the FIRST-saved row primary — draining last means an already-scraped duplicate from a
+ * more specific scraper wins as primary, and this scraper's copy is the one recorded as
+ * {@code duplicate_of} it, not the other way round.
  */
 @Service
 @Order(Ordered.LOWEST_PRECEDENCE)

@@ -1,0 +1,140 @@
+/* FB Groups page — Group/Author pill styling, mirrors vacancies.css's .company-badge/.clickable-company */
+.clickable-fbgroup,
+.clickable-fbauthor { cursor: pointer; }
+.clickable-fbgroup:hover,
+.clickable-fbauthor:hover {
+    background-color: #e9ecef !important;
+}
+.fbgroup-author-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 1em;
+}
+.fbgroup-badge,
+.fbauthor-badge {
+    display: inline-block;
+    padding: 4px 12px;
+    background-color: #f0f0f0;
+    border: 1px solid #dee2e6;
+    border-radius: 12px;
+    font-size: 0.85rem;
+    white-space: nowrap;
+}
+.fbpost-deleted-row > td {
+    background-color: #f8d7da !important;
+}
+
+/* "Опубликовано" column summarize widget: idle button -> waiting spinner -> expanded gist panel on a
+   barely-noticeable background, with a "×" at the end to clear and regenerate. */
+.fbpost-summary-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35em;
+    align-items: flex-start;
+}
+/* Summarize + relevance widgets side by side — independent async flows sharing the same cell. */
+.fbpost-widgets-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+    flex-wrap: wrap;
+}
+.fbpost-summarize-btn.text-danger,
+.fbpost-relevance-btn.text-danger {
+    color: #dc3545 !important;
+}
+
+/* "Analyze relevance" score badge: red/amber/green by band, reason on hover via title, "×" to clear. */
+.fbpost-relevance-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35em;
+    padding: 1px 8px;
+    border-radius: 10px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: default;
+}
+.fbpost-relevance-high {
+    background-color: rgba(25, 135, 84, 0.15);
+    color: #146c43;
+}
+.fbpost-relevance-mid {
+    background-color: rgba(255, 193, 7, 0.2);
+    color: #997404;
+}
+.fbpost-relevance-low {
+    background-color: rgba(220, 53, 69, 0.12);
+    color: #b02a37;
+}
+.fbpost-relevance-clear {
+    cursor: pointer;
+    color: inherit;
+    opacity: 0.55;
+    font-weight: bold;
+    line-height: 1;
+}
+.fbpost-relevance-clear:hover {
+    opacity: 1;
+}
+.fbpost-summary-panel {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    max-width: 220px;
+    padding: 2px 8px;
+    background-color: rgba(13, 110, 253, 0.06);
+    border-radius: 10px;
+    font-size: 0.8rem;
+    color: #495057;
+    white-space: normal;
+}
+.fbpost-summary-clear {
+    cursor: pointer;
+    color: #adb5bd;
+    font-weight: bold;
+    line-height: 1;
+}
+.fbpost-summary-clear:hover {
+    color: #dc3545;
+}
+
+/* Hover-only +/- tagging icons on a finished summary pill — click sends the gist to the
+   "Ключевые темы" table below the posts card, see fbgroups.js's fbpost-summary-tag handler. */
+.fbpost-summary-tag {
+    display: none;
+    cursor: pointer;
+    line-height: 1;
+    font-size: 0.9rem;
+}
+.fbpost-summary-panel:hover .fbpost-summary-tag {
+    display: inline-flex;
+}
+.fbpost-summary-tag.disabled {
+    pointer-events: none;
+    opacity: 0.5;
+}
+/* Already present in "Ключевые темы" (either sign) — no point offering +/- again, see fbgroups.js's taggedTopicTexts. */
+.fbpost-summary-panel.fbpost-summary-tagged:hover .fbpost-summary-tag {
+    display: none;
+}
+.fbpost-summary-tag-plus {
+    color: #198754;
+}
+.fbpost-summary-tag-plus:hover {
+    color: #146c43;
+}
+.fbpost-summary-tag-minus {
+    color: #dc3545;
+}
+.fbpost-summary-tag-minus:hover {
+    color: #b02a37;
+}
+
+/* "Ключевые темы" table rows — green/red background mirrors the +/- tagging action. */
+.fbtopic-row-positive > td {
+    background-color: rgba(25, 135, 84, 0.12);
+}
+.fbtopic-row-negative > td {
+    background-color: rgba(220, 53, 69, 0.12);
+}

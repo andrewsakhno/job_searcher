@@ -17,7 +17,7 @@ import java.util.stream.Collectors;
 public class PropertyApiController {
 
     private static final Set<String> ALLOWED_FILTER_NAMES =
-            Set.of("companies", "locations", "sources", "subSources", "skills", "actions", "titles");
+            Set.of("companies", "locations", "sources", "subSources", "skills", "actions", "titles", "fbGroups", "fbAuthors");
 
     private final FilterTitlesRepository titlesRepo;
     private final FilterSkillsRepository skillsRepo;
@@ -26,6 +26,8 @@ public class PropertyApiController {
     private final FilterSourcesRepository sourcesRepo;
     private final FilterSubSourcesRepository subSourcesRepo;
     private final FilterActionsRepository actionsRepo;
+    private final FilterFbGroupsRepository fbGroupsRepo;
+    private final FilterFbAuthorsRepository fbAuthorsRepo;
     private final FilterStateManager filterStateManager;
     private final JsPropertyManager jsPropertyManager;
 
@@ -36,6 +38,8 @@ public class PropertyApiController {
                                  FilterSourcesRepository sourcesRepo,
                                  FilterSubSourcesRepository subSourcesRepo,
                                  FilterActionsRepository actionsRepo,
+                                 FilterFbGroupsRepository fbGroupsRepo,
+                                 FilterFbAuthorsRepository fbAuthorsRepo,
                                  FilterStateManager filterStateManager,
                                  JsPropertyManager jsPropertyManager) {
         this.titlesRepo = titlesRepo;
@@ -45,6 +49,8 @@ public class PropertyApiController {
         this.sourcesRepo = sourcesRepo;
         this.subSourcesRepo = subSourcesRepo;
         this.actionsRepo = actionsRepo;
+        this.fbGroupsRepo = fbGroupsRepo;
+        this.fbAuthorsRepo = fbAuthorsRepo;
         this.filterStateManager = filterStateManager;
         this.jsPropertyManager = jsPropertyManager;
     }
@@ -95,6 +101,8 @@ public class PropertyApiController {
         sourcesRepo.deleteAll();
         subSourcesRepo.deleteAll();
         actionsRepo.deleteAll();
+        fbGroupsRepo.deleteAll();
+        fbAuthorsRepo.deleteAll();
     }
 
     @DeleteMapping("/filter-state/{name}/{value}")
@@ -171,6 +179,22 @@ public class PropertyApiController {
                 FilterActions fs = new FilterActions(value, LocalDateTime.now());
                 fs.setPreferred(preferred);
                 actionsRepo.save(fs);
+            }
+            case "fbGroups" -> {
+                if (value.isEmpty()) { fbGroupsRepo.deleteAll(); return; }
+                Optional<FilterFbGroups> ex = fbGroupsRepo.findById(value);
+                if (ex.isPresent() && ex.get().isPreferred() == preferred) return;
+                FilterFbGroups fs = new FilterFbGroups(value, LocalDateTime.now());
+                fs.setPreferred(preferred);
+                fbGroupsRepo.save(fs);
+            }
+            case "fbAuthors" -> {
+                if (value.isEmpty()) { fbAuthorsRepo.deleteAll(); return; }
+                Optional<FilterFbAuthors> ex = fbAuthorsRepo.findById(value);
+                if (ex.isPresent() && ex.get().isPreferred() == preferred) return;
+                FilterFbAuthors fs = new FilterFbAuthors(value, LocalDateTime.now());
+                fs.setPreferred(preferred);
+                fbAuthorsRepo.save(fs);
             }
         }
     }

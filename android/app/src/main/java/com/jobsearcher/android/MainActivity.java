@@ -42,6 +42,7 @@ import com.jobsearcher.android.notifications.FcmService;
 import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.ui.aiassistant.AiAssistantFragment;
 import com.jobsearcher.android.ui.applications.ApplicationsFragment;
+import com.jobsearcher.android.ui.fbgroups.FacebookPostsFragment;
 import com.jobsearcher.android.ui.filters.FiltersFragment;
 import com.jobsearcher.android.ui.notes.NotesFragment;
 import com.jobsearcher.android.ui.notifications.LinkedinNotificationsFragment;
@@ -84,6 +85,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             if (id == R.id.nav_vacancies) fragment = new VacanciesFragment();
             else if (id == R.id.nav_ai_assistant) fragment = new AiAssistantFragment();
             else if (id == R.id.nav_linkedin_notifications) fragment = new LinkedinNotificationsFragment();
+            else if (id == R.id.nav_fbgroups) fragment = new FacebookPostsFragment();
             if (fragment != null) {
                 getSupportFragmentManager().beginTransaction()
                     .replace(R.id.fragment_container, fragment)

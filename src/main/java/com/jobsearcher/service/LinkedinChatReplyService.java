@@ -60,6 +60,19 @@ public class LinkedinChatReplyService {
      */
     public static final String PAID_ONLY_KEY = "linkedin_chat_reply_paid_only";
 
+    /**
+     * Model override for the "rephrase known response policies" pass — {@code "PROVIDER|MODEL"}
+     * composite, same {@code /api/llm-config/model-override/{type}} mechanism as {@link #MODEL_OVERRIDE_KEY}
+     * (see {@code LlmConfigController.MODEL_OVERRIDE_KEYS}), but for
+     * {@code RateLimiterService.RequestType.LINKEDIN_CHAT_REPLY_REPHRASE} — a distinct request type so
+     * the rephrase pass can be pinned to a different (typically local Ollama) model than the main reply
+     * draft without affecting it. Blank (the default) falls back to the same engine/model already
+     * resolved for the draft call, exactly like {@link #MODEL_OVERRIDE_KEY} falls back to the active
+     * provider's normal cascade. Configured on {@code /prompts}' "known response policies" card, not
+     * {@code /llm-config}, since it's scoped to this one sub-feature.
+     */
+    public static final String REPHRASE_MODEL_OVERRIDE_KEY = "linkedin_chat_reply_rephrase_model_override";
+
     /** How often (minutes) the extension's background periodic check scans the LinkedIn messaging inbox for unread conversations — set from the side panel, read by {@code background.js}. */
     public static final String CHECK_INTERVAL_KEY = "linkedin_check_interval_minutes";
     public static final int DEFAULT_CHECK_INTERVAL_MINUTES = 15;
@@ -87,6 +100,16 @@ public class LinkedinChatReplyService {
      */
     public static final String MANAGED_STALE_HOURS_KEY = "linkedin_managed_stale_hours";
     public static final int DEFAULT_MANAGED_STALE_HOURS = 24;
+
+    /**
+     * Grace period (seconds) between {@code background.js} inserting a background-driven
+     * ({@code managedAutoSend}) reply — from {@code checkManagedContinuation}/{@code checkCurrentUserConversation},
+     * not the Start-button flow — into the compose box and clicking Send, unless the candidate cancels
+     * it first. Edited on {@code /profile}'s "LinkedIn Agent" tab, read fresh by the extension via
+     * {@code ExtensionApiController#linkedinAutoSendSettings} on every {@code linkedinDraftPoll} tick.
+     */
+    public static final String MANAGED_AUTO_SEND_DELAY_SECONDS_KEY = "linkedin_managed_auto_send_delay_seconds";
+    public static final int DEFAULT_MANAGED_AUTO_SEND_DELAY_SECONDS = 60;
 
     private static final Pattern CODE_FENCE = Pattern.compile("```(?:json)?\\s*([\\s\\S]*?)\\s*```");
 
@@ -169,7 +192,7 @@ public class LinkedinChatReplyService {
      */
     public String enqueue(List<Map<String, String>> messages, String instructions, String candidateAnswer, String name,
                            String threadId, String threadUrl, String folder) {
-        return enqueue(messages, instructions, candidateAnswer, name, threadId, threadUrl, folder, false, null);
+        return enqueue(messages, instructions, candidateAnswer, name, threadId, threadUrl, folder, false, null, "unspecified");
     }
 
     /**
@@ -188,9 +211,15 @@ public class LinkedinChatReplyService {
      * answer as {@code candidateAnswer} (always confident). Tells {@link #recordReadyDraftAndNotify}
      * to resolve that existing question row in place instead of creating a new draft row.</li>
      * </ul>
+     * Plus {@code source} — which application layer triggered this draft and why (e.g. the
+     * extension's managed-continuation watch, the current-user watch, the Auto-Check inbox scan, a
+     * manual Start/Suggest-reply click, or the Android/webapp "answer a question" endpoint). Purely
+     * diagnostic: logged by {@link RateLimiterService#enqueuePersisted} to explain why the LLM queue
+     * is busy, never used for drafting.
      */
     public String enqueue(List<Map<String, String>> messages, String instructions, String candidateAnswer, String name,
-                           String threadId, String threadUrl, String folder, boolean unattended, Long resolvesDraftId) {
+                           String threadId, String threadUrl, String folder, boolean unattended, Long resolvesDraftId,
+                           String source) {
         Map<String, String> payload = new HashMap<>();
         try {
             payload.put("messages", objectMapper.writeValueAsString(messages));
@@ -222,6 +251,7 @@ public class LinkedinChatReplyService {
         if (resolvesDraftId != null) {
             payload.put("resolvesDraftId", String.valueOf(resolvesDraftId));
         }
+        payload.put("source", source == null || source.isBlank() ? "unspecified" : source);
         agentStatusService.publish("started", threadId, name, "New message — drafting reply");
         String[] override = RateLimiterService.splitModelOverride(
                 modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
@@ -274,13 +304,19 @@ public class LinkedinChatReplyService {
             throw new IllegalStateException(engine.getProviderId() + " is not configured on /llm-config");
         }
 
+        List<LinkedinReplyRule> replyRules = replyRuleManager.findAll();
+        Map<Long, String> rephrasedGuidance = rephraseGuidance(replyRules, engine, model);
+
         String candidateAnswer = payload.get("candidateAnswer");
-        String fullPrompt = buildPrompt(masterCv, messages, payload.get("instructions"), candidateAnswer);
+        String fullPrompt = buildPrompt(masterCv, messages, payload.get("instructions"), candidateAnswer, replyRules, rephrasedGuidance);
         log.info("LinkedIn chat reply: LLM request ({} chars, {} messages):\n{}", fullPrompt.length(), messages.size(), fullPrompt);
         String response = engine.submitFrom(fullPrompt, model);
         log.info("LinkedIn chat reply: LLM response ({} chars):\n{}", response.length(), response);
 
-        Map<String, Object> parsed = parseReply(response, candidateAnswer != null && !candidateAnswer.isBlank());
+        // Mutable copy — parseReply's Map.of(...) branches are immutable, but recordReadyDraftAndNotify
+        // below writes readyDraftId back into this same map once the draft row exists, so the polling
+        // response the extension reads actually carries it.
+        Map<String, Object> parsed = new HashMap<>(parseReply(response, candidateAnswer != null && !candidateAnswer.isBlank()));
         LinkedinBotLog botLog = botLogManager.create(payload, fullPrompt, response,
                 String.valueOf(parsed.getOrDefault("reply", "")), Boolean.TRUE.equals(parsed.get("confident")),
                 parsed.get("interpretation") == null ? null : String.valueOf(parsed.get("interpretation")));
@@ -311,13 +347,22 @@ public class LinkedinChatReplyService {
         }
         try {
             String resolvesDraftId = payload.get("resolvesDraftId");
-            // The candidate-answer path (see #answer on ExtensionApiController) resolves the original
-            // question row in place — "changes shape" like every other state transition on this row —
-            // rather than leaving a stale question behind a brand-new draft.
-            LinkedinReadyDraft draft = resolvesDraftId != null
-                    ? readyDraftManager.resolveQuestion(Long.valueOf(resolvesDraftId), reply).orElse(null)
-                    : readyDraftManager.create(payload.get("threadId"), payload.get("threadUrl"),
-                            payload.get("contactName"), payload.get("folder"), reply, true);
+            LinkedinReadyDraft draft;
+            if (resolvesDraftId != null) {
+                Long questionId = Long.valueOf(resolvesDraftId);
+                // Captured before resolving: resolveQuestion() nulls out interpretation as part of the
+                // question -> draft state change, so it has to be read from the still-a-question row.
+                String situation = readyDraftManager.findById(questionId)
+                        .map(LinkedinReadyDraft::getInterpretation).orElse(null);
+                // The candidate-answer path (see #answer on ExtensionApiController) resolves the original
+                // question row in place — "changes shape" like every other state transition on this row —
+                // rather than leaving a stale question behind a brand-new draft.
+                draft = readyDraftManager.resolveQuestion(questionId, reply).orElse(null);
+                learnReplyRule(situation, payload.get("candidateAnswer"));
+            } else {
+                draft = readyDraftManager.create(payload.get("threadId"), payload.get("threadUrl"),
+                        payload.get("contactName"), payload.get("folder"), reply, true);
+            }
             if (draft == null) {
                 return; // question already resolved or gone — nothing left to notify about
             }
@@ -327,6 +372,21 @@ public class LinkedinChatReplyService {
         } catch (Exception e) {
             log.error("Failed to record ready LinkedIn draft / send push notification", e);
         }
+    }
+
+    /**
+     * A previously-asked question (the model's own one-sentence {@code interpretation} of what the
+     * recruiter was actually asking) just got answered by the candidate — folding that pair into
+     * "known response policies" means the *next* time a similarly-shaped question comes up, the model
+     * can answer it straight from {@link #replyRuleManager}'s rules instead of asking again. Best-effort:
+     * one rule per resolved question, no dedup against similar existing situations — the candidate can
+     * always merge/edit/delete on {@code /prompts}' "LinkedIn Chat Reply" tab, same as a manually-added rule.
+     */
+    private void learnReplyRule(String situation, String candidateAnswer) {
+        if (situation == null || situation.isBlank() || candidateAnswer == null || candidateAnswer.isBlank()) {
+            return;
+        }
+        replyRuleManager.create(situation, candidateAnswer, null);
     }
 
     /**
@@ -353,7 +413,8 @@ public class LinkedinChatReplyService {
         }
     }
 
-    private String buildPrompt(String masterCv, List<Map<String, String>> messages, String instructions, String candidateAnswer) {
+    private String buildPrompt(String masterCv, List<Map<String, String>> messages, String instructions, String candidateAnswer,
+                                List<LinkedinReplyRule> replyRules, Map<Long, String> rephrasedGuidance) {
         String prompt = jsPropertyManager.findById(PROMPT_KEY).map(JsProperty::getValue)
                 .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getLinkedinChatReplyPrompt());
         StringBuilder transcript = new StringBuilder();
@@ -365,7 +426,7 @@ public class LinkedinChatReplyService {
                 .append("\n\n").append(PromptSafety.INJECTION_GUARD)
                 .append("\n\nMASTER CV:\n").append(masterCv)
                 .append("\n\nCONVERSATION SO FAR (oldest first):\n").append(PromptSafety.wrapUntrusted(transcript.toString().trim()));
-        appendReplyRules(sb);
+        appendReplyRules(sb, replyRules, rephrasedGuidance);
         if (instructions != null && !instructions.isBlank()) {
             sb.append("\n\nADDITIONAL STEERING FROM THE CANDIDATE FOR THIS REPLY: ").append(instructions);
         }
@@ -406,14 +467,15 @@ public class LinkedinChatReplyService {
      * Folds every candidate-curated {@link LinkedinReplyRule} into one policy list appended to the
      * prompt — each row is a recurring recruiter situation (e.g. "asks for a phone number to keep
      * talking off-platform") paired with how the candidate actually wants it handled, in their own
-     * words. The model is told to match a rule by its meaning, not by literal wording (the recruiter
-     * will never phrase it exactly like the stored {@code situation}), and to phrase the reply fresh
-     * each time rather than reuse the same sentence verbatim, so repeated occurrences of the same
-     * situation across different conversations don't read as a copy-pasted canned line. A candidate
-     * with no rules saved yet sees no change to the prompt at all.
+     * words. The GUIDANCE text used here is the freshly {@link #rephraseGuidance rephrased} version
+     * when available ({@code rephrasedGuidance}), falling back to the rule's raw stored guidance
+     * otherwise. The model is still told to match a rule by its meaning, not by literal wording (the
+     * recruiter will never phrase it exactly like the stored {@code situation}), and to phrase the
+     * reply naturally rather than reuse the exact GUIDANCE sentence verbatim, so repeated occurrences
+     * of the same situation across different conversations don't read as a copy-pasted canned line. A
+     * candidate with no rules saved yet sees no change to the prompt at all.
      */
-    private void appendReplyRules(StringBuilder sb) {
-        List<LinkedinReplyRule> rules = replyRuleManager.findAll();
+    private void appendReplyRules(StringBuilder sb, List<LinkedinReplyRule> rules, Map<Long, String> rephrasedGuidance) {
         if (rules.isEmpty()) {
             return;
         }
@@ -422,12 +484,77 @@ public class LinkedinChatReplyService {
                 + "recruiter is doing or asking (match it by meaning/intent, not literal wording — the actual "
                 + "message will rarely use the same words), and GUIDANCE describes what the candidate wants "
                 + "conveyed in that case. If the current message matches a SITUATION, base your reply on that "
-                + "GUIDANCE's meaning, but phrase it naturally and freshly in your own words each time — do not "
-                + "repeat the exact same sentence verbatim across different replies, so it doesn't read as a "
-                + "canned, copy-pasted line:");
+                + "GUIDANCE's meaning, but phrase it naturally in your own words — do not repeat the GUIDANCE "
+                + "sentence verbatim, so it doesn't read as a canned, copy-pasted line:");
         for (LinkedinReplyRule rule : rules) {
+            String guidance = rephrasedGuidance.getOrDefault(rule.getId(), rule.getGuidance());
             sb.append("\n- SITUATION: ").append(rule.getSituation())
-              .append(" | GUIDANCE: ").append(rule.getGuidance());
+              .append(" | GUIDANCE: ").append(guidance);
+        }
+    }
+
+    /**
+     * Dedicated LLM pass that rephrases every {@link LinkedinReplyRule#getGuidance()} into fresh
+     * wording in that rule's {@link LinkedinReplyRule#getTone()} before it's folded into the main
+     * reply-drafting prompt (see {@link #appendReplyRules}) — run on every draft, so the exact wording
+     * offered to the drafting model varies call to call instead of staying fixed to whatever the
+     * candidate originally typed in the GUIDANCE box, which is what actually keeps replies from
+     * reading as repeated canned lines across conversations.
+     *
+     * <p>Uses {@link #REPHRASE_MODEL_OVERRIDE_KEY} if set (typically a local Ollama model — cheap and
+     * fast enough to run on every draft), otherwise falls back to the same {@code draftEngine}/{@code
+     * draftModel} already resolved for the main call. One batched call for all rules rather than one
+     * per rule. Returns an empty map (callers fall back to each rule's raw stored guidance) if the
+     * rules list is empty, the resolved engine isn't configured, or the call/parse fails for any
+     * reason — a rephrase failure must never block drafting the actual reply.
+     */
+    private Map<Long, String> rephraseGuidance(List<LinkedinReplyRule> rules, LLMAbstractEngine draftEngine, String draftModel) {
+        if (rules.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            String[] override = RateLimiterService.splitModelOverride(
+                    modelOverrideManager.findValueByKey(REPHRASE_MODEL_OVERRIDE_KEY).orElse(""));
+            LLMAbstractEngine engine = override[0].isEmpty() ? draftEngine : rateLimiterService.getEngine(LlmProvider.valueOf(override[0]));
+            String model = override[0].isEmpty() ? draftModel : override[1];
+            if (!engine.isConfigured()) {
+                log.warn("LinkedIn chat reply rephrase: {} is not configured, using raw guidance", engine.getProviderId());
+                return Map.of();
+            }
+
+            StringBuilder prompt = new StringBuilder(
+                    "Rephrase each GUIDANCE item below into fresh wording, in the given TONE when one is given, "
+                    + "while preserving its exact meaning/intent — do not add, remove, or change any information. "
+                    + "Vary the phrasing and word choice each time so it doesn't read as a fixed, repeated canned "
+                    + "line. Respond ONLY with a valid JSON array of strings (no code fences, no commentary), "
+                    + "exactly " + rules.size() + " item(s), one rephrased GUIDANCE per item, in the same order as "
+                    + "the input below.\n\nITEMS:");
+            int i = 1;
+            for (LinkedinReplyRule rule : rules) {
+                prompt.append("\n").append(i++).append(". GUIDANCE: ").append(rule.getGuidance());
+                if (rule.getTone() != null && !rule.getTone().isBlank()) {
+                    prompt.append(" | TONE: ").append(rule.getTone());
+                }
+            }
+
+            String response = engine.submitFrom(prompt.toString(), model);
+            JsonNode root = objectMapper.readTree(stripCodeFence(response));
+            if (!root.isArray() || root.size() != rules.size()) {
+                log.warn("LinkedIn chat reply rephrase: expected a {}-item JSON array, got {} — using raw guidance",
+                        rules.size(), root.isArray() ? root.size() + " items" : "non-array response");
+                return Map.of();
+            }
+            Map<Long, String> result = new HashMap<>();
+            for (int idx = 0; idx < rules.size(); idx++) {
+                String rephrased = root.get(idx).asText("").trim();
+                if (!rephrased.isEmpty()) {
+                    result.put(rules.get(idx).getId(), rephrased);
+                }
+            }
+            return result;
+        } catch (Exception e) {
+            log.warn("LinkedIn chat reply rephrase: pass failed, using raw guidance: {}", e.getMessage());
+            return Map.of();
         }
     }
 

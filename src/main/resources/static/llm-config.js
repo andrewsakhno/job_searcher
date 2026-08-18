@@ -51,41 +51,6 @@ const llmQueueStopClearBtn = document.getElementById('llmQueueStopClearBtn');
 
 const providerConfigCard = document.getElementById('providerConfigCard');
 const rateLimitCard = document.getElementById('rateLimitCard');
-const modelOverrideCard = document.getElementById('modelOverrideCard');
-const modelOverrideTitle = document.getElementById('modelOverrideTitle');
-const modelOverrideSelect = document.getElementById('modelOverrideSelect');
-const saveModelOverrideBtn = document.getElementById('saveModelOverrideBtn');
-const saveModelOverrideSpinner = document.getElementById('saveModelOverrideSpinner');
-const saveModelOverrideMsg = document.getElementById('saveModelOverrideMsg');
-const cascadeSliderWrap = document.getElementById('cascadeSliderWrap');
-const cascadeSlider = document.getElementById('cascadeSlider');
-const cascadeSliderTicks = document.getElementById('cascadeSliderTicks');
-const cascadeSliderModelName = document.getElementById('cascadeSliderModelName');
-const paidOnlyWrap = document.getElementById('paidOnlyWrap');
-const paidOnlyCheckbox = document.getElementById('paidOnlyCheckbox');
-const useRagWrap = document.getElementById('useRagWrap');
-const useRagCheckbox = document.getElementById('useRagCheckbox');
-
-// Human labels for the model-override request types (data-provider values = RateLimiterService.RequestType enum names).
-const REQUEST_TYPE_LABELS = {
-    CV_MATCH: 'Vacancy score',
-    CV_MATCH_MANUAL: 'Vacancy score (manual paste)',
-    CV_GENERATE: 'CV Generate',
-    COVER_LETTER_GENERATE: 'Cover Letter',
-    EMAIL_CLASSIFY: 'Email Classify',
-    TRANSLATE: 'Translate',
-    KB_DIALOGUE: 'KB Dialogue',
-    KB_COMBINE: 'KB Combine',
-    LINKEDIN_CHAT_REPLY: 'LinkedIn Chat Reply',
-    LINKEDIN_CV_INTENT_CLASSIFY: 'LinkedIn CV Intent',
-    BROWSER_AGENT_STEP: 'Browser Agent',
-    LINKEDIN_CONTACT_SUMMARY: 'LinkedIn Contact Summary',
-    SUMMARIZE_FB_POST: 'FB Summarize',
-    RELEVANCE_FB_POST: 'FB Relevance',
-};
-const MODEL_OVERRIDE_TYPES = Object.keys(REQUEST_TYPE_LABELS);
-// optgroup headings for the provider each model belongs to (values from the {provider, model} pairs).
-const PROVIDER_OPTGROUP_LABELS = { GEMINI: 'Gemini', OLLAMA: 'Ollama (local)' };
 
 let currentProvider = 'GEMINI';
 let activeProvider = 'GEMINI';
@@ -108,9 +73,6 @@ function geminiVerifyUrl() {
 
 // Cascade order (heaviest first, lightest last) = the order models were checked in, tracked separately from DOM order.
 let selectedModelOrder = [];
-
-// Active-provider cascade (heaviest -> lightest) for the model-override slider — only populated on the CV_MATCH tab.
-let cascadeModels = [];
 
 function formatEta(seconds) {
     if (seconds <= 0) return 'now';
@@ -173,19 +135,8 @@ function switchTab(provider) {
     geminiTierButtons.forEach(btn => btn.classList.toggle('active', btn.dataset.tier === 'paid'));
     tabButtons.forEach(btn => btn.classList.toggle('active', btn.dataset.provider === provider));
 
-    if (MODEL_OVERRIDE_TYPES.includes(provider)) {
-        providerConfigCard.classList.add('d-none');
-        rateLimitCard.classList.add('d-none');
-        modelOverrideCard.classList.remove('d-none');
-        geminiTierTabs.classList.add('d-none');
-        geminiTierHint.classList.add('d-none');
-        saveModelOverrideMsg.textContent = '';
-        loadModelOverrideConfig(provider);
-        return;
-    }
     providerConfigCard.classList.remove('d-none');
     rateLimitCard.classList.remove('d-none');
-    modelOverrideCard.classList.add('d-none');
     geminiTierTabs.classList.toggle('d-none', provider !== 'GEMINI');
     geminiTierHint.classList.toggle('d-none', provider !== 'GEMINI');
 
@@ -263,83 +214,6 @@ async function loadCurrentConfig() {
     backoffReasonWrap.classList.toggle('d-none', !data.backoffReason);
     activeBadge.classList.toggle('d-none', !data.isActive);
     makeActiveBtn.classList.toggle('d-none', data.isActive);
-}
-
-// Renders the breakpoint slider for the active provider's cascade (heaviest -> lightest).
-function renderCascadeSlider(models) {
-    cascadeModels = models;
-    cascadeSliderTicks.innerHTML = models.map((_, i) => `<option value="${i}"></option>`).join('');
-    cascadeSlider.max = String(Math.max(models.length - 1, 0));
-    cascadeSlider.value = '0';
-    cascadeSliderModelName.textContent = models[0] || '—';
-}
-
-// Slider is only shown on the CV_MATCH tab, and only while the override is left at "default cascade".
-function updateCascadeSliderVisibility() {
-    const show = currentProvider === 'CV_MATCH' && modelOverrideSelect.value === '' && cascadeModels.length > 0;
-    cascadeSliderWrap.classList.toggle('d-none', !show);
-}
-
-cascadeSlider.addEventListener('input', () => {
-    cascadeSliderModelName.textContent = cascadeModels[Number(cascadeSlider.value)] || '—';
-});
-
-modelOverrideSelect.addEventListener('change', updateCascadeSliderVisibility);
-
-async function loadModelOverrideConfig(type) {
-    modelOverrideTitle.textContent = `Model override — ${REQUEST_TYPE_LABELS[type] || type}`;
-    const resp = await apiFetch(`/api/llm-config/model-override/${type}`);
-    const data = await resp.json();
-
-    // models is the UNION of both providers' configured models, each tagged {provider, model}. For GEMINI
-    // the server already dedupes free/paid down to one entry per model name (the override picks a MODEL,
-    // not a tier — see LlmConfigController#getModelOverride) and flags `mismatched` when a name is only
-    // configured in one of the two tiers. Group by provider (preserving first-seen order) into <optgroup>s.
-    // Encode provider+model into the option value as `provider|model`; split on the FIRST '|' when reading
-    // back (Ollama names contain ':', and could contain '|'? — first-pipe split keeps the model intact
-    // regardless of what's after it).
-    const models = data.models || [];
-    const groups = new Map();
-    for (const m of models) {
-        if (!groups.has(m.provider)) groups.set(m.provider, []);
-        groups.get(m.provider).push(m);
-    }
-    let html = '<option value="">По умолчанию (обычный каскад)</option>';
-    for (const [provider, entries] of groups) {
-        const label = PROVIDER_OPTGROUP_LABELS[provider] || provider;
-        html += `<optgroup label="${label}">`;
-        html += entries.map(e => {
-            const mismatched = e.mismatched === 'true';
-            const style = mismatched ? ' style="color:red"' : '';
-            const suffix = mismatched ? ' ⚠ нет пары free/paid' : '';
-            return `<option value="${e.provider}|${e.model}"${style}>${e.model}${suffix}</option>`;
-        }).join('');
-        html += '</optgroup>';
-    }
-    modelOverrideSelect.innerHTML = html;
-    modelOverrideSelect.value = (data.selectedProvider && data.selectedModel)
-        ? `${data.selectedProvider}|${data.selectedModel}`
-        : '';
-
-    // The default cascade (no override) steps through the ACTIVE provider's models, heaviest first —
-    // only wire up the slider on CV_MATCH for now, per request. For GEMINI, always trust the server's
-    // geminiCascade (ModelTakerManager, re-derived from gemini-model-pricing.properties on every load)
-    // over the raw stored MODELS_KEY order, since that order can go stale relative to actual pricing.
-    let sliderModels = [];
-    if (type === 'CV_MATCH') {
-        sliderModels = activeProvider === 'GEMINI' ? (data.geminiCascade || []) : (groups.get(activeProvider) || []).map(e => e.model);
-    }
-    renderCascadeSlider(sliderModels);
-    updateCascadeSliderVisibility();
-
-    // "Use only paid model" — LINKEDIN_CHAT_REPLY only (see LinkedinChatReplyService#PAID_ONLY_KEY);
-    // meaningless for every other tab (no per-type free/paid tier concept), so stays hidden there.
-    paidOnlyWrap.classList.toggle('d-none', type !== 'LINKEDIN_CHAT_REPLY');
-    paidOnlyCheckbox.checked = !!data.paidOnly;
-
-    // "Use embedding (RAG)" — CV_MATCH only (see CvMatchService#RAG_ENABLED_KEY).
-    useRagWrap.classList.toggle('d-none', type !== 'CV_MATCH');
-    useRagCheckbox.checked = !!data.useRag;
 }
 
 function renderQuotaExhausted(data) {
@@ -553,43 +427,6 @@ saveRateLimitBtn.addEventListener('click', async () => {
     } finally {
         saveRateLimitBtn.disabled = false;
         saveRateLimitSpinner.classList.add('d-none');
-    }
-});
-
-saveModelOverrideBtn.addEventListener('click', async () => {
-    // currentProvider holds the active request-type string while a model-override tab is shown.
-    const type = currentProvider;
-    const val = modelOverrideSelect.value;
-    // Empty value → clear the override (reset to default cascade). Otherwise split provider|model on FIRST '|'.
-    const pipe = val.indexOf('|');
-    const provider = val ? val.slice(0, pipe) : '';
-    const model = val ? val.slice(pipe + 1) : '';
-    const body = { provider, model };
-    if (type === 'LINKEDIN_CHAT_REPLY') {
-        body.paidOnly = String(paidOnlyCheckbox.checked);
-    }
-    if (type === 'CV_MATCH') {
-        body.useRag = String(useRagCheckbox.checked);
-    }
-
-    saveModelOverrideBtn.disabled = true;
-    saveModelOverrideSpinner.classList.remove('d-none');
-    saveModelOverrideMsg.textContent = '';
-    try {
-        const resp = await apiFetch(`/api/llm-config/model-override/${type}`, {
-            method: 'PUT',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify(body)
-        });
-        if (!resp.ok) throw new Error('Status ' + resp.status);
-        saveModelOverrideMsg.className = 'small mt-2 text-success';
-        saveModelOverrideMsg.textContent = 'Saved';
-    } catch (err) {
-        saveModelOverrideMsg.className = 'small mt-2 text-danger';
-        saveModelOverrideMsg.textContent = 'Failed to save: ' + err.message;
-    } finally {
-        saveModelOverrideBtn.disabled = false;
-        saveModelOverrideSpinner.classList.add('d-none');
     }
 });
 

@@ -53,6 +53,13 @@ public class SyncResponse {
      * FCM push that usually triggers it.
      */
     private List<LinkedinReadyDraftDto> linkedinNotifications;
+    /**
+     * Recent Facebook group posts (see {@code FacebookPostManager#findRecent}, same recency window
+     * as {@code SyncService#buildFacebookPosts}), newest first — full current snapshot of that
+     * window on every sync, not a delta, mirroring {@link #emailMatches}: read-only, no per-item
+     * state to preserve, so Android just replaces its local mirror wholesale.
+     */
+    private List<FacebookPostDto> facebookPosts;
 
     public SyncResponse(String syncedAt, List<VacancyDto> vacancies, List<String> removedJobIds,
                         List<FilterEntryDto> filterEntries, List<NoteDto> notes,
@@ -61,7 +68,7 @@ public class SyncResponse {
                         List<EmailMatchDto> emailMatches, String geminiApiKey, List<String> geminiModels,
                         String geminiFreeApiKey, List<String> geminiFreeModels,
                         String kbDialoguePrompt, String kbQuizPrompt, List<KnowledgeBankEntryDto> knowledgeBankDrafts,
-                        List<LinkedinReadyDraftDto> linkedinNotifications) {
+                        List<LinkedinReadyDraftDto> linkedinNotifications, List<FacebookPostDto> facebookPosts) {
         this.syncedAt = syncedAt;
         this.vacancies = vacancies;
         this.removedJobIds = removedJobIds;
@@ -81,6 +88,7 @@ public class SyncResponse {
         this.kbQuizPrompt = kbQuizPrompt;
         this.knowledgeBankDrafts = knowledgeBankDrafts;
         this.linkedinNotifications = linkedinNotifications;
+        this.facebookPosts = facebookPosts;
     }
 
     public String getSyncedAt() { return syncedAt; }
@@ -102,4 +110,5 @@ public class SyncResponse {
     public String getKbQuizPrompt() { return kbQuizPrompt; }
     public List<KnowledgeBankEntryDto> getKnowledgeBankDrafts() { return knowledgeBankDrafts; }
     public List<LinkedinReadyDraftDto> getLinkedinNotifications() { return linkedinNotifications; }
+    public List<FacebookPostDto> getFacebookPosts() { return facebookPosts; }
 }

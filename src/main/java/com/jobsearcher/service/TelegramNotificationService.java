@@ -24,14 +24,6 @@ public class TelegramNotificationService {
     }
 
     public void sendJobNotification(JobPosting job) {
-        String token = properties.getTelegram().getToken();
-        String chatId = properties.getTelegram().getChatId();
-
-        if (token.isBlank() || chatId.isBlank()) {
-            log.debug("Telegram not configured, skipping notification for: {}", job.getTitle());
-            return;
-        }
-
         String text = String.format(
                 "<b>%s</b>\n" +
                 "Company: %s\n" +
@@ -45,6 +37,22 @@ public class TelegramNotificationService {
                 job.getUrl(),
                 escape(job.getSource())
         );
+        sendText(text, "job '" + job.getTitle() + "'");
+    }
+
+    /** Plain-text/HTML alert not tied to a {@link JobPosting} — e.g. {@code DatabaseIntegrityCheckService}'s corruption alerts. */
+    public void sendAlert(String text) {
+        sendText(text, "alert");
+    }
+
+    private void sendText(String text, String logLabel) {
+        String token = properties.getTelegram().getToken();
+        String chatId = properties.getTelegram().getChatId();
+
+        if (token.isBlank() || chatId.isBlank()) {
+            log.debug("Telegram not configured, skipping notification for: {}", logLabel);
+            return;
+        }
 
         String url = "https://api.telegram.org/bot" + token + "/sendMessage";
 
@@ -57,7 +65,7 @@ public class TelegramNotificationService {
         try {
             restTemplate.postForObject(url, body, String.class);
         } catch (Exception e) {
-            log.error("Failed to send Telegram notification for '{}': {}", job.getTitle(), e.getMessage());
+            log.error("Failed to send Telegram notification for {}: {}", logLabel, e.getMessage());
         }
     }
 

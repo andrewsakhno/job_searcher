@@ -5,6 +5,7 @@ import android.util.Log;
 
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.EmailMatchEntity;
+import com.jobsearcher.android.db.entity.FacebookPostEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
 import com.jobsearcher.android.db.entity.LinkedinNotificationEntity;
@@ -12,6 +13,7 @@ import com.jobsearcher.android.db.entity.NoteEntity;
 import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.network.model.EmailMatchDto;
+import com.jobsearcher.android.network.model.FacebookPostDto;
 import com.jobsearcher.android.network.model.FilterEntryDto;
 import com.jobsearcher.android.network.model.KnowledgeBankEntryDto;
 import com.jobsearcher.android.network.model.KnowledgeBankInterviewDto;
@@ -556,6 +558,33 @@ public class SyncManager {
                 resp.kbDialoguePrompt, resp.kbQuizPrompt);
         applyKnowledgeBankDrafts(db, resp.knowledgeBankDrafts);
         applyLinkedinNotifications(db, resp.linkedinNotifications);
+        applyFacebookPosts(db, resp.facebookPosts);
+    }
+
+    /**
+     * Full webapp-authoritative snapshot of the recent-posts window, deleteAll+insertAll like email
+     * matches — read-only, no local per-item state to preserve, so no diffing needed.
+     */
+    private void applyFacebookPosts(AppDatabase db, List<FacebookPostDto> posts) {
+        if (posts == null) return;
+        List<FacebookPostEntity> entities = new ArrayList<>();
+        for (FacebookPostDto dto : posts) {
+            FacebookPostEntity e = new FacebookPostEntity();
+            e.id = dto.id != null ? dto.id : 0L;
+            e.groupName = dto.groupName;
+            e.groupUrl = dto.groupUrl;
+            e.author = dto.author;
+            e.authorUrl = dto.authorUrl;
+            e.text = dto.text;
+            e.postUrl = dto.postUrl;
+            e.postedAtText = dto.postedAtText;
+            e.scrapedAt = dto.scrapedAt;
+            entities.add(e);
+        }
+        db.runInTransaction(() -> {
+            db.facebookPostDao().deleteAll();
+            db.facebookPostDao().insertAll(entities);
+        });
     }
 
     /**

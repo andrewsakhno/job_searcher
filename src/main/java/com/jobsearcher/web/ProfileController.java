@@ -1,6 +1,7 @@
 package com.jobsearcher.web;
 
 import com.jobsearcher.config.DefaultValuesConfig;
+import com.jobsearcher.manager.CandidateSkillManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.KnowledgeBankManager;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.List;
 import java.util.Map;
 
 @Controller
@@ -27,24 +29,26 @@ public class ProfileController {
     private static final Logger log = LoggerFactory.getLogger(ProfileController.class);
 
     private static final String PROFILE_TEXT_KEY = "candidate_profile_text";
-    private static final String SKILLS_KEY = "candidate_skills";
 
     private final JsPropertyManager jsPropertyManager;
     private final JobPostingManager jobPostingManager;
     private final KnowledgeBankManager knowledgeBankManager;
     private final SkillGapService skillGapService;
     private final DefaultValuesConfig defaultValuesConfig;
+    private final CandidateSkillManager candidateSkillManager;
 
     public ProfileController(JsPropertyManager jsPropertyManager,
                               JobPostingManager jobPostingManager,
                               KnowledgeBankManager knowledgeBankManager,
                               SkillGapService skillGapService,
-                              DefaultValuesConfig defaultValuesConfig) {
+                              DefaultValuesConfig defaultValuesConfig,
+                              CandidateSkillManager candidateSkillManager) {
         this.jsPropertyManager = jsPropertyManager;
         this.jobPostingManager = jobPostingManager;
         this.knowledgeBankManager = knowledgeBankManager;
         this.skillGapService = skillGapService;
         this.defaultValuesConfig = defaultValuesConfig;
+        this.candidateSkillManager = candidateSkillManager;
     }
 
     @GetMapping("/profile")
@@ -55,16 +59,12 @@ public class ProfileController {
     @GetMapping("/api/profile")
     public ResponseEntity<?> getProfile() {
         String profileText = jsPropertyManager.findById(PROFILE_TEXT_KEY).map(JsProperty::getValue).orElse("");
-        String skills = jsPropertyManager.findById(SKILLS_KEY).map(JsProperty::getValue).orElse("");
-        return ResponseEntity.ok(Map.of("profileText", profileText, "skills", skills));
+        return ResponseEntity.ok(Map.of("profileText", profileText));
     }
 
     @PutMapping("/api/profile")
     public ResponseEntity<Void> saveProfile(@RequestBody Map<String, String> body) {
         jsPropertyManager.save(new JsProperty(PROFILE_TEXT_KEY, body.getOrDefault("profileText", "")));
-        if (body.containsKey("skills")) {
-            jsPropertyManager.save(new JsProperty(SKILLS_KEY, body.get("skills")));
-        }
         return ResponseEntity.noContent().build();
     }
 
@@ -102,7 +102,7 @@ public class ProfileController {
 
     @GetMapping("/api/skills/gap")
     public ResponseEntity<?> getSkillGap() {
-        String skills = jsPropertyManager.findById(SKILLS_KEY).map(JsProperty::getValue).orElse("");
+        List<String> skills = candidateSkillManager.findAllSkillNames();
         SkillGapService.GapResult result = skillGapService.compute(jobPostingManager.findActiveSkillOccurrences(), skills);
         return ResponseEntity.ok(Map.of("missing", result.missing(), "covered", result.covered()));
     }

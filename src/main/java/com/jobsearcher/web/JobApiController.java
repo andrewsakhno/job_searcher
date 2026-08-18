@@ -104,7 +104,7 @@ public class JobApiController {
         FilterStateManager.AllFilterStates preferredFilters = filterStateManager.loadAll();
         for (JobPosting job : newlySavedJobs) {
             if (preferredMatchService.matchesAnyPreferred(job, preferredFilters)) {
-                cvMatchService.enqueue(job.getJobId());
+                cvMatchService.enqueue(job.getJobId(), "webapp:JobApiController#autoEnqueueMatchingScore (new scraped vacancy matched a preferred filter, \"parse score\" auto-scoring)");
             }
         }
     }

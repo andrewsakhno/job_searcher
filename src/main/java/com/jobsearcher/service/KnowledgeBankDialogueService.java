@@ -125,6 +125,7 @@ public class KnowledgeBankDialogueService {
         payload.put("entryId", String.valueOf(entryId));
         if (answer != null) payload.put("answer", answer);
         payload.put("skipped", String.valueOf(skipped));
+        payload.put("source", "webapp:KnowledgeBankDialogueService#enqueueTurn (Knowledge Bank interactive Q&A dialogue)");
         String[] override = RateLimiterService.splitModelOverride(
                 modelOverrideManager.findValueByKey(MODEL_OVERRIDE_KEY).orElse(""));
         if (!override[0].isEmpty()) {

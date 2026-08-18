@@ -112,6 +112,7 @@ public class CoverLetterGenerationService {
         Map<String, String> payload = new HashMap<>();
         payload.put("jobId", jobId);
         payload.put("language", language);
+        payload.put("source", "webapp:CoverLetterGenerationService#enqueue (per-vacancy Generate cover letter button)");
         putOverride(payload);
         return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.COVER_LETTER_GENERATE, payload);
     }
@@ -128,6 +129,7 @@ public class CoverLetterGenerationService {
         Map<String, String> payload = new HashMap<>();
         payload.put("description", description);
         payload.put("language", language);
+        payload.put("source", "webapp:CoverLetterGenerationService#enqueueManual (manual pasted-vacancy cover letter modal)");
         putOverride(payload);
         return rateLimiterService.enqueuePersisted(RateLimiterService.RequestType.COVER_LETTER_GENERATE, payload);
     }

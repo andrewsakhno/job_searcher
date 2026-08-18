@@ -40,6 +40,7 @@
       <button id="agentStopBtn" style="display:none">Stop</button>
     </div>
     <div class="status">Once you click Start for a contact, it's remembered — replies keep drafting automatically without pressing Start again, and auto-send unless "Manual" is selected above.</div>
+    <div id="agentLlmPendingStatus" class="status" style="display:none">Request to LLM was sent — waiting for response…</div>
     <div id="agentStatus" class="status"></div>
     <div id="agentConfirmWrap" class="agent-confirm" style="display:none">
       <div id="agentConfirmText"></div>
@@ -77,6 +78,23 @@
       <button id="linkedinIntervalSaveBtn">Save</button>
     </div>
     <div id="linkedinIntervalStatus" class="status"></div>
+  </div>
+
+  <div id="linkedinPendingQuestionsPanel" class="linkedin-panel" style="display:none">
+    <div class="group-title">Waiting for your answer</div>
+    <div id="linkedinPendingQuestionsList"></div>
+  </div>
+
+  <div id="facebookPanel" class="linkedin-panel" style="display:none">
+    <div class="group-title">Facebook Groups</div>
+    <button id="facebookScrapeBtn" class="apply-btn">Scrape posts on this page</button>
+    <div class="status">Open a group's feed, or the aggregated groups feed (facebook.com/groups/feed/) to scrape every group at once, then click above. Collects raw posts only, no filtering yet.</div>
+    <div id="facebookStatus" class="status"></div>
+    <hr>
+    <button id="facebookCollectAllBtn" class="apply-btn">Collect all my groups</button>
+    <button id="facebookCollectStopBtn" class="apply-btn" style="display:none">Stop</button>
+    <div class="status">Navigates this tab through facebook.com/groups/joins/ then every group in it (up to 25), scrolling to load recent posts. Stays foreground the whole time — only starts when you click, never on a timer.</div>
+    <div id="facebookCollectStatus" class="status"></div>
   </div>
 
   <div class="row" style="display:none">

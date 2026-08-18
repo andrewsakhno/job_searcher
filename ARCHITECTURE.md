@@ -5,7 +5,7 @@ This repo has three subprojects, each with its own `ARCHITECTURE.md`:
 | Subproject | Location | File | What it covers |
 |---|---|---|---|
 | webapp | repo root (`src/`, `pom.xml`) | `ARCHITECTURE_WEBAPP.md` | Java/Spring Boot backend, PostgreSQL, Thymeleaf frontend, REST APIs, LLM queue, Knowledge Bank, prompts |
-| chrome-extension | `chrome-extension/` | `chrome-extension/ARCHITECTURE.md` | Manifest V3 side panel/content script, LinkedIn Assistant & Browser Agent feature end-to-end |
+| chrome-extension | `chrome-extension/` | `chrome-extension/ARCHITECTURE.md` | Manifest V3 side panel/content script, LinkedIn Assistant & Browser Agent feature end-to-end, Facebook group post collector |
 | android | `android/` | `android/ARCHITECTURE.md` | Native Android app, sync API client, offline AI Assistant, LinkedIn Notifications |
 
 > **AI RULE:** This index has no subsystem detail — do not stop here. Load exactly the subproject file(s) relevant to the current task:

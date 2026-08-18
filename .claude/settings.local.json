@@ -431,7 +431,15 @@
       "Bash(./mvnw.cmd -q compile)",
       "Bash(mvn -q -o compile)",
       "mcp__idea__get_file_problems",
-      "mcp__idea__build_project"
+      "mcp__idea__build_project",
+      "PowerShell(wsl -d Debian -- bash -lc \"cd /mnt/c/Users/asakh/IdeaProjects/job_searcher && docker compose build app 2>&1 | tail -n 150\")",
+      "PowerShell(wsl -d Debian -- bash -lc \"cd /mnt/c/Users/asakh/IdeaProjects/job_searcher && docker compose up -d app 2>&1\")",
+      "PowerShell(Start-Sleep -Seconds 8; wsl -d Debian -- bash -lc \"curl -s -o /dev/null -w 'health=%{http_code}\\\\n' http://localhost:8080/actuator/health && curl -s -o /dev/null -w 'fbgroups=%{http_code}\\\\n' http://localhost:8080/fbgroups && docker logs jobsearcher-app --tail 40\")",
+      "PowerShell(wsl -d Debian -- bash -lc \"curl -s -X POST http://localhost:8080/api/extension/facebook/posts -H 'Content-Type: application/json' -d @/tmp/fb_test.json; echo; curl -s http://localhost:8080/fbgroups | grep -o 'Test Group' ; curl -s http://localhost:8080/fbgroups | grep -o 'backend developer'\")",
+      "PowerShell(wsl -d Debian -- bash -lc \"docker exec jobsearcher-db psql -U jobsearcher -d jobsearcher -c \\\\\"DELETE FROM facebook_posts WHERE external_post_id = '123456789';\\\\\"\")",
+      "PowerShell(wsl -d Debian -- bash -lc 'docker exec jobsearcher-db psql -U jobsearcher -d jobsearcher -c \"DELETE FROM facebook_posts WHERE external_post_id = '\"'\"'123456789'\"'\"';\"')",
+      "Bash(command -v mvn)",
+      "Bash(command -v javac)"
     ]
   },
   "enabledMcpjsonServers": [

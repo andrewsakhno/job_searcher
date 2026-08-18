@@ -17,6 +17,7 @@ import com.jobsearcher.service.LinkedinChatReplyService;
 import com.jobsearcher.service.LinkedinContactSummaryService;
 import com.jobsearcher.service.LinkedinCvIntentClassifierService;
 import com.jobsearcher.service.RateLimiterService;
+import com.jobsearcher.service.SkillExtractionService;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LLMGeminiEngine;
 import com.jobsearcher.service.llm.LLMOllamaEngine;
@@ -291,15 +292,18 @@ public class LlmConfigController {
             Map.entry(RateLimiterService.RequestType.SUMMARIZE_FB_POST, FacebookPostSummaryService.MODEL_OVERRIDE_KEY),
             Map.entry(RateLimiterService.RequestType.RELEVANCE_FB_POST, FacebookPostRelevanceService.MODEL_OVERRIDE_KEY),
             Map.entry(RateLimiterService.RequestType.BROWSER_AGENT_STEP, BrowserAgentService.MODEL_OVERRIDE_KEY),
-            Map.entry(RateLimiterService.RequestType.LINKEDIN_CONTACT_SUMMARY, LinkedinContactSummaryService.MODEL_OVERRIDE_KEY)
+            Map.entry(RateLimiterService.RequestType.LINKEDIN_CONTACT_SUMMARY, LinkedinContactSummaryService.MODEL_OVERRIDE_KEY),
+            Map.entry(RateLimiterService.RequestType.SKILL_EXTRACT, SkillExtractionService.MODEL_OVERRIDE_KEY)
     );
 
     /**
      * Per-request-type model override — a dropdown combining BOTH providers' already-configured models
-     * (unlike the active-provider engine used by default), letting each of the five generating/classifying
-     * request types pin its own provider+model independent of the global active-provider toggle on
-     * `/vacancies`. Falls back to that type's normal default (active engine, heaviest- or lightest-first
-     * cascade depending on the type) if blank or no longer valid. VERIFY_KEY has no override (400).
+     * (unlike the active-provider engine used by default), letting each generating/classifying request
+     * type pin its own provider+model independent of the global active-provider toggle on `/vacancies`.
+     * Falls back to that type's normal default (active engine, heaviest- or lightest-first cascade
+     * depending on the type) if blank or no longer valid. VERIFY_KEY has no override (400). Consumed
+     * from `/prompts` (one widget per prompt-owning request type, `model-override-widget.js`) rather
+     * than from this controller's own `/llm-config` page — this endpoint itself is UI-agnostic.
      */
     @GetMapping("/api/llm-config/model-override/{type}")
     @ResponseBody

@@ -42,6 +42,23 @@ public class LinkedinChatMessage {
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
+    /**
+     * POC: filled asynchronously by {@code LinkedinCvIntentClassifierService} shortly after this row is
+     * inserted (fire-and-forget from {@code ExtensionApiController#appendLinkedinChatHistory}, "them"
+     * messages only) — null until classified, never recomputed once set. Whether the contact appears to
+     * be asking the candidate to send/share their CV.
+     */
+    @Column(name = "cv_requested")
+    private Boolean cvRequested;
+
+    /**
+     * Set alongside {@link #cvRequested} when true — the job description text the classifier located
+     * anywhere in the transcript up to and including this message (may be a different message than this
+     * one, or absent even when {@link #cvRequested} is true).
+     */
+    @Column(name = "job_description_extract", columnDefinition = "TEXT")
+    private String jobDescriptionExtract;
+
     protected LinkedinChatMessage() {}
 
     public LinkedinChatMessage(String threadId, int position, String sender, String text) {
@@ -63,4 +80,13 @@ public class LinkedinChatMessage {
     public String getText() { return text; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
+
+    public Boolean getCvRequested() { return cvRequested; }
+
+    public String getJobDescriptionExtract() { return jobDescriptionExtract; }
+
+    public void setCvIntentClassification(boolean cvRequested, String jobDescriptionExtract) {
+        this.cvRequested = cvRequested;
+        this.jobDescriptionExtract = jobDescriptionExtract;
+    }
 }

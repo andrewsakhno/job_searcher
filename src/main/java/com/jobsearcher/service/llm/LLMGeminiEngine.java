@@ -3,6 +3,8 @@ package com.jobsearcher.service.llm;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.RateLimiterService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -12,6 +14,7 @@ import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -42,6 +45,8 @@ import java.util.Map;
 @Service
 public class LLMGeminiEngine extends LLMAbstractEngine {
 
+    private static final Logger log = LoggerFactory.getLogger(LLMGeminiEngine.class);
+
     public static final String API_KEY_KEY = "gemini_api_key";
     public static final String MODELS_KEY = "gemini_models";
     /** Full model catalog from the last successful "Verify" (CSV, sorted) — separate from {@link #MODELS_KEY}'s chosen/ordered subset, so the picker can be re-shown without re-verifying. */
@@ -63,6 +68,12 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
     public static final long FREE_DEFAULT_INTERVAL_SECS = 60L;
     public static final String FREE_QUOTA_MAX_ATTEMPTS_KEY = "gemini_free_quota_max_attempts";
     public static final long FREE_DEFAULT_QUOTA_MAX_ATTEMPTS = 10L;
+
+    public static final String EMBEDDING_MODEL_KEY = "gemini_embedding_model";
+    /** {@code text-embedding-004} was retired (embedContent now 404s for it); {@code gemini-embedding-001} is its GA replacement. */
+    public static final String DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001";
+    /** Must match {@code EMBEDDING_DIM} in {@link com.jobsearcher.service.KnowledgeBankEntryEmbeddingService} and {@link com.jobsearcher.service.VacancyScoreCacheService} (both hardcode {@code vector(768)}, sized for the old default and Ollama's {@code nomic-embed-text}). gemini-embedding-001 defaults to 3072 dims, so this is passed explicitly to truncate via MRL. */
+    private static final int EMBEDDING_OUTPUT_DIM = 768;
 
     /**
      * Appended to a paid-tier cascade entry when the same model name is also configured in the free
@@ -195,6 +206,14 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
                 : model;
     }
 
+    /** {@code generateContent}'s {@code generationConfig} object — only the fields {@link SamplingOptions} actually set, so a caller pinning just a temperature doesn't also force an arbitrary seed. */
+    private static Map<String, Object> generationConfigPayload(SamplingOptions options) {
+        Map<String, Object> payload = new HashMap<>();
+        if (options.temperature() != null) payload.put("temperature", options.temperature());
+        if (options.seed() != null) payload.put("seed", options.seed());
+        return payload;
+    }
+
     /** Public mirror of {@link #configuredModels()} — the Android sync endpoint needs the same stripped cascade to call Gemini's {@code generateContent} directly from the phone. */
     public List<String> publicConfiguredModels() {
         return configuredModels();
@@ -208,7 +227,7 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
      */
     @SuppressWarnings("unchecked")
     @Override
-    protected Map<String, Object> callModel(String model, List<ConversationTurn> turns) throws Exception {
+    protected Map<String, Object> callModel(String model, List<ConversationTurn> turns, SamplingOptions options) throws Exception {
         String apiKey = isFreeModel(model) ? currentFreeApiKey() : currentApiKey();
         String url = "https://generativelanguage.googleapis.com/v1beta/models/"
                 + stripTierSuffix(model) + ":generateContent?key=" + apiKey;
@@ -217,19 +236,73 @@ public class LLMGeminiEngine extends LLMAbstractEngine {
                         "role", t.role() == ConversationTurn.Role.MODEL ? "model" : "user",
                         "parts", List.of(Map.of("text", t.text()))))
                 .toList();
-        Map<String, Object> requestBody = Map.of("contents", contents);
+        Map<String, Object> requestBody = options == null
+                ? Map.of("contents", contents)
+                : Map.of("contents", contents, "generationConfig", generationConfigPayload(options));
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         return restTemplate.postForObject(url, new HttpEntity<>(requestBody, headers), Map.class);
     }
 
+    /**
+     * Concatenates every non-thought text part instead of blindly trusting {@code parts[0]} — the
+     * 2.5/3.x model families think by default, and Google can return that internal reasoning as
+     * leading parts marked {@code "thought": true} ahead of the real answer. Reading only the first
+     * part risks returning that raw reasoning trace (garbled, code-switched, unrelated to the prompt —
+     * exactly what showed up as a FB Groups post's "translation") instead of the actual response.
+     * {@code finishReason} is logged (not enforced) so a MAX_TOKENS cutoff mid-thought is visible in
+     * the logs instead of silently handing back an empty or partial answer.
+     */
     @SuppressWarnings("unchecked")
     @Override
     protected String extractText(Map<String, Object> response) {
         var candidates = (List<Map<String, Object>>) response.get("candidates");
-        var content = (Map<String, Object>) candidates.get(0).get("content");
+        var candidate = candidates.get(0);
+        var content = (Map<String, Object>) candidate.get("content");
         var parts = (List<Map<String, Object>>) content.get("parts");
-        return (String) parts.get(0).get("text");
+        String finishReason = String.valueOf(candidate.get("finishReason"));
+        if (!"STOP".equals(finishReason) && !"null".equals(finishReason)) {
+            log.warn("Gemini: candidate finished with reason {} instead of STOP — response may be truncated/incomplete.", finishReason);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map<String, Object> part : parts) {
+            if (Boolean.TRUE.equals(part.get("thought"))) continue;
+            Object text = part.get("text");
+            if (text != null) sb.append(text);
+        }
+        return sb.toString();
+    }
+
+    @Override
+    public String getEmbeddingModelId() {
+        return jsPropertyManager.findById(EMBEDDING_MODEL_KEY).map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(DEFAULT_EMBEDDING_MODEL);
+    }
+
+    /** Prefers the paid key (no free-tier embedding quota is tracked separately) but falls back to the free key when only that one is configured. */
+    @Override
+    @SuppressWarnings("unchecked")
+    public float[] embed(String text) throws Exception {
+        String apiKey = !currentApiKey().isBlank() ? currentApiKey() : currentFreeApiKey();
+        String model = getEmbeddingModelId();
+        String url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":embedContent?key=" + apiKey;
+        Map<String, Object> requestBody = Map.of(
+                "content", Map.of("parts", List.of(Map.of("text", text))),
+                "outputDimensionality", EMBEDDING_OUTPUT_DIM);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        Map<String, Object> response = restTemplate.postForObject(url, new HttpEntity<>(requestBody, headers), Map.class);
+        var embedding = response == null ? null : (Map<String, Object>) response.get("embedding");
+        var values = embedding == null ? null : (List<Double>) embedding.get("values");
+        if (values == null || values.isEmpty()) {
+            throw new IllegalStateException("Gemini returned no embedding for model " + model);
+        }
+        float[] vector = new float[values.size()];
+        for (int i = 0; i < values.size(); i++) {
+            vector[i] = values.get(i).floatValue();
+        }
+        return vector;
     }
 
     /**

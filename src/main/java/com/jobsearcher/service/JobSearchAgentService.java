@@ -233,9 +233,8 @@ public class JobSearchAgentService {
                     }
                     continue;
                 }
-                if (job.getTitle() != null && !job.getTitle().isBlank()
-                        && job.getCompany() != null && !job.getCompany().isBlank()) {
-                    repository.findPrimaryId(job.getTitle(), job.getCompany(), job.getJobId())
+                if (job.getUrl() != null && !job.getUrl().isBlank()) {
+                    repository.findPrimaryId(job.getUrl(), job.getJobId())
                             .ifPresent(job::setDuplicateOf);
                 }
                 try {

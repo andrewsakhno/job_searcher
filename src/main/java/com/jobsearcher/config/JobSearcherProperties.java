@@ -17,6 +17,8 @@ public class JobSearcherProperties {
     private Scrapers scrapers = new Scrapers();
     private Translate translate = new Translate();
     private Sync sync = new Sync();
+    private LinkCheck linkCheck = new LinkCheck();
+    private IntegrityCheck integrityCheck = new IntegrityCheck();
     private Map<String, List<String>> locationNormalization = new LinkedHashMap<>();
 
     public Telegram getTelegram() { return telegram; }
@@ -36,6 +38,12 @@ public class JobSearcherProperties {
 
     public Sync getSync() { return sync; }
     public void setSync(Sync sync) { this.sync = sync; }
+
+    public LinkCheck getLinkCheck() { return linkCheck; }
+    public void setLinkCheck(LinkCheck linkCheck) { this.linkCheck = linkCheck; }
+
+    public IntegrityCheck getIntegrityCheck() { return integrityCheck; }
+    public void setIntegrityCheck(IntegrityCheck integrityCheck) { this.integrityCheck = integrityCheck; }
 
     public Map<String, List<String>> getLocationNormalization() { return locationNormalization; }
     public void setLocationNormalization(Map<String, List<String>> m) { this.locationNormalization = m; }
@@ -163,6 +171,21 @@ public class JobSearcherProperties {
 
         public ScraperConfig getTheProtocolIt() { return theProtocolIt; }
         public void setTheProtocolIt(ScraperConfig theProtocolIt) { this.theProtocolIt = theProtocolIt; }
+
+        private ScraperConfig remoteok = new ScraperConfig();
+
+        public ScraperConfig getRemoteok() { return remoteok; }
+        public void setRemoteok(ScraperConfig remoteok) { this.remoteok = remoteok; }
+
+        private ScraperConfig weworkremotely = new ScraperConfig();
+
+        public ScraperConfig getWeworkremotely() { return weworkremotely; }
+        public void setWeworkremotely(ScraperConfig weworkremotely) { this.weworkremotely = weworkremotely; }
+
+        private ScraperConfig himalayas = new ScraperConfig();
+
+        public ScraperConfig getHimalayas() { return himalayas; }
+        public void setHimalayas(ScraperConfig himalayas) { this.himalayas = himalayas; }
     }
 
     public static class ScraperConfig {
@@ -200,6 +223,46 @@ public class JobSearcherProperties {
 
         public int getPort() { return port; }
         public void setPort(int port) { this.port = port; }
+    }
+
+    public static class LinkCheck {
+        private boolean enabled = true;
+        /** How often {@code LinkCheckerService} runs a batch, in milliseconds (default: 5 minutes). */
+        private long interval = 300_000L;
+        /** A row is re-checked once its last check is older than this, in milliseconds (default: 1 hour). */
+        private long staleAfter = 3_600_000L;
+        /** Max rows checked per scheduled run — bounds outbound request burst size. */
+        private int batchSize = 40;
+        /** Per-request timeout in milliseconds. */
+        private int timeoutMs = 10_000;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+        public long getInterval() { return interval; }
+        public void setInterval(long interval) { this.interval = interval; }
+
+        public long getStaleAfter() { return staleAfter; }
+        public void setStaleAfter(long staleAfter) { this.staleAfter = staleAfter; }
+
+        public int getBatchSize() { return batchSize; }
+        public void setBatchSize(int batchSize) { this.batchSize = batchSize; }
+
+        public int getTimeoutMs() { return timeoutMs; }
+        public void setTimeoutMs(int timeoutMs) { this.timeoutMs = timeoutMs; }
+    }
+
+    /** {@code DatabaseIntegrityCheckService}'s periodic {@code amcheck} btree-corruption sweep. */
+    public static class IntegrityCheck {
+        private boolean enabled = true;
+        /** How often the sweep runs, in milliseconds (default: weekly). */
+        private long interval = 604_800_000L;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+        public long getInterval() { return interval; }
+        public void setInterval(long interval) { this.interval = interval; }
     }
 
     public static class PromptConfig {

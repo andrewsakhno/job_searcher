@@ -16,4 +16,9 @@
         android:icon="@android:drawable/ic_menu_recent_history"
         android:title="@string/nav_linkedin_notifications"/>
 
+    <item
+        android:id="@+id/nav_fbgroups"
+        android:icon="@android:drawable/ic_menu_myplaces"
+        android:title="@string/nav_fbgroups"/>
+
 </menu>

@@ -46,6 +46,18 @@ export function cvMatchScoreClass(score) {
     return score > t.green ? 'score-green' : (score > t.yellowLow && score < t.yellowHigh ? 'score-yellow' : 'score-red');
 }
 
+const LINK_STATUS_ICONS = {
+    GONE:          {icon: 'bi-x-octagon-fill',  cls: 'text-danger',  label: 'Ссылка не работает — вакансия удалена'},
+    CLOSED:        {icon: 'bi-door-closed-fill', cls: 'text-warning', label: 'Вакансия закрыта'},
+    NOT_ACCEPTING: {icon: 'bi-slash-circle',     cls: 'text-warning', label: 'Больше не принимает отклики'}
+};
+
+function renderLinkStatusIcon(job) {
+    const status = LINK_STATUS_ICONS[job.linkStatus];
+    if (!status) return '';
+    return ` <i class="bi ${status.icon} link-status-icon ${status.cls}" title="${escapeAttr(status.label)}"></i>`;
+}
+
 function renderCvMatchButton(job, cvMatchQueuedJobIds, cvMatchQueueTooltips) {
     const queued = cvMatchQueuedJobIds?.has(job.jobId) ?? false;
     const score = job.cvMatchScore;
@@ -59,8 +71,31 @@ function renderCvMatchButton(job, cvMatchQueuedJobIds, cvMatchQueueTooltips) {
     } else if (score !== null && score !== undefined) {
         cls = ' ' + cvMatchScoreClass(score);
         inner = `<span>${score}%</span>`;
+        if (job.cvMatchFromCache) {
+            cls += ' from-cache';
+            inner += ' <i class="bi bi-arrow-repeat cv-match-cache-icon"></i>';
+            title = 'Оценка взята из похожей ранее оценённой вакансии (semantic cache), не свежий вызов LLM';
+        }
     }
     return `<button type="button" class="cv-match-btn${cls}" data-id="${escapeAttr(job.jobId)}" title="${escapeAttr(title)}">${inner}</button>`;
+}
+
+// Fixed bands (not user-configurable, unlike CV-match's LLM-scored thresholds) — this is a coarse,
+// free vector-similarity signal, not worth its own threshold-tuning surface.
+export function vectorMatchScoreClass(score) {
+    return score >= 70 ? 'score-green' : (score >= 40 ? 'score-yellow' : 'score-red');
+}
+
+function renderVectorMatchButton(job) {
+    const score = job.cvMatchVectorScore;
+    let cls = '';
+    let inner = '<i class="bi bi-diagram-3"></i>';
+    let title = 'Vector match (free, no LLM) — skills only';
+    if (score !== null && score !== undefined) {
+        cls = ' ' + vectorMatchScoreClass(score);
+        inner = `<span>${score}%</span>`;
+    }
+    return `<button type="button" class="vector-match-btn${cls}" data-id="${escapeAttr(job.jobId)}" title="${escapeAttr(title)}">${inner}</button>`;
 }
 
 // Fixed bands (not user-configurable, unlike CV-match's thresholds) — deviation score is a
@@ -183,10 +218,11 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
     tr.innerHTML = `
         <td class="text-muted small${ageClass ? ' ' + ageClass : ''}">${job.id != null ? job.id : ''}</td>
         <td>
-            <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="skill-filter-pill title-pill text-decoration-none${preferredTitleJobIds?.has(job.jobId) ? ' preferred' : (excludedTitleJobIds?.has(job.jobId) ? ' exclude' : '')}">${escapeHtml(job.title || '')}</a>
+            <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="skill-filter-pill title-pill text-decoration-none${preferredTitleJobIds?.has(job.jobId) ? ' preferred' : (excludedTitleJobIds?.has(job.jobId) ? ' exclude' : '')}">${escapeHtml(job.title || '')}</a>${renderLinkStatusIcon(job)}
             <div class="mt-1">
                 <button type="button" class="title-filter-btn" data-title="${escapeAttr(job.title || '')}" title="Add to filter">&#9660;</button>
                 ${renderCvMatchButton(job, cvMatchQueuedJobIds, cvMatchQueueTooltips)}
+                ${renderVectorMatchButton(job)}
             </div>
             ${job.salary ? `<div class="mt-1"><span class="badge bg-success salary-badge">${escapeHtml(job.salary)}</span></div>` : ''}
             ${job.duplicateOf ? `<div class="mt-1"><a href="/vacancy?id=${escapeAttr(job.duplicateOf)}" class="badge bg-warning text-dark text-decoration-none">дубликат</a></div>` : ''}

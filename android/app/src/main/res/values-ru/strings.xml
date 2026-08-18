@@ -20,6 +20,7 @@
     <string name="nav_applications">Отклики</string>
     <string name="nav_linkedin_notifications">Уведомления LinkedIn</string>
     <string name="nav_ai_assistant">AI-ассистент</string>
+    <string name="nav_fbgroups">FB-группы</string>
     <string name="nav_settings">Настройки</string>
     <string name="nav_menu_desc">Меню</string>
 
@@ -34,6 +35,15 @@
     <string name="linkedin_notifications_empty">Пока нет сообщений от LinkedIn-ассистента.</string>
     <string name="linkedin_notification_sent">Отправлено</string>
     <string name="linkedin_notification_pending">Ожидает</string>
+
+    <string name="fbgroups_empty">Пока нет постов из FB-групп.</string>
+    <string name="fbgroups_unknown_group">Неизвестная группа</string>
+    <string name="fbgroups_unknown_author">Неизвестный автор</string>
+    <string name="fbgroups_translate">Перевести</string>
+    <string name="fbgroups_show_original">Показать оригинал</string>
+    <string name="fbgroups_translate_failed">Не удалось перевести — попробуйте ещё раз</string>
+    <string name="fbgroups_translate_same_language">Уже на вашем языке</string>
+    <string name="fbgroups_open_facebook">Перейти на Facebook</string>
 
     <string name="kb_queue_empty">Пока нет черновиков для опроса.</string>
     <string name="kb_queue_pick_skill">С какого скилла начнём?</string>

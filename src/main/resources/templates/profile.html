@@ -39,6 +39,7 @@
         .kb-scroll-area { max-height: 55vh; }
         .kb-skill-pill { cursor: pointer; }
         .gap-scroll-area { max-height: 62vh; }
+        .skills-scroll-area { max-height: 55vh; }
 
         /* LinkedIn Agent "Recent activity" chat view */
         .la-chat-wrap { height: 62vh; }
@@ -77,6 +78,9 @@
     <ul class="nav nav-tabs mb-3" id="profileTabs">
         <li class="nav-item">
             <button class="nav-link active" id="tab-btn-master-cv" data-tab="master-cv">Master CV</button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-btn-skills" data-tab="skills">Skills</button>
         </li>
         <li class="nav-item">
             <button class="nav-link" id="tab-btn-cv-prompt" data-tab="cv-prompt">CV adaptation prompt</button>
@@ -125,6 +129,68 @@
                 </button>
                 <button id="resetProfileBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
                 <span id="saveStatus" class="ms-2 small text-success d-none">Saved</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="tab-pane d-none" id="tab-pane-skills">
+        <div class="card shadow-sm mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Skills — model override</h5>
+                <p class="text-muted small">Provider/model used by "Import from Master CV" below. Leave on default to use the normal active-provider cascade.</p>
+                <div class="mb-2 d-flex flex-wrap gap-2 align-items-end">
+                    <div style="max-width: 400px; flex: 1 1 300px;">
+                        <label for="skillExtractModelSelect" class="form-label">Модель</label>
+                        <select id="skillExtractModelSelect" class="form-select">
+                            <option value="">По умолчанию (обычный каскад)</option>
+                        </select>
+                    </div>
+                    <button id="saveSkillExtractModelBtn" class="btn btn-success">Сохранить</button>
+                    <span id="skillExtractModelMsg" class="small"></span>
+                </div>
+            </div>
+        </div>
+        <div class="card shadow-sm mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Extraction prompt</h5>
+                <p class="text-muted small">Prompt used by "Import from Master CV" to pull a skill list out of the Master CV text. Must keep instructing the model to answer with the exact <code>{"skills": [...]}</code> JSON shape — the importer can't parse anything else.</p>
+                <div class="mb-3">
+                    <textarea id="skillExtractPrompt" class="form-control" rows="8"></textarea>
+                </div>
+                <button id="saveSkillExtractPromptBtn" class="btn btn-success">
+                    <span id="saveSkillExtractPromptSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                    Сохранить
+                </button>
+                <button id="resetSkillExtractPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+                <span id="saveSkillExtractPromptMsg" class="small ms-2"></span>
+            </div>
+        </div>
+        <div class="card shadow-sm mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Candidate skills</h5>
+                <p class="text-muted small">Scoring (vector match on /vacancies, Skill Gap) is computed from this table together with the Knowledge Bank.</p>
+                <div class="d-flex align-items-center gap-2 mb-2">
+                    <button type="button" id="importSkillsBtn" class="btn btn-sm btn-outline-primary">
+                        <span id="importSkillsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                        <i class="bi bi-magic"></i> Import from Master CV
+                    </button>
+                    <button type="button" id="clearSkillsBtn" class="btn btn-sm btn-outline-danger">Clear table</button>
+                    <span id="importSkillsStatus" class="text-muted small"></span>
+                </div>
+                <div class="skills-scroll-area" style="overflow-y: auto;" id="skillsTable">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead class="sticky-top bg-white">
+                        <tr>
+                            <th>Skill</th>
+                            <th>Added</th>
+                        </tr>
+                        </thead>
+                        <tbody id="skillsTableBody">
+                        <tr><td colspan="2" class="text-muted small">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                    <div id="skillsInfiniteScrollStatus" class="text-muted small p-2" style="display:none;"></div>
+                </div>
             </div>
         </div>
     </div>
@@ -191,7 +257,7 @@
         <div class="card shadow-sm mb-4">
             <div class="card-body">
                 <h5 class="card-title">Skill Gap</h5>
-                <p class="text-muted small">Skills demanded across active vacancies that aren't in your skill list, ranked by how many postings ask for them. Click a skill to preview a posting that asks for it.</p>
+                <p class="text-muted small">Skills demanded across active vacancies that aren't in your skill list (see the "Skills" tab), ranked by how many postings ask for them. Click a skill to preview a posting that asks for it.</p>
                 <input id="gapSearchInput" type="search" class="form-control form-control-sm mb-2" style="max-width: 320px;" placeholder="Search skills...">
                 <div class="gap-scroll-area" style="overflow-y: auto;">
                     <table class="table table-sm table-hover align-middle mb-0">
@@ -253,6 +319,21 @@
                     <span id="linkedinAgentStatusMeta" class="text-muted small"></span>
                 </p>
                 <p id="linkedinAgentStatusDetail" class="text-muted small mb-0"></p>
+            </div>
+        </div>
+        <div class="card shadow-sm mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Auto-send timer</h5>
+                <p class="text-muted small mb-2">
+                    How long a reply drafted in the background ("Current user" mode or a managed contact's
+                    auto-continuation) sits in the compose box before being sent automatically, unless cancelled.
+                </p>
+                <div class="input-group input-group-sm" style="max-width: 260px;">
+                    <input id="linkedinAutoSendDelayInput" type="number" min="1" step="1" class="form-control">
+                    <span class="input-group-text">sec</span>
+                    <button id="linkedinAutoSendDelaySaveBtn" class="btn btn-outline-primary">Save</button>
+                </div>
+                <span id="linkedinAutoSendDelayStatus" class="small ms-2"></span>
             </div>
         </div>
         <div class="card shadow-sm mb-4">
