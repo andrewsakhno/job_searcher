@@ -10,6 +10,8 @@ public class FacebookPostDto {
     private String postUrl;
     private String postedAtText;
     private String scrapedAt;
+    private Integer relevanceScore;
+    private boolean useful;
 
     public FacebookPostDto() {}
 
@@ -31,4 +33,8 @@ public class FacebookPostDto {
     public void setPostedAtText(String postedAtText) { this.postedAtText = postedAtText; }
     public String getScrapedAt() { return scrapedAt; }
     public void setScrapedAt(String scrapedAt) { this.scrapedAt = scrapedAt; }
+    public Integer getRelevanceScore() { return relevanceScore; }
+    public void setRelevanceScore(Integer relevanceScore) { this.relevanceScore = relevanceScore; }
+    public boolean isUseful() { return useful; }
+    public void setUseful(boolean useful) { this.useful = useful; }
 }

@@ -180,6 +180,10 @@ public class JobPosting {
     @Column(name = "cv_match_vector_computed_at")
     private LocalDateTime cvMatchVectorComputedAt;
 
+    /** {@code VectorMatchService.ALGO_VERSION} at the time this score was computed — lets {@code VectorMatchRescoreScheduler} find and refresh rows scored under an older matching algorithm/alias list. */
+    @Column(name = "cv_match_vector_algo_version")
+    private Integer cvMatchVectorAlgoVersion;
+
     /**
      * The exact full prompt sent to the LLM on the most recent score computation (template + injection
      * guard + CV key points + title + wrapped description, i.e. {@code CvMatchService.buildPrompt}).
@@ -555,6 +559,9 @@ public class JobPosting {
 
     public LocalDateTime getCvMatchVectorComputedAt() { return cvMatchVectorComputedAt; }
     public void setCvMatchVectorComputedAt(LocalDateTime cvMatchVectorComputedAt) { this.cvMatchVectorComputedAt = cvMatchVectorComputedAt; }
+
+    public Integer getCvMatchVectorAlgoVersion() { return cvMatchVectorAlgoVersion; }
+    public void setCvMatchVectorAlgoVersion(Integer cvMatchVectorAlgoVersion) { this.cvMatchVectorAlgoVersion = cvMatchVectorAlgoVersion; }
 
     public Integer getDeviationScore() { return deviationScore; }
     public void setDeviationScore(Integer deviationScore) { this.deviationScore = deviationScore; }

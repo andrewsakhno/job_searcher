@@ -18,6 +18,7 @@ public class JobSearcherProperties {
     private Translate translate = new Translate();
     private Sync sync = new Sync();
     private LinkCheck linkCheck = new LinkCheck();
+    private VectorMatchRescore vectorMatchRescore = new VectorMatchRescore();
     private IntegrityCheck integrityCheck = new IntegrityCheck();
     private Map<String, List<String>> locationNormalization = new LinkedHashMap<>();
 
@@ -41,6 +42,9 @@ public class JobSearcherProperties {
 
     public LinkCheck getLinkCheck() { return linkCheck; }
     public void setLinkCheck(LinkCheck linkCheck) { this.linkCheck = linkCheck; }
+
+    public VectorMatchRescore getVectorMatchRescore() { return vectorMatchRescore; }
+    public void setVectorMatchRescore(VectorMatchRescore vectorMatchRescore) { this.vectorMatchRescore = vectorMatchRescore; }
 
     public IntegrityCheck getIntegrityCheck() { return integrityCheck; }
     public void setIntegrityCheck(IntegrityCheck integrityCheck) { this.integrityCheck = integrityCheck; }
@@ -235,6 +239,8 @@ public class JobSearcherProperties {
         private int batchSize = 40;
         /** Per-request timeout in milliseconds. */
         private int timeoutMs = 10_000;
+        /** Max checks actually in flight at once within a batch — the batch still fires one virtual thread per row (cheap), but this caps how many may hold an open outbound connection simultaneously, so a large batch doesn't burst the whole batch size onto the network at once. */
+        private int maxConcurrency = 8;
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -250,6 +256,27 @@ public class JobSearcherProperties {
 
         public int getTimeoutMs() { return timeoutMs; }
         public void setTimeoutMs(int timeoutMs) { this.timeoutMs = timeoutMs; }
+
+        public int getMaxConcurrency() { return maxConcurrency; }
+        public void setMaxConcurrency(int maxConcurrency) { this.maxConcurrency = maxConcurrency; }
+    }
+
+    /** {@code VectorMatchRescoreScheduler}'s periodic sweep that refreshes {@code cv_match_vector_*} rows scored under an older {@code VectorMatchService.ALGO_VERSION}. */
+    public static class VectorMatchRescore {
+        private boolean enabled = true;
+        /** How often the scheduler runs a batch, in milliseconds (default: 5 minutes). */
+        private long interval = 300_000L;
+        /** Max rows rescored per run — bounds burst embedding-lookup/DB load. */
+        private int batchSize = 40;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+        public long getInterval() { return interval; }
+        public void setInterval(long interval) { this.interval = interval; }
+
+        public int getBatchSize() { return batchSize; }
+        public void setBatchSize(int batchSize) { this.batchSize = batchSize; }
     }
 
     /** {@code DatabaseIntegrityCheckService}'s periodic {@code amcheck} btree-corruption sweep. */

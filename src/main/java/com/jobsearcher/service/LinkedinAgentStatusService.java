@@ -41,9 +41,27 @@ public class LinkedinAgentStatusService {
         event.put("contactName", contactName);
         event.put("detail", detail);
         event.put("at", Instant.now().toString());
+        broadcast("agent-status", event);
+    }
+
+    /**
+     * A thread's durable transcript changed outside of {@link #publish} — e.g. the extension's
+     * fire-and-forget scrape POST to {@code ExtensionApiController#appendLinkedinChatHistory} landed new
+     * rows without ever going through {@link LinkedinChatReplyService#runGenerate}. Distinct event name
+     * from {@code agent-status} so the panel's "Idle/Drafting.../Sent" status text isn't clobbered by a
+     * plain scrape — the frontend only uses this to re-pull the contact list/open chat.
+     */
+    public void publishHistoryUpdated(String threadId) {
+        Map<String, Object> event = new HashMap<>();
+        event.put("threadId", threadId);
+        event.put("at", Instant.now().toString());
+        broadcast("history-updated", event);
+    }
+
+    private void broadcast(String eventName, Map<String, Object> event) {
         for (SseEmitter emitter : emitters) {
             try {
-                emitter.send(SseEmitter.event().name("agent-status").data(event, MediaType.APPLICATION_JSON));
+                emitter.send(SseEmitter.event().name(eventName).data(event, MediaType.APPLICATION_JSON));
             } catch (IOException e) {
                 emitters.remove(emitter);
             }

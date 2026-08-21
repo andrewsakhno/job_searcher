@@ -51,6 +51,14 @@ public class LinkedinReadyDraftManager {
         return repository.findById(id);
     }
 
+    /** See {@link LinkedinReadyDraftRepository#findFirstByThreadIdAndSentFalseOrderByInsertedAtDesc}. */
+    @Transactional(readOnly = true)
+    public Optional<LinkedinReadyDraft> findOutstanding(String threadId) {
+        return threadId == null || threadId.isBlank()
+                ? Optional.empty()
+                : repository.findFirstByThreadIdAndSentFalseOrderByInsertedAtDesc(threadId);
+    }
+
     /** Full history (every non-dismissed draft ever created), newest first — backs the Android LinkedIn Notifications tab. */
     @Transactional(readOnly = true)
     public List<LinkedinReadyDraft> findHistory() {
@@ -60,7 +68,22 @@ public class LinkedinReadyDraftManager {
     /** What the extension's poll (fast side-panel loop + the 1-min fallback alarm) looks for. */
     @Transactional(readOnly = true)
     public List<LinkedinReadyDraft> findPendingApproval() {
-        return repository.findByApprovedForSendTrueAndSentFalse();
+        return repository.findByApprovedForSendTrueAndSentFalseAndCancelledFalse();
+    }
+
+    /** Ids of still-unsent drafts the candidate has cancelled — see {@link LinkedinReadyDraftRepository#findByCancelledTrueAndSentFalse()}. */
+    @Transactional(readOnly = true)
+    public List<Long> findCancelledIds() {
+        return repository.findByCancelledTrueAndSentFalse().stream().map(LinkedinReadyDraft::getId).toList();
+    }
+
+    /** The candidate marked (or un-marked) a draft "don't send this" — from the webapp's Recent activity chat view or Android. See {@link LinkedinReadyDraft#setCancelled}. */
+    @Transactional
+    public Optional<LinkedinReadyDraft> setCancelled(Long id, boolean cancelled) {
+        return repository.findById(id).map(draft -> {
+            draft.setCancelled(cancelled);
+            return repository.save(draft);
+        });
     }
 
     /** The candidate hit "Send" — from the webapp or the Android LinkedIn Notifications tab, {@code editedText} null/blank if unchanged. */

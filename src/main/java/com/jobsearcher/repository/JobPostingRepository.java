@@ -297,4 +297,17 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
     @Transactional
     @Query("UPDATE JobPosting j SET j.linkStatus = :status, j.linkCheckedAt = :checkedAt WHERE j.id = :id")
     void updateLinkStatus(@Param("id") Long id, @Param("status") LinkStatus status, @Param("checkedAt") LocalDateTime checkedAt);
+
+    /**
+     * Batch for {@code VectorMatchRescoreScheduler}: already-scored rows whose
+     * {@code cv_match_vector_algo_version} is behind {@code VectorMatchService.ALGO_VERSION} (or predates
+     * that column entirely), oldest-computed first.
+     */
+    @Query("""
+            SELECT j FROM JobPosting j
+            WHERE j.cvMatchVectorScore IS NOT NULL
+              AND (j.cvMatchVectorAlgoVersion IS NULL OR j.cvMatchVectorAlgoVersion < :version)
+            ORDER BY j.cvMatchVectorComputedAt ASC NULLS FIRST
+            """)
+    List<JobPosting> findStaleVectorMatchScores(@Param("version") int version, Pageable pageable);
 }

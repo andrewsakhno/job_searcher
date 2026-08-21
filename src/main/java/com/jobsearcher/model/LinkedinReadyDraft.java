@@ -79,6 +79,21 @@ public class LinkedinReadyDraft {
     private LocalDateTime dismissedAt;
 
     /**
+     * Set from the webapp's Profile page "Recent activity" chat view (or Android's LinkedIn
+     * Notifications tab) — the candidate's own instruction that this draft must never actually go
+     * out, whatever else happens to it. {@link com.jobsearcher.repository.LinkedinReadyDraftRepository#findByApprovedForSendTrueAndSentFalseAndCancelledFalse}
+     * excludes a cancelled row from the extension's approve/send poll, and {@code background.js}'s
+     * {@code processLinkedinAutoSend} separately checks {@link com.jobsearcher.manager.LinkedinReadyDraftManager#findCancelledIds()}
+     * on every tick to catch a draft it already auto-inserted before the candidate cancelled it.
+     * Does not affect {@link #sent} rows — cancelling something already sent would be a lie.
+     */
+    @Column(name = "cancelled", nullable = false, columnDefinition = "boolean default false")
+    private boolean cancelled;
+
+    @Column(name = "cancelled_at")
+    private LocalDateTime cancelledAt;
+
+    /**
      * True while this row is a question awaiting the candidate's own input, not yet a sendable
      * draft — created by {@link com.jobsearcher.service.LinkedinChatReplyService} when an
      * <em>unattended</em> request (the Chrome extension's Auto-Check inbox scan, run while nobody's
@@ -165,6 +180,16 @@ public class LinkedinReadyDraft {
 
     public LocalDateTime getDismissedAt() { return dismissedAt; }
     public void setDismissedAt(LocalDateTime dismissedAt) { this.dismissedAt = dismissedAt; }
+
+    public boolean isCancelled() { return cancelled; }
+    public LocalDateTime getCancelledAt() { return cancelledAt; }
+
+    /** Toggled from the webapp/Android — see {@link #cancelled}'s Javadoc. A no-op (never lies about {@link #sent}) if this draft already went out. */
+    public void setCancelled(boolean cancelled) {
+        if (this.sent) return;
+        this.cancelled = cancelled;
+        this.cancelledAt = cancelled ? LocalDateTime.now() : null;
+    }
 
     public boolean isNeedsAnswer() { return needsAnswer; }
 

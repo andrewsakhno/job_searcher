@@ -40,6 +40,30 @@ const LANGUAGES = ['English', 'Polish', 'Russian', 'Ukrainian'];
 // it isn't lost — cleared only by the explicit "Clear" button, not by closing the modal.
 const VACANCY_TEXT_STORAGE_KEY = 'cvGenManualVacancyText';
 
+// Unlike the per-row flow (cv-generate.js's recoverInFlightGenerations, restored from a server-derived
+// window._generatingCvJobIds keyed by jobId), the manual flow has no jobId to key an in-flight task by
+// — its enqueue id is only ever known client-side. So a page refresh while a manual CV/cover-letter
+// generation is still running server-side leaves nothing to reconnect to: reopening the modal shows
+// the idle "Generate" button with no memory that a task is already in flight (and re-clicking Generate
+// just enqueues a duplicate). These two keys persist {id, description, language} for whichever manual
+// task is currently in flight so the modal can resume polling it on reopen instead. See
+// resumePendingGeneration below and the matching restore block in openPreviewModal.
+const PENDING_CV_TASK_KEY = 'cvGenManualPendingCvTask';
+const PENDING_CL_TASK_KEY = 'cvGenManualPendingClTask';
+
+function savePendingTask(key, id, description, language) {
+    localStorage.setItem(key, JSON.stringify({id, description, language}));
+}
+function getPendingTask(key) {
+    try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : null;
+    } catch { return null; }
+}
+function clearPendingTask(key) {
+    localStorage.removeItem(key);
+}
+
 function buildModal(id, contentHtml) {
     document.getElementById(id)?.remove();
     const el = document.createElement('div');
@@ -102,6 +126,14 @@ function openInputModal() {
 
     const modal = new bootstrap.Modal(el);
     el.querySelector('#cvGenManualStartBtn').addEventListener('click', () => startGeneration(el, modal));
+    // A CV generation was still running server-side when the page last unloaded (refresh, accidental
+    // close) — reconnect instead of showing an idle modal with nothing to suggest a task is in flight.
+    const pendingCv = getPendingTask(PENDING_CV_TASK_KEY);
+    if (pendingCv) {
+        textarea.value = pendingCv.description;
+        el.querySelector('#cvGenManualLanguage').value = pendingCv.language;
+        resumePendingGeneration(el, modal, pendingCv);
+    }
     el.querySelector('#cvGenManualCheckSkillsBtn').addEventListener('click', () => checkSkills(el));
     el.querySelector('#cvGenManualVectorCheckBtn').addEventListener('click', () => checkSkillsVector(el));
     el.querySelector('#cvGenManualClearBtn').addEventListener('click', () => {
@@ -109,6 +141,8 @@ function openInputModal() {
         const language = el.querySelector('#cvGenManualLanguage').value;
         textarea.value = '';
         localStorage.removeItem(VACANCY_TEXT_STORAGE_KEY);
+        clearPendingTask(PENDING_CV_TASK_KEY);
+        clearPendingTask(PENDING_CL_TASK_KEY);
         textarea.focus();
         if (previousText.trim()) {
             clearCachedManualCv(previousText.trim(), language).catch(() => {});
@@ -222,6 +256,9 @@ async function startGeneration(el, modal) {
         errorBox.classList.remove('d-none');
         return;
     }
+    // Persisted immediately — not only on modal hide — so a page refresh while this generation is
+    // still in flight doesn't lose the text before the "hidden.bs.modal" save point is ever reached.
+    localStorage.setItem(VACANCY_TEXT_STORAGE_KEY, description);
     const startBtn = el.querySelector('#cvGenManualStartBtn');
     startBtn.disabled = true;
     el.querySelector('#cvGenManualPending').classList.remove('d-none');
@@ -237,6 +274,8 @@ async function startGeneration(el, modal) {
         const resp = await requestCvGenerateManual(description, language);
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data.error || 'Status ' + resp.status);
+        // Survives a page refresh while this poll is in flight — see resumePendingGeneration.
+        savePendingTask(PENDING_CV_TASK_KEY, data.id, description, language);
         const result = await pollCvGenerate(data.id);
         if (result.status !== 'DONE') throw new Error(result.error || 'Generation failed');
         modal.hide();
@@ -245,9 +284,32 @@ async function startGeneration(el, modal) {
         errorBox.textContent = err.message;
         errorBox.classList.remove('d-none');
     } finally {
+        clearPendingTask(PENDING_CV_TASK_KEY);
         startBtn.disabled = false;
         el.querySelector('#cvGenManualPending').classList.add('d-none');
     }
+}
+
+// Reconnects to a manual CV generation that was already enqueued before the page was last
+// unloaded (see PENDING_CV_TASK_KEY) — same poll-then-preview shape as startGeneration's tail end,
+// just skipping the cache check and the enqueue call since the task is already running.
+function resumePendingGeneration(el, modal, pending) {
+    const errorBox = el.querySelector('#cvGenManualError');
+    const startBtn = el.querySelector('#cvGenManualStartBtn');
+    startBtn.disabled = true;
+    el.querySelector('#cvGenManualPending').classList.remove('d-none');
+    pollCvGenerate(pending.id).then(result => {
+        if (result.status !== 'DONE') throw new Error(result.error || 'Generation failed');
+        modal.hide();
+        openPreviewModal(result.contentJson, result.html, pending.description, pending.language);
+    }).catch(err => {
+        errorBox.textContent = err.message;
+        errorBox.classList.remove('d-none');
+    }).finally(() => {
+        clearPendingTask(PENDING_CV_TASK_KEY);
+        startBtn.disabled = false;
+        el.querySelector('#cvGenManualPending').classList.add('d-none');
+    });
 }
 
 // Spring emits both a plain filename="..." and an RFC 5987 filename*=UTF-8''... parameter; prefer
@@ -364,6 +426,8 @@ function openPreviewModal(contentJson, html, description, language) {
             const resp = await requestCoverLetterManual(description, language);
             const data = await resp.json().catch(() => ({}));
             if (!resp.ok) throw new Error(data.error || 'Status ' + resp.status);
+            // Survives a page refresh while this poll is in flight — see the restore block below.
+            savePendingTask(PENDING_CL_TASK_KEY, data.id, description, language);
             const result = await pollCoverLetter(data.id);
             if (result.status !== 'DONE') throw new Error(result.error || 'Generation failed');
             applyCoverLetterResult(result);
@@ -372,6 +436,8 @@ function openPreviewModal(contentJson, html, description, language) {
             errorBox.classList.remove('d-none');
             clStartBtn.disabled = false;
             pending.classList.add('d-none');
+        } finally {
+            clearPendingTask(PENDING_CL_TASK_KEY);
         }
     });
 
@@ -380,6 +446,29 @@ function openPreviewModal(contentJson, html, description, language) {
     // "Clear" — see ManualCoverLetterGenerationManager. Best-effort: a miss just leaves the
     // "Generate cover letter" button in place.
     (async () => {
+        // A cover-letter generation for this exact pasted text was still running server-side when
+        // the page last unloaded — reconnect to it instead of only checking the (not-yet-populated)
+        // cache and falling back to an idle "Generate cover letter" button.
+        const pendingCl = getPendingTask(PENDING_CL_TASK_KEY);
+        if (pendingCl && pendingCl.description === description && pendingCl.language === language) {
+            const errorBox = el.querySelector('#cvGenManualClError');
+            const pending = el.querySelector('#cvGenManualClPending');
+            clStartBtn.disabled = true;
+            pending.classList.remove('d-none');
+            try {
+                const result = await pollCoverLetter(pendingCl.id);
+                if (result.status !== 'DONE') throw new Error(result.error || 'Generation failed');
+                applyCoverLetterResult(result);
+            } catch (err) {
+                errorBox.textContent = err.message;
+                errorBox.classList.remove('d-none');
+                clStartBtn.disabled = false;
+                pending.classList.add('d-none');
+            } finally {
+                clearPendingTask(PENDING_CL_TASK_KEY);
+            }
+            return;
+        }
         try {
             const cachedResp = await getCachedManualCoverLetter(description, language);
             if (cachedResp.ok) applyCoverLetterResult(await cachedResp.json());

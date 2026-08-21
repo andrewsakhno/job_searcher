@@ -727,6 +727,12 @@ export async function clearFbPostRelevance(id) {
     if (!resp.ok) throw new Error('Status ' + resp.status);
 }
 
+export async function getFbQueueStatus() {
+    const resp = await apiFetch('/api/fbgroups/queue-status');
+    if (!resp.ok) throw new Error('Status ' + resp.status);
+    return resp.json();
+}
+
 export async function fetchFbTopicTags() {
     const resp = await apiFetch('/api/fbgroups/topics');
     if (!resp.ok) throw new Error('Status ' + resp.status);
@@ -949,6 +955,15 @@ export async function getLinkedinChatHistory(threadId) {
     const resp = await apiFetch('/api/extension/linkedin-chat/history?threadId=' + encodeURIComponent(threadId));
     if (!resp.ok) return [];
     return resp.json();
+}
+
+/** Candidate marks (or un-marks) a still-unsent draft "don't send this" — the chrome-extension excludes it from every send path once cancelled=true. */
+export async function setLinkedinDraftCancelled(readyDraftId, cancelled) {
+    return apiFetch('/api/extension/linkedin-chat/ready-drafts/' + encodeURIComponent(readyDraftId) + '/cancel', {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({cancelled})
+    });
 }
 
 /** Auto-send settings for background-driven LinkedIn drafts (Auto-Check timeout/toggle, managed/current-user delay). */

@@ -163,6 +163,10 @@
                 <label class="form-label small text-muted">Cosine-distance threshold (0 = identical, 2 = opposite; lower = stricter). Default 0.5 — with the free Ollama nomic-embed-text model, related short skill phrases typically land ~0.33-0.50 and unrelated ones ~0.59+, so values much below 0.5 will match almost nothing.</label>
                 <input type="number" id="cvMatchVectorThreshold" class="form-control" min="0" max="2" step="0.01" style="max-width:160px">
             </div>
+            <div class="mb-3">
+                <label class="form-label small text-muted">Known abbreviations/synonyms, checked before the embedding distance fallback so they're never left to embedding-provider luck. One group per line, comma-separated synonyms, e.g. <code>js,javascript</code>.</label>
+                <textarea id="cvMatchVectorAliases" class="form-control" rows="8" style="font-family:monospace;max-width:480px"></textarea>
+            </div>
             <button id="saveCvMatchVectorSettingsBtn" class="btn btn-success">
                 <span id="saveCvMatchVectorSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
                 Сохранить
@@ -218,6 +222,18 @@
                     </span>
                 </label>
             </div>
+            <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" id="cvGenerateOptimizedEnabled">
+                <label class="form-check-label" for="cvGenerateOptimizedEnabled">
+                    Optimized base+patch generation
+                    <span class="form-text d-block">
+                        Builds a vacancy-neutral base CV once (cached until the Master CV/Knowledge Bank/base
+                        prompt changes) and asks the model for only a small per-vacancy patch instead of the
+                        whole CV — <strong>cuts LLM input/output per vacancy</strong> once the base is cached.
+                        Falls back to the normal full-document generation automatically on any failure.
+                    </span>
+                </label>
+            </div>
             <button id="saveCvGenerateSettingsBtn" class="btn btn-success">
                 <span id="saveCvGenerateSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
                 Сохранить
@@ -260,6 +276,43 @@
             </button>
             <button id="resetCvGenerateClarificationPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
             <span id="saveCvGenerateClarificationSettingsMsg" class="small ms-2"></span>
+
+            <hr class="my-4">
+
+            <div class="mb-3">
+                <label class="form-label small text-muted">Optimized path — base document prompt</label>
+                <textarea id="cvGenerateBasePrompt" class="form-control" rows="10"></textarea>
+                <div class="form-text">
+                    Only takes effect when "Optimized base+patch generation" above is on. Converts the Master CV +
+                    Knowledge Bank into the canonical CV JSON ONCE per state (cached) — must keep instructing the
+                    model to answer with the same JSON schema (minus <code>vacancy_title</code>) as the main prompt.
+                </div>
+            </div>
+            <button id="saveCvGenerateBaseSettingsBtn" class="btn btn-success">
+                <span id="saveCvGenerateBaseSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetCvGenerateBasePromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveCvGenerateBaseSettingsMsg" class="small ms-2"></span>
+
+            <hr class="my-4">
+
+            <div class="mb-3">
+                <label class="form-label small text-muted">Optimized path — per-vacancy patch prompt</label>
+                <textarea id="cvGeneratePatchPrompt" class="form-control" rows="10"></textarea>
+                <div class="form-text">
+                    Only takes effect when "Optimized base+patch generation" above is on. Must keep instructing the
+                    model to answer with the small patch JSON schema
+                    (<code>{"vacancy_title","summary_addition","roles_addition","skills_additions","requirement_bullets"}</code>)
+                    — the merge step parses exactly that shape.
+                </div>
+            </div>
+            <button id="saveCvGeneratePatchSettingsBtn" class="btn btn-success">
+                <span id="saveCvGeneratePatchSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                Сохранить
+            </button>
+            <button id="resetCvGeneratePatchPromptBtn" class="btn btn-outline-secondary ms-2">Сбросить к дефолту</button>
+            <span id="saveCvGeneratePatchSettingsMsg" class="small ms-2"></span>
         </div>
     </div>
     </div>

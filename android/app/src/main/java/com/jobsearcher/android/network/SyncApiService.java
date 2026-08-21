@@ -1,9 +1,12 @@
 package com.jobsearcher.android.network;
 
+import com.jobsearcher.android.network.model.FacebookPostDto;
+import com.jobsearcher.android.network.model.FacebookPostsSyncRequest;
 import com.jobsearcher.android.network.model.SyncRequest;
 import com.jobsearcher.android.network.model.SyncResponse;
 import com.jobsearcher.android.network.model.VacancyDto;
 
+import java.util.List;
 import java.util.Map;
 
 import okhttp3.MultipartBody;
@@ -29,6 +32,12 @@ public interface SyncApiService {
 
     @POST("api/sync")
     Call<SyncResponse> sync(@Body SyncRequest request);
+
+    /** FB Groups tab's pull-to-refresh — pushes swiped-away/hidden/useful post ids and pulls a fresh
+     *  FB-posts-only snapshot, skipping the full {@link #sync} round-trip so it never touches
+     *  vacancies/notes/etc. Also triggers the webapp's relevance recalculation for those posts. */
+    @POST("api/sync/facebook-posts")
+    Call<List<FacebookPostDto>> syncFacebookPosts(@Body FacebookPostsSyncRequest request);
 
     /** Stored generated-CV meta for a vacancy — 404 means not generated yet. */
     @GET("api/cv-generate")
@@ -67,4 +76,8 @@ public interface SyncApiService {
     /** The Notification tab's "Answer" action on a {@code needsAnswer} row — {@code {answer: "..."}}. Backend re-drafts server-side and resolves this same row into a normal ready-to-send draft; nothing to read back from this response, the result arrives via the next sync/push. */
     @PATCH("api/extension/linkedin-chat/ready-drafts/{id}/answer")
     Call<Map<String, Object>> answerLinkedinPendingQuestion(@Path("id") long id, @Body Map<String, String> body);
+
+    /** The Notification tab's "Cancel" action on an actionable row — {@code {cancelled: true}} — same endpoint the webapp's Recent-activity chat view toggles. The extension excludes a cancelled draft from every send path, whatever {@code approvedForSend} says. */
+    @PATCH("api/extension/linkedin-chat/ready-drafts/{id}/cancel")
+    Call<Map<String, Object>> cancelLinkedinDraft(@Path("id") long id, @Body Map<String, Boolean> body);
 }

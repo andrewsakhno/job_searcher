@@ -59,6 +59,18 @@ public class LinkedinManagedContact {
     @Column(name = "summary_text", columnDefinition = "TEXT")
     private String summaryText;
 
+    /**
+     * Bumped to "now" whenever an external MCP client (see {@code com.jobsearcher.mcp.ExtensionMcpConfig}'s
+     * {@code chat_read_conversation}/{@code chat_send_message} tools) reads or sends into this thread —
+     * auto-detected, not an explicit toggle. {@link com.jobsearcher.manager.LinkedinManagedContactManager#isExternal}
+     * gates on this being within a short staleness window, same TTL-flag shape as {@link #lastMessageAt}/
+     * {@code isManaged}, so external control lapses on its own (chrome-extension's local auto-draft/auto-send
+     * mechanisms resume) once the external client stops touching this thread, rather than needing an explicit
+     * "release" call.
+     */
+    @Column(name = "external_control_at")
+    private LocalDateTime externalControlAt;
+
     protected LinkedinManagedContact() {}
 
     public LinkedinManagedContact(String threadId, String threadUrl, String contactName) {
@@ -92,4 +104,7 @@ public class LinkedinManagedContact {
 
     public String getSummaryText() { return summaryText; }
     public void setSummaryText(String summaryText) { this.summaryText = summaryText; }
+
+    public LocalDateTime getExternalControlAt() { return externalControlAt; }
+    public void setExternalControlAt(LocalDateTime externalControlAt) { this.externalControlAt = externalControlAt; }
 }

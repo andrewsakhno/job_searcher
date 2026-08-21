@@ -12,12 +12,14 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Free, local-only alternative to {@link CvMatchService}'s LLM-based scoring: matches the candidate's
@@ -42,25 +44,55 @@ public class VectorMatchService {
     // related-pairs cluster.
     public static final double DEFAULT_THRESHOLD = 0.5;
 
+    /** Bump whenever the alias list format or {@link #match} logic changes meaningfully — {@code VectorMatchRescoreScheduler} rescores any stored job whose {@code cv_match_vector_algo_version} is behind this. */
+    public static final int ALGO_VERSION = 1;
+
+    /** Synonym groups checked before the embedding fallback, so known abbreviations ("JS"/"JavaScript") aren't left entirely to embedding-distance luck across providers. One group per line, comma-separated. */
+    public static final String ALIASES_KEY = "cv_match_vector_aliases";
+    public static final String DEFAULT_ALIASES = String.join("\n",
+            "js,javascript",
+            "ts,typescript",
+            "k8s,kubernetes,kube",
+            "ml,machine learning",
+            "ai,artificial intelligence",
+            "ci/cd,cicd,continuous integration,continuous delivery,continuous deployment",
+            "aws,amazon web services",
+            "gcp,google cloud platform,google cloud",
+            "postgres,postgresql",
+            "mongo,mongodb",
+            "k6,grafana k6",
+            "oop,object oriented programming,object-oriented programming",
+            "rest,restful,rest api,restful api",
+            "ui,user interface",
+            "ux,user experience",
+            "db,database",
+            "nlp,natural language processing",
+            "sql server,mssql,microsoft sql server",
+            "vcs,version control,version control system",
+            "oauth,oauth2,oauth 2.0");
+
     private final JobPostingManager jobPostingManager;
     private final JsPropertyManager jsPropertyManager;
     private final RateLimiterService rateLimiterService;
     private final SkillEmbeddingService skillEmbeddingService;
     private final SkillRepository skillRepository;
     private final CandidateSkillManager candidateSkillManager;
+    private final VacancyDescriptionRefresher descriptionRefresher;
 
     public VectorMatchService(JobPostingManager jobPostingManager,
                                JsPropertyManager jsPropertyManager,
                                RateLimiterService rateLimiterService,
                                SkillEmbeddingService skillEmbeddingService,
                                SkillRepository skillRepository,
-                               CandidateSkillManager candidateSkillManager) {
+                               CandidateSkillManager candidateSkillManager,
+                               VacancyDescriptionRefresher descriptionRefresher) {
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
         this.rateLimiterService = rateLimiterService;
         this.skillEmbeddingService = skillEmbeddingService;
         this.skillRepository = skillRepository;
         this.candidateSkillManager = candidateSkillManager;
+        this.descriptionRefresher = descriptionRefresher;
     }
 
     public record VectorMatchResult(int score, List<String> matchedSkills, List<String> missingSkills) {}
@@ -82,15 +114,40 @@ public class VectorMatchService {
                 .orElse(DEFAULT_THRESHOLD);
     }
 
+    /** Raw {@link #ALIASES_KEY} text (one comma-separated synonym group per line) — editable on {@code /prompts}' "CV Match (vector-only)" tab. */
+    public String getAliasesRaw() {
+        return jsPropertyManager.findById(ALIASES_KEY).map(JsProperty::getValue).orElse(DEFAULT_ALIASES);
+    }
+
+    /** Normalized alias term -> group index, parsed from {@link #getAliasesRaw()}. */
+    private Map<String, Integer> getAliasGroups() {
+        String raw = getAliasesRaw();
+        Map<String, Integer> groupByTerm = new HashMap<>();
+        String[] lines = raw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.isEmpty()) continue;
+            for (String term : line.split(",")) {
+                String normalized = SkillEmbeddingService.normalize(term);
+                if (!normalized.isEmpty()) groupByTerm.put(normalized, i);
+            }
+        }
+        return groupByTerm;
+    }
+
     /**
      * Computes and persists (the {@code cv_match_vector_*} columns, parallel to {@code cv_match_score}
-     * et al.) the vector-only match for one stored job — vacancy skills come from its already-scraped
-     * {@link JobPosting#getSkillEntities()} tags, never re-extracted. Synchronous: no LLM generation
-     * call is involved, only cheap cached embeddings, so this doesn't need the queue {@link
-     * CvMatchService#enqueue} rides.
+     * et al.) the vector-only match for one stored job — vacancy skills come from its
+     * {@link JobPosting#getSkillEntities()} tags, first topped up via {@link VacancyDescriptionRefresher
+     * #ensureDescription} the same lazy single-job-page/origin-site backfill {@link CvMatchService} and
+     * friends already rely on, since the periodic listing scrape often only carries a thin preview
+     * subset (e.g. NoFluffJobs' batch API tiles vs. its full posting-page requirements). Synchronous: no
+     * LLM generation call is involved, only cheap cached embeddings, so this doesn't need the queue
+     * {@link CvMatchService#enqueue} rides.
      */
     public VectorMatchResult scoreJob(String jobId) {
         JobPosting job = jobPostingManager.findByJobId(jobId).orElseThrow(() -> new NotComputable("Vacancy not found"));
+        job = descriptionRefresher.ensureDescription(job);
         List<String> vacancySkills = job.getSkillEntities().stream()
                 .filter(s -> !s.isNotSkill())
                 .map(Skill::getName)
@@ -112,6 +169,7 @@ public class VectorMatchService {
         job.setCvMatchVectorScore(result.score());
         job.setCvMatchVectorMissingSkills(result.missingSkills());
         job.setCvMatchVectorComputedAt(LocalDateTime.now());
+        job.setCvMatchVectorAlgoVersion(ALGO_VERSION);
         jobPostingManager.save(job);
         return result;
     }
@@ -121,6 +179,7 @@ public class VectorMatchService {
             job.setCvMatchVectorScore(null);
             job.setCvMatchVectorMissingSkills(null);
             job.setCvMatchVectorComputedAt(null);
+            job.setCvMatchVectorAlgoVersion(null);
             jobPostingManager.save(job);
         });
     }
@@ -153,6 +212,13 @@ public class VectorMatchService {
 
     private VectorMatchResult match(LLMAbstractEngine engine, List<String> candidateSkills, List<String> vacancySkills) {
         double threshold = getThreshold();
+        Map<String, Integer> aliasGroups = getAliasGroups();
+        Set<Integer> candidateAliasGroups = candidateSkills.stream()
+                .map(SkillEmbeddingService::normalize)
+                .map(aliasGroups::get)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+
         Set<String> allTexts = new LinkedHashSet<>(candidateSkills);
         allTexts.addAll(vacancySkills);
         Map<String, float[]> embeddings = skillEmbeddingService.embedAll(engine, allTexts);
@@ -166,6 +232,12 @@ public class VectorMatchService {
         List<String> matched = new ArrayList<>();
         List<String> missing = new ArrayList<>();
         for (String vacancySkill : new LinkedHashSet<>(vacancySkills)) {
+            Integer vacancyAliasGroup = aliasGroups.get(SkillEmbeddingService.normalize(vacancySkill));
+            if (vacancyAliasGroup != null && candidateAliasGroups.contains(vacancyAliasGroup)) {
+                matched.add(vacancySkill);
+                continue;
+            }
+
             float[] target = embeddings.get(SkillEmbeddingService.normalize(vacancySkill));
             if (target == null || candidateEmbeddings.isEmpty()) {
                 missing.add(vacancySkill);

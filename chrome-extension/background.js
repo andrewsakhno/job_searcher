@@ -503,7 +503,7 @@ async function runLinkedinCheck() {
     changed = true;
     try {
       const openRes = await chrome.tabs.sendMessage(tab.id, {
-        type: 'OPEN_LINKEDIN_CONVERSATION', id: conv.id, folder: conv.folder
+        type: 'OPEN_LINKEDIN_CONVERSATION', id: conv.id, folder: conv.folder, name: conv.name
       });
       const messages = openRes?.messages?.length ? openRes.messages : [{ sender: 'them', text: conv.snippet }];
       // The inbox row's `isUnread` flag (what put this conversation in `conversations` at all) can be
@@ -535,6 +535,9 @@ async function runLinkedinCheck() {
         // only contacts already on the managed list (linkedin_managed_contacts) are fair game here;
         // everyone else in the inbox is silently skipped instead of getting an unsolicited auto-reply.
         if (!(await isLinkedinThreadManaged(threadId))) continue;
+        // Same external-control guard as checkManagedContinuation/checkCurrentUserConversation — an
+        // MCP client already driving this thread means this inbox-wide scan must not also draft for it.
+        if (await isLinkedinThreadExternal(threadId)) continue;
         const seen = await storageGet(LINKEDIN_MANAGED_SEEN_KEY, {});
         if (seen[threadId] === lastIncomingMessageKey(messages)) continue; // already drafted for this exact unanswered message
         const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply`, {
@@ -553,9 +556,12 @@ async function runLinkedinCheck() {
         });
         if (!res.ok) continue;
         const { id } = await res.json();
-        seen[threadId] = lastIncomingMessageKey(messages);
+        const messageKey = lastIncomingMessageKey(messages);
+        seen[threadId] = messageKey;
         await chrome.storage.local.set({ [LINKEDIN_MANAGED_SEEN_KEY]: seen });
-        pending[id] = { conversationId: conv.id, folder: conv.folder, name: conv.name, startedAt: Date.now() };
+        // threadId/messageKey let pollPendingLinkedinDrafts roll back the seen-key above if this
+        // request ends up FAILED or lost (see releaseSeenKeyIfStale) instead of blocking retries forever.
+        pending[id] = { conversationId: conv.id, folder: conv.folder, name: conv.name, startedAt: Date.now(), threadId, messageKey };
       } finally {
         notifyLlmRequestPending(false);
         inFlightManagedThreads.delete(threadId);
@@ -591,7 +597,8 @@ async function tryInsertLinkedinReply(pendingEntry, reply) {
       type: 'INSERT_LINKEDIN_REPLY_INTO_CONVERSATION',
       id: pendingEntry.conversationId,
       folder: pendingEntry.folder,
-      text: reply
+      text: reply,
+      name: pendingEntry.name
     });
     return !!res?.ok;
   } catch (e) {
@@ -630,6 +637,13 @@ async function pollPendingLinkedinDrafts() {
         delete pending[id];
         changed = true;
       } else if (data.status === 'FAILED') {
+        await releaseSeenKeyIfStale(pending[id].threadId, pending[id].messageKey);
+        delete pending[id];
+        changed = true;
+      } else if (Date.now() - (pending[id].startedAt || 0) > PENDING_DRAFT_MAX_AGE_MS) {
+        // Gave up waiting — RateLimiterService's own result cache is far shorter-lived than this, so a
+        // result that ever came back is long gone by now; treat exactly like FAILED.
+        await releaseSeenKeyIfStale(pending[id].threadId, pending[id].messageKey);
         delete pending[id];
         changed = true;
       }
@@ -714,6 +728,13 @@ async function pollPendingManualLinkedinDrafts() {
         delete pending[id];
         changed = true;
       } else if (data.status === 'FAILED') {
+        await releaseSeenKeyIfStale(linkedinThreadIdFromUrl(pending[id].threadUrl), pending[id].messageKey);
+        delete pending[id];
+        changed = true;
+      } else if (Date.now() - (pending[id].startedAt || 0) > PENDING_DRAFT_MAX_AGE_MS) {
+        // Gave up waiting — RateLimiterService's own result cache is far shorter-lived than this, so a
+        // result that ever came back is long gone by now; treat exactly like FAILED.
+        await releaseSeenKeyIfStale(linkedinThreadIdFromUrl(pending[id].threadUrl), pending[id].messageKey);
         delete pending[id];
         changed = true;
       }
@@ -768,11 +789,38 @@ async function trySendLinkedinDraft(draft) {
   if (!tab) return { sent: false, alreadyAnswered: false };
   try {
     const res = await chrome.tabs.sendMessage(tab.id, {
-      type: 'SEND_CURRENT_DRAFT_IN_CONVERSATION', id: draft.conversationId, folder: draft.folder, text: draft.reply
+      type: 'SEND_CURRENT_DRAFT_IN_CONVERSATION', id: draft.conversationId, folder: draft.folder, text: draft.reply, name: draft.name
     });
     return res && typeof res === 'object' ? res : { sent: false, alreadyAnswered: false };
   } catch (e) {
     return { sent: false, alreadyAnswered: false };
+  }
+}
+
+/**
+ * The candidate can cancel a draft from the webapp's Profile page "Recent activity" chat view (or
+ * Android) at any point, including after this extension already auto-inserted it — that backend-side
+ * cancel has no way to reach into this local `ready` list on its own, so processLinkedinAutoSend polls
+ * for it here, each tick, before deciding what's due. Small/cheap (mirrors the auto-send-settings poll
+ * right above it) since there's normally at most a handful of outstanding drafts at once.
+ */
+async function markCancelledFromBackend(ready) {
+  const withDraftId = ready.filter((d) => d.draftId != null && !d.cancelled && !d.sent);
+  if (!withDraftId.length) return false;
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/ready-drafts/cancelled-ids`);
+    if (!res.ok) return false;
+    const cancelledIds = new Set(await res.json());
+    let changed = false;
+    for (const draft of withDraftId) {
+      if (cancelledIds.has(draft.draftId)) {
+        draft.cancelled = true;
+        changed = true;
+      }
+    }
+    return changed;
+  } catch (e) {
+    return false;
   }
 }
 
@@ -787,6 +835,10 @@ async function trySendLinkedinDraft(draft) {
  */
 async function processLinkedinAutoSend() {
   const ready = await storageGet(LINKEDIN_STORAGE_KEYS.ready, []);
+  if (await markCancelledFromBackend(ready)) {
+    await chrome.storage.local.set({ [LINKEDIN_STORAGE_KEYS.ready]: ready });
+    chrome.runtime.sendMessage({ type: 'LINKEDIN_DRAFTS_UPDATED' }).catch(() => {});
+  }
   const settings = await fetchLinkedinAutoSendSettings();
   // Two independent gates decide which inserted-but-unsent drafts are due: the webapp's "Allow auto
   // answers" timeout (settings.autoAnswerEnabled) for ordinary Auto-Check/current-user drafts, and
@@ -802,35 +854,7 @@ async function processLinkedinAutoSend() {
   const now = Date.now();
   let changed = false;
 
-  // A duplicate draft for a conversation that already got a reply sent (e.g. two concurrent
-  // checkCurrentUserConversation calls both drafting for the same unanswered message) must never be
-  // auto-sent on a later tick just because it's still sitting in `ready` unsent — dedup by
-  // conversationId (the inbox-row id for auto-check drafts, the thread URL for manual/current-user
-  // ones — both flows set it) rather than draft id, since each duplicate has its own id.
-  //
-  // For managed/current-user drafts, conversationId is the thread's own URL — stable for the entire
-  // life of that ongoing back-and-forth, not per-message like the Auto-Check inbox scan's row id. Used
-  // to seed this set from *every* historically sent entry for that conversationId regardless of age,
-  // which meant the very first message this extension ever sent on a given thread permanently poisoned
-  // every later tick: any brand-new, genuinely-unsent candidate for that same thread would immediately
-  // hit the `continue` below and get marked `sent: true` without `trySendManagedLinkedinReply` (or
-  // `trySendLinkedinDraft`) ever being called — auto-send looked "silently broken" from then on, no
-  // error, just a false status. Scoping the seed to only recently-sent entries (this same drafting
-  // burst, not the thread's whole history) keeps the intended same-tick/adjacent-tick duplicate
-  // protection while letting a thread's Nth message auto-send exactly like its 1st.
-  const RECENT_SENT_WINDOW_MS = 5 * 60 * 1000;
-  const alreadySentConversationIds = new Set(
-    ready.filter((d) => d.sent && d.conversationId && d.insertedAt && now - d.insertedAt < RECENT_SENT_WINDOW_MS)
-        .map((d) => d.conversationId)
-  );
-
   for (const draft of candidates) {
-    if (draft.conversationId && alreadySentConversationIds.has(draft.conversationId)) {
-      draft.sent = true; // stale duplicate — a reply already went out on this thread, skip it
-      reportLinkedinDraftSent(draft.draftId);
-      changed = true;
-      continue;
-    }
     if (draft.managedAutoSend) {
       // Give sidepanel.js's countdown+cancel widget its full window before actually sending — sendAt
       // was stamped in pollPendingManualLinkedinDrafts off the configurable managedAutoSendDelaySeconds.
@@ -847,6 +871,32 @@ async function processLinkedinAutoSend() {
     // and then fails to find a matching inbox row — visibly yanking the folder tab on every retry tick
     // without ever sending. trySendManagedLinkedinReply is the URL-keyed path that actually matches how
     // these drafts are identified.
+    //
+    // Every candidate goes through this real send path — no local "another draft on this conversationId
+    // was sent recently, so skip this one without even trying" shortcut sits in front of it any more. That
+    // shortcut used to fire on conversationId + recency alone, with no check that *this* draft's own
+    // compose-box content had actually been dealt with, so a second genuinely-still-pending draft (e.g.
+    // two separate incoming messages from the same contact queued their own replies close together) could
+    // get marked sent=true — and reported to the backend as sent — the instant any earlier draft on that
+    // same thread had gone out in the last 5 minutes, sometimes seconds after being inserted and before
+    // its own auto-send delay even elapsed. Its text was left sitting untouched in the compose box
+    // forever, looking like a permanently "hung" draft (confirmed live via linkedin_ready_drafts: draft 56
+    // in Avula's thread on 2026-08-18, sent_at 8s after insertedAt, its own 60s sendAt not yet reached).
+    // content.js#sendLinkedInReply already reads the live page's own transcript to tell "still needs
+    // sending" apart from "someone already answered this thread" via its alreadyAnswered result — that's
+    // strictly more correct than the local heuristic, since it reflects what's really on screen rather
+    // than a timing guess, so nothing extra is needed here to catch true duplicates safely.
+    // A locally-inserted draft can outlive the moment external control started on its thread (e.g. an
+    // MCP client picked up the conversation right after this draft was inserted but before its own
+    // timeout elapsed) — re-check right before actually clicking Send, not just at insertion time.
+    // Only the URL-keyed path (managedAutoSend/current-user drafts) is checked here: those are exactly
+    // the mechanisms markExternalControl guards against, and draft.conversationId is already the
+    // thread's own URL for this path (see the folder-routing comment above), so linkedinThreadIdFromUrl
+    // can extract a real threadId from it with no extra plumbing.
+    if (!draft.folder) {
+      const threadId = linkedinThreadIdFromUrl(draft.conversationId);
+      if (threadId && await isLinkedinThreadExternal(threadId)) continue;
+    }
     const result = draft.folder
         ? await trySendLinkedinDraft(draft)
         : await trySendManagedLinkedinReply(draft.conversationId, draft.reply);
@@ -856,7 +906,6 @@ async function processLinkedinAutoSend() {
     // forever. A plain "couldn't send" (no tab open yet, box not ready) is the only case left to retry.
     if (result.sent || result.alreadyAnswered) {
       draft.sent = true;
-      if (draft.conversationId) alreadySentConversationIds.add(draft.conversationId);
       // Tell the backend this LinkedinReadyDraft was resolved without going through the
       // approve-send flow — otherwise it never leaves findBySentFalse(...) and keeps showing up
       // (and re-notifying) in the Android app forever, alongside whatever actually still needs
@@ -886,14 +935,34 @@ async function processLinkedinAutoSend() {
 async function trySendApprovedDraft(draft) {
   if (!draft.threadId) return false;
   const tabs = await chrome.tabs.query({ url: LINKEDIN_MESSAGING_URL_GLOB });
-  const tab = tabs.find((t) => linkedinThreadIdFromUrl(t.url) === draft.threadId);
-  if (!tab) return false;
+  if (!tabs.length) return false;
+  let tab = tabs.find((t) => linkedinThreadIdFromUrl(t.url) === draft.threadId);
+  if (!tab) {
+    const threadUrl = draft.threadUrl || `https://www.linkedin.com/messaging/thread/${draft.threadId}/`;
+    tab = tabs[0];
+    await chrome.tabs.update(tab.id, { url: threadUrl });
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 8000);
+      function listener(id, changeInfo) {
+        if (id === tab.id && changeInfo.status === 'complete') {
+          clearTimeout(timer);
+          chrome.tabs.onUpdated.removeListener(listener);
+          resolve();
+        }
+      }
+      chrome.tabs.onUpdated.addListener(listener);
+    });
+    await new Promise((r) => setTimeout(r, 1500));
+  }
   try {
     // Re-insert first: the candidate may have edited the text in the Android app, and the compose
     // box's current content (if any) could be stale, empty, or something else entirely.
     const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: draft.textToSend });
     if (!insertRes?.ok) return false;
     const sendRes = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY', text: draft.textToSend });
+    if (sendRes?.alreadyAnswered) {
+      return true;
+    }
     return !!sendRes?.sent;
   } catch (e) {
     return false;
@@ -907,6 +976,10 @@ async function pollApprovedSends() {
     if (!res.ok) return;
     const drafts = await res.json();
     for (const draft of drafts) {
+      // status mirrors LinkedinMessageStatus (draft/send) on the backend's linkedin_chat_messages row for
+      // this draft — the server endpoint already filters to unsent, but this is the explicit "still needs
+      // sending" check the same status field backs everywhere else (see the Recent Activity pill).
+      if (draft.status !== 'DRAFT') continue;
       if (await trySendApprovedDraft(draft)) {
         reportLinkedinDraftSent(draft.id);
       }
@@ -1002,6 +1075,31 @@ function lastIncomingMessageKey(messages) {
   return last ? `${last.sender}:${last.text}` : '';
 }
 
+/** How long a draft request can sit unresolved in pending/manualPending before we give up waiting on
+ * it — well past RateLimiterService's own 10-minute in-memory result cache, so anything that ever came
+ * back (DONE or FAILED) would almost certainly have been picked up by then; this is purely a backstop
+ * for a lost/evicted result the poll never got a chance to see. */
+const PENDING_DRAFT_MAX_AGE_MS = 15 * 60 * 1000;
+
+/**
+ * A draft request came back FAILED, or was given up on after sitting unresolved past
+ * PENDING_DRAFT_MAX_AGE_MS — without this, a single failed/lost generation attempt leaves
+ * seen[threadId] pointing at that exact unanswered message forever, since it was written optimistically
+ * once the request was accepted (see checkManagedContinuation's own comment on why it can't be written
+ * only after a confirmed success). That silently blocks every future retry (tab focus, mutation, the
+ * 1-minute backstop) even though nothing was ever actually drafted, inserted, or sent — the message just
+ * looks "already handled" forever. Only clears the entry if it still matches messageKey, so a genuinely
+ * newer draft (for a message that arrived since) is never clobbered.
+ */
+async function releaseSeenKeyIfStale(threadId, messageKey) {
+  if (!threadId || !messageKey) return;
+  const seen = await storageGet(LINKEDIN_MANAGED_SEEN_KEY, {});
+  if (seen[threadId] === messageKey) {
+    delete seen[threadId];
+    await chrome.storage.local.set({ [LINKEDIN_MANAGED_SEEN_KEY]: seen });
+  }
+}
+
 /** Fire-and-forget — appends whatever's new in this scrape to the webapp's durable per-thread transcript (LinkedinChatMessage), independent of whether this particular scrape also triggers a new draft below. */
 function postLinkedinChatHistory(threadId, messages) {
   fetch(`${API_BASE}/api/extension/linkedin-chat/history`, {
@@ -1011,14 +1109,32 @@ function postLinkedinChatHistory(threadId, messages) {
   }).catch(() => {});
 }
 
-async function isLinkedinThreadManaged(threadId) {
+/** Shared fetch behind isLinkedinThreadManaged/isLinkedinThreadExternal below — one round-trip for whichever caller needs both fields (checkManagedContinuation). */
+async function fetchLinkedinThreadStatus(threadId) {
   try {
     const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/managed?threadId=${encodeURIComponent(threadId)}`);
-    if (!res.ok) return false;
-    return !!(await res.json()).managed;
+    if (!res.ok) return { managed: false, external: false };
+    const body = await res.json();
+    return { managed: !!body.managed, external: !!body.external };
   } catch (e) {
-    return false;
+    return { managed: false, external: false };
   }
+}
+
+async function isLinkedinThreadManaged(threadId) {
+  return (await fetchLinkedinThreadStatus(threadId)).managed;
+}
+
+/**
+ * Whether an external MCP client (chat_read_conversation/chat_send_message, see
+ * com.jobsearcher.mcp.ExtensionMcpConfig) is currently driving this thread — checked right before every
+ * local LLM-drafting call site (checkManagedContinuation/checkCurrentUserConversation/runLinkedinCheck's
+ * managed branch) so this app's own auto-continuation never races an external agent's own reply on the
+ * same conversation. Deliberately checked AFTER this scrape's history is posted (postLinkedinChatHistory)
+ * — logging every chat stays unconditional, only the LLM draft/auto-send is what external control pauses.
+ */
+async function isLinkedinThreadExternal(threadId) {
+  return (await fetchLinkedinThreadStatus(threadId)).external;
 }
 
 async function checkManagedContinuation(tab) {
@@ -1035,9 +1151,9 @@ async function checkManagedContinuation(tab) {
   if (inFlightManagedThreads.has(threadId)) return; // already being checked by a concurrent event
   inFlightManagedThreads.add(threadId);
   try {
-    const managed = await isLinkedinThreadManaged(threadId);
-    chrome.runtime.sendMessage({ type: 'LINKEDIN_MANAGED_STATUS', threadId, managed }).catch(() => {});
-    if (!managed) return;
+    const status = await fetchLinkedinThreadStatus(threadId);
+    chrome.runtime.sendMessage({ type: 'LINKEDIN_MANAGED_STATUS', threadId, managed: status.managed, external: status.external }).catch(() => {});
+    if (!status.managed) return;
     let scrapeRes;
     try {
       scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_LINKEDIN_CHAT' });
@@ -1048,6 +1164,10 @@ async function checkManagedContinuation(tab) {
     if (!messages.length) return;
     postLinkedinChatHistory(threadId, messages);
     if (messages[messages.length - 1].sender !== 'them') return;
+
+    // An external MCP client is actively driving this thread — keep logging (above), but never let this
+    // app's own LLM draft/auto-send race whatever the external agent is about to do on the same message.
+    if (await isLinkedinThreadExternal(threadId)) return;
 
     const seen = await storageGet(LINKEDIN_MANAGED_SEEN_KEY, {});
     if (seen[threadId] === lastIncomingMessageKey(messages)) return; // already drafted for this exact unanswered message
@@ -1071,14 +1191,17 @@ async function checkManagedContinuation(tab) {
       // truth for "does this still need a reply", not this key — it exists purely to avoid
       // re-requesting an LLM draft for the same unanswered message from a second scrape, so it must
       // only ever reflect a request that's actually in flight or done.
-      seen[threadId] = lastIncomingMessageKey(messages);
+      const messageKey = lastIncomingMessageKey(messages);
+      seen[threadId] = messageKey;
       await chrome.storage.local.set({ [LINKEDIN_MANAGED_SEEN_KEY]: seen });
       // Same manualPending lane the side panel's own draft requests use — LINKEDIN_DRAFT_POLL_ALARM's
       // pollPendingManualLinkedinDrafts resolves it, inserts the reply, and — because autoSend is set
       // here whenever Agent mode isn't 'manual' — tags the resulting ready entry managedAutoSend so
       // processLinkedinAutoSend sends it on its very next tick instead of just leaving it inserted.
+      // messageKey lets pollPendingManualLinkedinDrafts roll back the seen-key above if this request
+      // ends up FAILED or lost (see releaseSeenKeyIfStale) instead of blocking retries forever.
       const pending = await storageGet(LINKEDIN_STORAGE_KEYS.manualPending, {});
-      pending[id] = { threadUrl: tab.url, name: scrapeRes?.name || '', startedAt: Date.now(), autoSend: agentMode !== 'manual' };
+      pending[id] = { threadUrl: tab.url, name: scrapeRes?.name || '', startedAt: Date.now(), autoSend: agentMode !== 'manual', messageKey };
       await chrome.storage.local.set({ [LINKEDIN_STORAGE_KEYS.manualPending]: pending });
     } catch (e) {
       // best-effort — seen[threadId] was never written above, so the next focus/tick/mutation event
@@ -1092,7 +1215,7 @@ async function checkManagedContinuation(tab) {
 }
 
 async function handleManagedTabChange(tab) {
-  if (!isSidePanelOpenInWindow(tab?.windowId) || !tab?.id || !tab.url) return;
+  if (!tab?.id || !tab.url) return;
   if (!linkedinThreadIdFromUrl(tab.url)) return; // not a specific open conversation — stay inert
   await checkManagedContinuation(tab);
 }
@@ -1148,7 +1271,13 @@ async function checkCurrentUserConversation(tab) {
       return; // content script not ready yet — the next focus/navigation event retries
     }
     const messages = scrapeRes?.messages || [];
-    if (!messages.length || messages[messages.length - 1].sender !== 'them') return;
+    if (!messages.length) return;
+    postLinkedinChatHistory(threadId, messages);
+    if (messages[messages.length - 1].sender !== 'them') return;
+
+    // See checkManagedContinuation's identical guard — an external MCP client already driving this
+    // thread means this app's own LLM must not also draft a reply for the same message.
+    if (await isLinkedinThreadExternal(threadId)) return;
 
     const seen = await storageGet(LINKEDIN_MANAGED_SEEN_KEY, {});
     if (seen[threadId] === lastIncomingMessageKey(messages)) return; // already drafted for this exact unanswered message
@@ -1167,7 +1296,8 @@ async function checkCurrentUserConversation(tab) {
       const { id } = await res.json();
       // Only mark this message "handled" once the draft request actually succeeded — see
       // checkManagedContinuation's identical fix above for why writing it before the fetch is wrong.
-      seen[threadId] = lastIncomingMessageKey(messages);
+      const messageKey = lastIncomingMessageKey(messages);
+      seen[threadId] = messageKey;
       await chrome.storage.local.set({ [LINKEDIN_MANAGED_SEEN_KEY]: seen });
       // Same manualPending lane the side panel's own draft requests use — LINKEDIN_DRAFT_POLL_ALARM's
       // pollPendingManualLinkedinDrafts resolves it and inserts the reply into this thread's compose box
@@ -1177,7 +1307,9 @@ async function checkCurrentUserConversation(tab) {
       // user — ... auto-send after 1 minute" promise is broken: pollPendingManualLinkedinDrafts would
       // never set managedAutoSend, so processLinkedinAutoSend would only send this draft if the
       // separate webapp "Allow auto answers" toggle happens to be on, leaving it inserted but unsent.
-      pending[id] = { threadUrl: tab.url, name: scrapeRes?.name || '', startedAt: Date.now(), autoSend: agentMode !== 'manual' };
+      // messageKey lets pollPendingManualLinkedinDrafts roll back the seen-key above if this request
+      // ends up FAILED or lost (see releaseSeenKeyIfStale) instead of blocking retries forever.
+      pending[id] = { threadUrl: tab.url, name: scrapeRes?.name || '', startedAt: Date.now(), autoSend: agentMode !== 'manual', messageKey };
       await chrome.storage.local.set({ [LINKEDIN_STORAGE_KEYS.manualPending]: pending });
     } catch (e) {
       // best-effort — seen[threadId] was never written above, so the next focus/tick/mutation event retries this exact message count
@@ -1191,7 +1323,7 @@ async function checkCurrentUserConversation(tab) {
 
 /** Gate + entry point shared by the onActivated/onUpdated listeners below. */
 async function handleCurrentUserModeTabChange(tab) {
-  if (!isSidePanelOpenInWindow(tab?.windowId) || agentMode !== 'currentUser' || !tab?.id || !tab.url) return;
+  if (agentMode !== 'currentUser' || !tab?.id || !tab.url) return;
   const threadId = linkedinThreadIdFromUrl(tab.url);
   if (!threadId) return; // not a specific open conversation — stay inert
   // A managed contact is already handled by checkManagedContinuation above regardless of Agent mode —
@@ -1312,6 +1444,15 @@ class AgentRun extends RunFSM {
     chrome.runtime.sendMessage({ type: 'AGENT_STATE', ...this.snapshotState() }).catch(() => {});
   }
 
+  /** Fire-and-forget durable log of the exact "can't do this" note also pushed onto this.history — see ExtensionApiController#agentLog / BrowserAgentLog. */
+  logIssue(message, url) {
+    fetch(`${API_BASE}/api/extension/agent/log`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal: this.goal, url: url || '', message })
+    }).catch(() => {});
+  }
+
   /** Asks the backend for the next action given the current page and the run's own history, polling the same way every other LLM call in this app does. */
   async decideNextAction(snapshot) {
     const res = await fetch(`${API_BASE}/api/extension/agent/step`, {
@@ -1355,7 +1496,9 @@ class AgentRun extends RunFSM {
     while (this.state === AgentState.RUNNING) {
       if (this.stepCount >= AGENT_MAX_STEPS) {
         this.setState(AgentState.DONE);
-        this.history.push({ note: `Stopped after reaching the ${AGENT_MAX_STEPS}-step limit` });
+        const note = `Stopped after reaching the ${AGENT_MAX_STEPS}-step limit`;
+        this.history.push({ note });
+        this.logIssue(note);
         break;
       }
       this.stepCount++;
@@ -1365,7 +1508,9 @@ class AgentRun extends RunFSM {
         snapshot = await chrome.tabs.sendMessage(this.tabId, { type: 'AGENT_READ_PAGE' });
       } catch (e) {
         this.setState(AgentState.ERROR);
-        this.history.push({ note: 'Lost the tab — it was closed or navigated to a page the extension cannot read' });
+        const note = 'Lost the tab — it was closed or navigated to a page the extension cannot read';
+        this.history.push({ note });
+        this.logIssue(note);
         break;
       }
 
@@ -1374,7 +1519,9 @@ class AgentRun extends RunFSM {
         action = await this.decideNextAction(snapshot);
       } catch (e) {
         this.setState(AgentState.ERROR);
-        this.history.push({ note: `Agent step failed: ${e.message}` });
+        const note = `Agent step failed: ${e.message}`;
+        this.history.push({ note });
+        this.logIssue(note, snapshot?.url);
         break;
       }
 

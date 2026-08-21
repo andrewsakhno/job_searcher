@@ -14,6 +14,7 @@ import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.network.model.EmailMatchDto;
 import com.jobsearcher.android.network.model.FacebookPostDto;
+import com.jobsearcher.android.network.model.FacebookPostsSyncRequest;
 import com.jobsearcher.android.network.model.FilterEntryDto;
 import com.jobsearcher.android.network.model.KnowledgeBankEntryDto;
 import com.jobsearcher.android.network.model.KnowledgeBankInterviewDto;
@@ -137,6 +138,39 @@ public class SyncManager {
         } catch (Exception e) {
             Log.e(TAG, "Sync error", e);
             notifyStatus(SyncStatus.ERROR_SYNC_FAILED, localized().getString(R.string.sync_status_sync_error, e.getMessage()));
+            return false;
+        }
+    }
+
+    /**
+     * FB Groups tab's pull-to-refresh: a scoped counterpart to {@link #syncNow()} that touches only
+     * {@code facebook_posts} — pushes pending swipe-deletions/hidden/useful status changes (the
+     * webapp applies these and, for hidden/useful, recalculates that post's relevance right there —
+     * see {@code SyncService#syncFacebookPosts}) and replaces the local mirror with a fresh snapshot,
+     * without running a full sync (which would also push/pull vacancies, notes, filters, etc.). Must
+     * not be called on the main thread. Returns {@code true} only if the round-trip succeeded.
+     */
+    public boolean syncFacebookPostsOnly() {
+        String host = resolveHost();
+        if (host == null) {
+            prefs.setWebappHost(null);
+            return false;
+        }
+        prefs.setWebappHost(host);
+
+        try {
+            AppDatabase db = AppDatabase.get(context);
+            FacebookPostsSyncRequest request = new FacebookPostsSyncRequest();
+            request.deletions = db.facebookPostDao().findPendingDeleteIds();
+            request.hidden = db.facebookPostDao().findPendingHiddenIds();
+            request.useful = db.facebookPostDao().findPendingUsefulIds();
+            SyncApiService api = buildApi(host);
+            Response<List<FacebookPostDto>> response = api.syncFacebookPosts(request).execute();
+            if (!response.isSuccessful() || response.body() == null) return false;
+            applyFacebookPosts(db, response.body());
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "FB posts sync error", e);
             return false;
         }
     }
@@ -366,6 +400,16 @@ public class SyncManager {
         // next full replace drops the local pending_dismiss row along with everything else.
         req.linkedinNotificationDismissals = db.linkedinNotificationDao().findPendingDismissIds();
 
+        // Ids swiped away on the FB Groups tab since the last sync — same resend-until-acked idiom;
+        // once the webapp soft-deletes the post, buildFacebookPosts stops including it and this
+        // table's own next full replace drops the local pending_delete row along with everything else.
+        req.facebookPostDeletions = db.facebookPostDao().findPendingDeleteIds();
+
+        // Ids hidden/marked useful via the FB Groups pill's buttons since the last sync — same
+        // resend-until-acked idiom as facebookPostDeletions above.
+        req.facebookPostHidden = db.facebookPostDao().findPendingHiddenIds();
+        req.facebookPostUseful = db.facebookPostDao().findPendingUsefulIds();
+
         return req;
     }
 
@@ -579,6 +623,8 @@ public class SyncManager {
             e.postUrl = dto.postUrl;
             e.postedAtText = dto.postedAtText;
             e.scrapedAt = dto.scrapedAt;
+            e.relevanceScore = dto.relevanceScore;
+            e.useful = dto.useful != null && dto.useful;
             entities.add(e);
         }
         db.runInTransaction(() -> {
@@ -614,6 +660,7 @@ public class SyncManager {
             e.sentAt = dto.sentAt;
             e.needsAnswer = dto.needsAnswer;
             e.interpretation = dto.interpretation;
+            e.cancelled = dto.cancelled;
             entities.add(e);
             if (!dto.sent) nowSentOrGoneCheck.add(dto.id);
         }

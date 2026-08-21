@@ -11,7 +11,6 @@ import com.jobsearcher.repository.StagingJobRepository;
 import com.jobsearcher.scraper.JobScraper;
 import java.util.Set;
 import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,10 +23,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @Service
@@ -47,8 +42,6 @@ public class JobSearchAgentService {
     private final JobSearcherProperties properties;
     private final LocationNormalizationService locationNormalizationService;
     private final SkillCanonicalizationService skillCanonicalizationService;
-
-    private ExecutorService executor;
 
     public JobSearchAgentService(List<JobScraper> scrapers,
                                  JobPostingRepository repository,
@@ -75,26 +68,7 @@ public class JobSearchAgentService {
         for (JobScraper s : scrapers) {
             stagingRepository.ensureTable(s.getKey());
         }
-        int poolSize = Math.max(1, scrapers.size());
-        this.executor = Executors.newFixedThreadPool(poolSize, r -> {
-            Thread t = new Thread(r, "scraper-worker");
-            t.setDaemon(true);
-            return t;
-        });
-        log.info("JobSearchAgent ready: {} scrapers, pool size {}", scrapers.size(), poolSize);
-    }
-
-    @PreDestroy
-    public void shutdown() {
-        if (executor != null) {
-            executor.shutdown();
-            try {
-                if (!executor.awaitTermination(10, TimeUnit.SECONDS)) executor.shutdownNow();
-            } catch (InterruptedException e) {
-                executor.shutdownNow();
-                Thread.currentThread().interrupt();
-            }
-        }
+        log.info("JobSearchAgent ready: {} scrapers", scrapers.size());
     }
 
     @Scheduled(
@@ -141,7 +115,10 @@ public class JobSearchAgentService {
     /**
      * Runs one search cycle:
      * <ol>
-     *   <li>Fan-out: every scraper fetches into its own staging table in parallel.</li>
+     *   <li>Fan-out: every scraper fetches into its own staging table, one scraper at a time —
+     *       sequential on purpose, so a full cycle never opens dozens of scrapers' worth of
+     *       concurrent outbound connections at once and starves other outbound calls sharing the
+     *       same egress (e.g. an LLM request queued around the same time).</li>
      *   <li>Drain: staging tables are read sequentially, filtered, deduped,
      *       saved into {@code job_postings}, then truncated.</li>
      *   <li>Cleanup (optional): physically deletes job_postings older than the configured
@@ -149,15 +126,13 @@ public class JobSearchAgentService {
      * </ol>
      */
     public SearchResult runSearch(boolean withCleanup) {
-        log.info("Starting parallel job search cycle.");
+        log.info("Starting sequential job search cycle.");
 
         LocalDateTime runAt = LocalDateTime.now();
 
-        List<CompletableFuture<Void>> futures = scrapers.stream()
-                .map(scraper -> CompletableFuture.runAsync(() -> runOne(scraper, runAt), executor))
-                .toList();
-
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+        for (JobScraper scraper : scrapers) {
+            runOne(scraper, runAt);
+        }
 
         List<JobPosting> newlySavedJobs = new ArrayList<>();
         int newJobs = drainStaging(newlySavedJobs);

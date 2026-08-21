@@ -10,6 +10,8 @@ public class FacebookPostDto {
     @SerializedName("authorUrl")    public String authorUrl;
     @SerializedName("text")         public String text;
     @SerializedName("postUrl")      public String postUrl;
-    @SerializedName("postedAtText") public String postedAtText;
-    @SerializedName("scrapedAt")    public String scrapedAt;
+    @SerializedName("postedAtText")    public String postedAtText;
+    @SerializedName("scrapedAt")       public String scrapedAt;
+    @SerializedName("relevanceScore")  public Integer relevanceScore;
+    @SerializedName("useful")          public Boolean useful;
 }

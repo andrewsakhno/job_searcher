@@ -44,6 +44,10 @@
     <string name="fbgroups_translate_failed">Не удалось перевести — попробуйте ещё раз</string>
     <string name="fbgroups_translate_same_language">Уже на вашем языке</string>
     <string name="fbgroups_open_facebook">Перейти на Facebook</string>
+    <string name="fbgroups_useful">Полезно</string>
+    <string name="fbgroups_useful_marked">Отмечено полезным</string>
+    <string name="fbgroups_hide">Скрыть</string>
+    <string name="fbgroups_visible_count">Видно: %1$d</string>
 
     <string name="kb_queue_empty">Пока нет черновиков для опроса.</string>
     <string name="kb_queue_pick_skill">С какого скилла начнём?</string>

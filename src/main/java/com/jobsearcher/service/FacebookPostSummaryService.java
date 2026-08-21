@@ -96,6 +96,20 @@ public class FacebookPostSummaryService {
         });
     }
 
+    /**
+     * Backfill counterpart to {@link #enqueueIfEligible}: queues every existing post still missing a
+     * summary (not just freshly-ingested ones) — e.g. posts that predate this feature, or that were
+     * skipped at ingest time because {@link RateLimiterService#isQuotaExhausted()} was true then. Safe
+     * to call repeatedly (see {@code FacebookPostQueueBackfillRunner}): re-checks eligibility and
+     * queue-dedup per id via {@link #enqueueIfEligible}, so an already-queued or already-summarized
+     * post is a no-op.
+     */
+    public void enqueueAllEligible() {
+        for (Long postId : facebookPostManager.findIdsMissingSummary()) {
+            enqueueIfEligible(postId);
+        }
+    }
+
     public boolean isQueued(Long postId) {
         return rateLimiterService.isJobQueued(String.valueOf(postId), RateLimiterService.RequestType.SUMMARIZE_FB_POST);
     }

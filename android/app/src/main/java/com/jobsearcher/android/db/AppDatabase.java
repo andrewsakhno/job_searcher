@@ -30,7 +30,7 @@ import com.jobsearcher.android.db.entity.VacancyEntity;
 
 @Database(
     entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class, PendingKbInterviewEntity.class, LinkedinNotificationEntity.class, FacebookPostEntity.class, FacebookPostTranslationEntity.class},
-    version = 16,
+    version = 20,
     exportSchema = false
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -209,6 +209,40 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    /** Adds the relevance score (0-100, mirrored from {@code FacebookPost#relevanceScore}) shown as a nested pill on the FB Groups tab and used by its min-score filter. */
+    static final Migration MIGRATION_16_17 = new Migration(16, 17) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE facebook_posts ADD COLUMN relevance_score INTEGER");
+        }
+    };
+
+    /** Mirrors the backend's {@code LinkedinReadyDraft#cancelled} — the candidate's "don't send this" marker, settable from here or the webapp's Recent-activity chat view (see {@code LinkedinNotificationAdapter#isActionable}). */
+    static final Migration MIGRATION_17_18 = new Migration(17, 18) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE linkedin_notifications ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0");
+        }
+    };
+
+    /** Backs the "FB Groups" tab's swipe-to-delete gesture — same locally-owned pending flag idiom as linkedin_notifications' pending_dismiss. */
+    static final Migration MIGRATION_18_19 = new Migration(18, 19) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE facebook_posts ADD COLUMN pending_delete INTEGER NOT NULL DEFAULT 0");
+        }
+    };
+
+    /** Backs the "FB Groups" pill's "Скрыть"/"Полезно" buttons — {@code pending_hidden} mirrors {@code pending_delete}'s idiom, {@code useful} mirrors the webapp-authoritative flag ({@code FacebookPost#isUseful()}). */
+    static final Migration MIGRATION_19_20 = new Migration(19, 20) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE facebook_posts ADD COLUMN pending_hidden INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE facebook_posts ADD COLUMN pending_useful INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE facebook_posts ADD COLUMN useful INTEGER NOT NULL DEFAULT 0");
+        }
+    };
+
     public abstract VacancyDao vacancyDao();
     public abstract FilterEntryDao filterEntryDao();
     public abstract NoteDao noteDao();
@@ -227,7 +261,7 @@ public abstract class AppDatabase extends RoomDatabase {
                             context.getApplicationContext(),
                             AppDatabase.class,
                             "job_searcher.db")
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
                         .build();
                 }
             }

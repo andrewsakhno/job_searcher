@@ -15,4 +15,6 @@ public interface LinkedinChatMessageRepository extends JpaRepository<LinkedinCha
     void deleteByThreadId(String threadId);
 
     Optional<LinkedinChatMessage> findByThreadIdAndPosition(String threadId, int position);
+
+    Optional<LinkedinChatMessage> findByReadyDraftId(Long readyDraftId);
 }

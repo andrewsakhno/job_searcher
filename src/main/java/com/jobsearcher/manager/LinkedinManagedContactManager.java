@@ -19,6 +19,10 @@ import java.util.Optional;
 @Component
 public class LinkedinManagedContactManager {
 
+    /** How long {@link #markExternalControl} keeps {@link #isExternal} true after the last external MCP touch — edited nowhere yet (no UI card for this single value), same "read fresh with a hardcoded fallback" pattern as every other {@link JsProperty}-backed setting here. */
+    public static final String EXTERNAL_CONTROL_STALE_MINUTES_KEY = "linkedin_external_control_stale_minutes";
+    public static final int DEFAULT_EXTERNAL_CONTROL_STALE_MINUTES = 15;
+
     private final LinkedinManagedContactRepository repository;
     private final JsPropertyManager jsPropertyManager;
 
@@ -142,5 +146,42 @@ public class LinkedinManagedContactManager {
     @Transactional
     public void clearSummary(String threadId) {
         repository.findByThreadId(threadId).ifPresent(contact -> contact.setSummaryText(null));
+    }
+
+    /**
+     * Marks a thread as under external (MCP client) control right now — called from {@code
+     * chat_read_conversation}/{@code chat_send_message} (see {@code com.jobsearcher.mcp.ExtensionMcpConfig}),
+     * never by the candidate's own extension UI. Ensures the thread is managed first (an external client may
+     * be the first thing ever touching this thread, with no prior Start click) and bumps {@code lastMessageAt}
+     * the same way a Start click does, so it doesn't simultaneously read as "stale" on the managed list.
+     */
+    @Transactional
+    public void markExternalControl(String threadId, String threadUrl, String contactName) {
+        LinkedinManagedContact contact = markManaged(threadId, threadUrl, contactName);
+        contact.setExternalControlAt(LocalDateTime.now());
+    }
+
+    /**
+     * Whether an external MCP client touched this thread within {@link #EXTERNAL_CONTROL_STALE_MINUTES_KEY}
+     * minutes — {@code chrome-extension/background.js} checks this before drafting/auto-sending its own
+     * (LLM-generated) reply for a thread, so a candidate's local auto-continuation and an external agent's
+     * MCP-driven control never both act on the same conversation at once. Auto-expires on its own (no
+     * explicit "release" call) once the external client stops touching the thread.
+     */
+    @Transactional(readOnly = true)
+    public boolean isExternal(String threadId) {
+        if (threadId == null) return false;
+        return repository.findByThreadId(threadId)
+                .map(LinkedinManagedContact::getExternalControlAt)
+                .filter(at -> at.isAfter(LocalDateTime.now().minusMinutes(externalControlStaleMinutes())))
+                .isPresent();
+    }
+
+    private int externalControlStaleMinutes() {
+        return jsPropertyManager.findById(EXTERNAL_CONTROL_STALE_MINUTES_KEY)
+                .map(JsProperty::getValue)
+                .map(v -> { try { return Integer.parseInt(v.trim()); } catch (Exception e) { return null; } })
+                .filter(m -> m != null && m > 0)
+                .orElse(DEFAULT_EXTERNAL_CONTROL_STALE_MINUTES);
     }
 }

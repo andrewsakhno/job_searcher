@@ -102,6 +102,9 @@ public class SyncService {
         applyKnowledgeBankResolutions(request.getKnowledgeBankResolutions());
         applyKnowledgeBankInterviews(request.getKnowledgeBankInterviews());
         applyLinkedinNotificationDismissals(request.getLinkedinNotificationDismissals());
+        applyFacebookPostDeletions(request.getFacebookPostDeletions());
+        applyFacebookPostHidden(request.getFacebookPostHidden());
+        applyFacebookPostUseful(request.getFacebookPostUseful());
 
         LocalDateTime syncedAt = LocalDateTime.now().minusSeconds(SYNC_CURSOR_SAFETY_BUFFER_SECONDS);
         CvMatchService.Thresholds thresholds = cvMatchService.getThresholds();
@@ -392,6 +395,45 @@ public class SyncService {
         }
     }
 
+    /** Applies swipe-to-delete gestures from Android's FB Groups tab — same soft-delete {@link FacebookPostManager#markDeleted} the webapp fbgroups page's own delete icon uses. */
+    private void applyFacebookPostDeletions(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        for (Long id : ids) {
+            facebookPostManager.markDeleted(id);
+        }
+    }
+
+    /** Applies "Скрыть" button taps from Android's FB Groups tab — see {@link FacebookPostManager#markHidden}. */
+    private void applyFacebookPostHidden(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        for (Long id : ids) {
+            facebookPostManager.markHidden(id);
+        }
+    }
+
+    /** Applies "Полезно" button taps from Android's FB Groups tab — see {@link FacebookPostManager#markUseful}. */
+    private void applyFacebookPostUseful(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        for (Long id : ids) {
+            facebookPostManager.markUseful(id);
+        }
+    }
+
+    /**
+     * Scoped counterpart to {@link #sync} for the Android FB Groups tab's pull-to-refresh: pushes
+     * just the swipe-deletions/hidden/useful status changes and pulls a fresh {@link #buildFacebookPosts}
+     * snapshot, without touching every other synced table (vacancies, notes, filters, ...) a full sync
+     * round-trip would also push/pull. Applying hidden/useful here is itself the "relevance
+     * recalculation mechanism" the pull-to-refresh triggers: {@link FacebookPostManager#markHidden}
+     * excludes the post from relevance entirely, {@link FacebookPostManager#markUseful} pins it to 100.
+     */
+    public List<FacebookPostDto> syncFacebookPosts(FacebookPostsSyncRequest request) {
+        applyFacebookPostDeletions(request.getDeletions());
+        applyFacebookPostHidden(request.getHidden());
+        applyFacebookPostUseful(request.getUseful());
+        return buildFacebookPosts();
+    }
+
     /**
      * Full history (not a delta) of every non-dismissed LinkedIn ready draft ever created, newest
      * first — backs the Android app's single merged LinkedIn Notifications tab (still-pending rows
@@ -413,16 +455,25 @@ public class SyncService {
             dto.setSentAt(formatDateTime(d.getSentAt()));
             dto.setNeedsAnswer(d.isNeedsAnswer());
             dto.setInterpretation(d.getInterpretation());
+            dto.setCancelled(d.isCancelled());
             return dto;
         }).collect(Collectors.toList());
     }
 
     /**
      * Recent Facebook group posts for the Android "FB Groups" tab — full snapshot of the last
-     * {@link #FACEBOOK_POSTS_SYNC_HOURS} hours (not a delta), read-only, mirroring {@link #buildEmailMatches}.
+     * {@link #FACEBOOK_POSTS_SYNC_HOURS} hours (not a delta), mirroring {@link #buildEmailMatches}.
+     * Excludes posts soft-deleted since the last snapshot (via the webapp's own delete icon, or via
+     * {@link #applyFacebookPostDeletions} above) so a swiped-away post's local {@code pending_delete}
+     * row drops out on this sync's full replace, same as {@link #buildLinkedinNotifications} excludes
+     * dismissed rows — {@link FacebookPostManager#findRecent} itself stays unfiltered since the
+     * Chrome extension's own recent-posts endpoint reuses it and still wants deleted posts included.
+     * Also excludes posts hidden via {@link #applyFacebookPostHidden}, same drop-out idiom.
      */
     private List<FacebookPostDto> buildFacebookPosts() {
-        return facebookPostManager.findRecent(FACEBOOK_POSTS_SYNC_HOURS).stream().map(p -> {
+        return facebookPostManager.findRecent(FACEBOOK_POSTS_SYNC_HOURS).stream()
+                .filter(p -> !p.isDeleted() && !p.isHidden())
+                .map(p -> {
             FacebookPostDto dto = new FacebookPostDto();
             dto.setId(p.getId());
             dto.setGroupName(p.getGroupName());
@@ -433,6 +484,8 @@ public class SyncService {
             dto.setPostUrl(p.getPostUrl());
             dto.setPostedAtText(p.getPostedAtText());
             dto.setScrapedAt(formatDateTime(p.getScrapedAt()));
+            dto.setRelevanceScore(p.getRelevanceScore());
+            dto.setUseful(p.isUseful());
             return dto;
         }).collect(Collectors.toList());
     }

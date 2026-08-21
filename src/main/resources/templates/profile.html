@@ -53,6 +53,7 @@
         .la-msg-row { display: flex; }
         .la-msg-row.la-msg-row-me { justify-content: flex-end; }
         .la-msg-bubble {
+            position: relative;
             max-width: 75%;
             padding: 0.5rem 0.75rem;
             border-radius: 1rem;
@@ -63,6 +64,35 @@
         }
         .la-msg-them { background: #fff; border: 1px solid #dee2e6; border-bottom-left-radius: 0.25rem; }
         .la-msg-me { background: #0b5ed7; color: #fff; border-bottom-right-radius: 0.25rem; }
+        /* Overlapping status pill on the candidate's own message bubbles — see LinkedinMessageStatus (draft/send). */
+        .la-msg-status-pill {
+            position: absolute;
+            bottom: 2px;
+            right: 8px;
+            padding: 0 6px;
+            border-radius: 8px;
+            font-size: 0.62rem;
+            font-weight: 600;
+            line-height: 1.4;
+            text-transform: uppercase;
+            letter-spacing: 0.02em;
+        }
+        .la-msg-status-draft { background: rgba(255, 193, 7, 0.9); color: #664d03; }
+        .la-msg-status-send { background: rgba(255, 255, 255, 0.25); color: #fff; }
+        .la-msg-status-cancelled { background: rgba(220, 53, 69, 0.9); color: #fff; }
+        /* Cancel/Uncancel toggle beside a still-DRAFT bubble (la-msg-row is a flex row) — see profile.js#toggleLinkedinDraftCancelled. */
+        .la-msg-row .la-msg-cancel-toggle {
+            align-self: flex-end;
+            margin: 0 4px 0.5rem;
+            font-size: 0.7rem;
+            padding: 0 6px;
+            border: 1px solid #dc3545;
+            border-radius: 8px;
+            background: #fff;
+            color: #dc3545;
+            line-height: 1.5;
+        }
+        .la-msg-row .la-msg-cancel-toggle[data-cancelled="1"] { border-color: #6c757d; color: #6c757d; }
     </style>
 </head>
 <body>

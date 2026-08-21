@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.config.DefaultValuesConfig;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.LinkedinBotLogManager;
+import com.jobsearcher.manager.LinkedinChatMessageManager;
 import com.jobsearcher.manager.LinkedinManagedContactManager;
 import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.manager.LinkedinReplyRuleManager;
@@ -24,6 +25,7 @@ import org.springframework.stereotype.Service;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -121,6 +123,7 @@ public class LinkedinChatReplyService {
     private final LinkedinReadyDraftManager readyDraftManager;
     private final LinkedinBotLogManager botLogManager;
     private final LinkedinManagedContactManager managedContactManager;
+    private final LinkedinChatMessageManager chatMessageManager;
     private final PushNotificationService pushNotificationService;
     private final LinkedinAgentStatusService agentStatusService;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -133,6 +136,7 @@ public class LinkedinChatReplyService {
                                      LinkedinReadyDraftManager readyDraftManager,
                                      LinkedinBotLogManager botLogManager,
                                      LinkedinManagedContactManager managedContactManager,
+                                     LinkedinChatMessageManager chatMessageManager,
                                      PushNotificationService pushNotificationService,
                                      LinkedinAgentStatusService agentStatusService) {
         this.rateLimiterService = rateLimiterService;
@@ -143,6 +147,7 @@ public class LinkedinChatReplyService {
         this.readyDraftManager = readyDraftManager;
         this.botLogManager = botLogManager;
         this.managedContactManager = managedContactManager;
+        this.chatMessageManager = chatMessageManager;
         this.pushNotificationService = pushNotificationService;
         this.agentStatusService = agentStatusService;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.LINKEDIN_CHAT_REPLY, this::runGenerate);
@@ -275,6 +280,33 @@ public class LinkedinChatReplyService {
     }
 
     private Map<String, Object> doRunGenerate(Map<String, String> payload) throws Exception {
+        // Durable, server-side dedup: runs here (inside the one-at-a-time interactive-lane worker,
+        // not at enqueue time) so it also closes the race between two near-simultaneous watches (a tab
+        // focus event and the 1-minute backstop, say) each enqueuing their own request for the same
+        // unanswered message — whichever reaches the front of the FIFO second sees the first one's
+        // already-persisted LinkedinReadyDraft row and skips, rather than burning a second LLM call and
+        // risking two live drafts for one contact. Skipped when resolvesDraftId is set: that call is
+        // itself resolving the one outstanding row this check would otherwise find, so it must go
+        // through to the real generation instead of short-circuiting into returning itself unchanged.
+        String threadId = payload.get("threadId");
+        if (threadId != null && !threadId.isBlank() && payload.get("resolvesDraftId") == null) {
+            Optional<LinkedinReadyDraft> outstanding = readyDraftManager.findOutstanding(threadId);
+            if (outstanding.isPresent()) {
+                LinkedinReadyDraft draft = outstanding.get();
+                log.info("LinkedIn chat reply: skipping generation for threadId={} — an outstanding draft/question already exists (id={})",
+                        threadId, draft.getId());
+                agentStatusService.publish(draft.isNeedsAnswer() ? "needs-input" : "drafted", threadId, payload.get("contactName"),
+                        draft.isNeedsAnswer() ? String.valueOf(draft.getInterpretation()) : String.valueOf(draft.getReplyText()));
+                Map<String, Object> result = new HashMap<>();
+                result.put("reply", draft.getReplyText() == null ? "" : draft.getReplyText());
+                result.put("confident", draft.isConfident());
+                result.put("readyDraftId", draft.getId());
+                if (draft.isNeedsAnswer()) {
+                    result.put("interpretation", draft.getInterpretation());
+                }
+                return result;
+            }
+        }
         String masterCv = jsPropertyManager.findById(CoverLetterGenerationService.PROFILE_TEXT_KEY)
                 .map(JsProperty::getValue).orElse("");
         if (masterCv.isBlank()) {
@@ -368,6 +400,10 @@ public class LinkedinChatReplyService {
             }
             parsed.put("readyDraftId", draft.getId());
             botLogManager.linkReadyDraft(botLogId, draft.getId());
+            String threadId = payload.get("threadId");
+            if (threadId != null && !threadId.isBlank()) {
+                chatMessageManager.createDraft(threadId, reply, draft.getId());
+            }
             pushNotificationService.notifyLinkedinDraftReady(draft);
         } catch (Exception e) {
             log.error("Failed to record ready LinkedIn draft / send push notification", e);

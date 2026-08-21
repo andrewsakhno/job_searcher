@@ -14,6 +14,7 @@ public class LinkedinReadyDraftDto {
     private String sentAt;
     private boolean needsAnswer;
     private String interpretation;
+    private boolean cancelled;
 
     public LinkedinReadyDraftDto() {}
 
@@ -43,4 +44,6 @@ public class LinkedinReadyDraftDto {
     public void setNeedsAnswer(boolean needsAnswer) { this.needsAnswer = needsAnswer; }
     public String getInterpretation() { return interpretation; }
     public void setInterpretation(String interpretation) { this.interpretation = interpretation; }
+    public boolean isCancelled() { return cancelled; }
+    public void setCancelled(boolean cancelled) { this.cancelled = cancelled; }
 }

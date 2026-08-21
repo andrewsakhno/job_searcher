@@ -179,6 +179,7 @@ job-searcher:
     stale-after: 3600000    # re-check a row once its last check is older than this (default: 1 hour)
     batch-size: 40          # rows checked per run
     timeout-ms: 10000
+    max-concurrency: 8      # checks actually in flight at once within a batch (caps concurrent outbound connections)
 
   schedule:
     enabled: true

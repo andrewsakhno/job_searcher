@@ -439,10 +439,28 @@
       "PowerShell(wsl -d Debian -- bash -lc \"docker exec jobsearcher-db psql -U jobsearcher -d jobsearcher -c \\\\\"DELETE FROM facebook_posts WHERE external_post_id = '123456789';\\\\\"\")",
       "PowerShell(wsl -d Debian -- bash -lc 'docker exec jobsearcher-db psql -U jobsearcher -d jobsearcher -c \"DELETE FROM facebook_posts WHERE external_post_id = '\"'\"'123456789'\"'\"';\"')",
       "Bash(command -v mvn)",
-      "Bash(command -v javac)"
+      "Bash(command -v javac)",
+      "mcp__job-searcher__linkedin_debug_action",
+      "Bash(./mvnw -q -o compile)",
+      "Bash(./mvnw -q -DskipTests compile)",
+      "Bash(./gradlew :app:compileDebugJavaWithJavac -q --offline)",
+      "Bash(java -version)",
+      "mcp__maestro__list_devices",
+      "mcp__maestro__take_screenshot",
+      "mcp__maestro__inspect_screen",
+      "PowerShell(wsl docker ps --format \"table {{.Names}}\\\\t{{.Ports}}\")",
+      "PowerShell(wsl docker logs jobsearcher-app --tail 30)",
+      "PowerShell(wsl docker inspect jobsearcher-app --format \"{{.Created}}\")",
+      "Read(//c/Users/asakh/IdeaProjects/job_searcher/**)",
+      "Bash(powershell -c \"Get-Item 'src\\\\main\\\\java\\\\com\\\\jobsearcher\\\\service\\\\SyncService.java','src\\\\main\\\\java\\\\com\\\\jobsearcher\\\\web\\\\sync\\\\FacebookPostDto.java' | Select Name, LastWriteTime\")",
+      "PowerShell(wsl bash -lc \"cd /mnt/c/Users/asakh/IdeaProjects/job_searcher && docker compose up -d --build app 2>&1 | tail -60\")",
+      "mcp__maestro__run",
+      "mcp__idea__execute_sql_query"
     ]
   },
+  "enableAllProjectMcpServers": true,
   "enabledMcpjsonServers": [
-    "postgres"
+    "postgres",
+    "job-searcher"
   ]
 }

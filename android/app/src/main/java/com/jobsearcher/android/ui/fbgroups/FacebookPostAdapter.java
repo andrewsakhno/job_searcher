@@ -1,5 +1,6 @@
 package com.jobsearcher.android.ui.fbgroups;
 
+import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
@@ -10,6 +11,7 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.LinearInterpolator;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -35,12 +37,12 @@ import java.util.Locale;
 import java.util.concurrent.Executor;
 
 /**
- * Read-only pill list of Facebook group posts, one row shape only — pill-styled header (group +
- * author + a translate icon) plus body text, same visual language as {@code VacancyAdapter}/{@code
- * LinkedinNotificationAdapter}'s read-only pill rows. The card itself isn't clickable; a dedicated
- * "Go to Facebook" link at the bottom opens {@link FacebookPostEntity#postUrl} in the browser, and
- * the translate pill runs an on-device ML Kit translation and swaps the body text in place — no app
- * switch.
+ * Pill list of Facebook group posts, one row shape only — pill-styled header (group + author + a
+ * translate icon) plus body text, same visual language as {@code VacancyAdapter}/{@code
+ * LinkedinNotificationAdapter}'s pill rows. The card itself isn't clickable; a dedicated
+ * "Go to Facebook" link at the bottom opens {@link FacebookPostEntity#postUrl} in the browser, the
+ * translate pill runs an on-device ML Kit translation and swaps the body text in place — no app
+ * switch — and the "Полезно"/"Скрыть" buttons next to it delegate to {@link PostActionListener}.
  */
 public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapter.ViewHolder> {
 
@@ -49,19 +51,36 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
     private static final int AUTHOR_TEXT = Color.parseColor("#212529");
     private static final int TRANSLATE_BG = Color.parseColor("#4285F4");
     private static final int TRANSLATE_ACTIVE_BG = Color.parseColor("#34A853");
+    private static final int RELEVANCE_HIGH_BG = Color.parseColor("#34A853");
+    private static final int RELEVANCE_MID_BG = Color.parseColor("#F9AB00");
+    private static final int RELEVANCE_LOW_BG = Color.parseColor("#EA4335");
+    private static final int USEFUL_ACTIVE_COLOR = Color.parseColor("#34A853");
+    private static final int USEFUL_INACTIVE_COLOR = Color.parseColor("#6C757D");
+
+    /** Backs the pill's "Полезно"/"Скрыть" buttons — implemented by {@code FacebookPostsFragment}, which runs the DAO write on its own executor (same split as the swipe-to-delete gesture it already handles). */
+    public interface PostActionListener {
+        void onMarkUseful(long postId);
+        void onHide(long postId);
+    }
 
     private final FacebookPostTranslationDao translationDao;
     private final Executor executor;
+    private final PostActionListener actionListener;
     private List<FacebookPostEntity> items = new ArrayList<>();
 
-    public FacebookPostAdapter(FacebookPostTranslationDao translationDao, Executor executor) {
+    public FacebookPostAdapter(FacebookPostTranslationDao translationDao, Executor executor, PostActionListener actionListener) {
         this.translationDao = translationDao;
         this.executor = executor;
+        this.actionListener = actionListener;
     }
 
     public void setItems(List<FacebookPostEntity> items) {
         this.items = items != null ? items : new ArrayList<>();
         notifyDataSetChanged();
+    }
+
+    public FacebookPostEntity getItem(int position) {
+        return position >= 0 && position < items.size() ? items.get(position) : null;
     }
 
     @NonNull
@@ -84,7 +103,7 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
 
     class ViewHolder extends RecyclerView.ViewHolder {
         final FlexboxLayout flHeader;
-        final TextView tvText, tvTime, tvLink;
+        final TextView tvText, tvTime, tvLink, tvUseful, tvHide;
         boolean translated;
 
         ViewHolder(View itemView) {
@@ -93,6 +112,8 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
             tvText   = itemView.findViewById(R.id.tv_post_text);
             tvTime   = itemView.findViewById(R.id.tv_post_time);
             tvLink   = itemView.findViewById(R.id.tv_post_link);
+            tvUseful = itemView.findViewById(R.id.tv_post_useful);
+            tvHide   = itemView.findViewById(R.id.tv_post_hide);
         }
 
         void bind(FacebookPostEntity post) {
@@ -106,6 +127,10 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
             String author = post.author != null && !post.author.isEmpty()
                 ? post.author : ctx.getString(R.string.fbgroups_unknown_author);
             flHeader.addView(makePill(ctx, author, AUTHOR_BG, AUTHOR_TEXT));
+
+            if (post.relevanceScore != null) {
+                flHeader.addView(makeRelevancePill(ctx, post.relevanceScore));
+            }
 
             translated = false;
             if (post.text != null && !post.text.isEmpty()) {
@@ -127,6 +152,27 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
                     // No browser / malformed URL — silently ignore, same as VacancyAdapter's link taps.
                 }
             } : null);
+
+            bindUseful(post);
+            tvHide.setText(R.string.fbgroups_hide);
+            tvHide.setOnClickListener(v -> actionListener.onHide(post.id));
+        }
+
+        /** Reflects {@link FacebookPostEntity#useful} in the button's label/color and disables it once
+         *  applied — marking useful is one-way from this UI, same as the swipe-to-delete gesture has
+         *  no undo either. */
+        private void bindUseful(FacebookPostEntity post) {
+            if (post.useful) {
+                tvUseful.setText(R.string.fbgroups_useful_marked);
+                tvUseful.setTextColor(USEFUL_ACTIVE_COLOR);
+                tvUseful.setEnabled(false);
+                tvUseful.setOnClickListener(null);
+            } else {
+                tvUseful.setText(R.string.fbgroups_useful);
+                tvUseful.setTextColor(USEFUL_INACTIVE_COLOR);
+                tvUseful.setEnabled(true);
+                tvUseful.setOnClickListener(v -> actionListener.onMarkUseful(post.id));
+            }
         }
 
         private String formatTimestamp(String raw) {
@@ -159,6 +205,12 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
             lp.setMargins(m, m, m, m);
             tv.setLayoutParams(lp);
             return tv;
+        }
+
+        /** Nested pill showing just the 0-100 relevance score, color-banded like the webapp's {@code fbpost-relevance-badge} (high/mid/low). */
+        private TextView makeRelevancePill(Context ctx, int relevanceScore) {
+            int bg = relevanceScore >= 70 ? RELEVANCE_HIGH_BG : (relevanceScore >= 40 ? RELEVANCE_MID_BG : RELEVANCE_LOW_BG);
+            return makePill(ctx, String.valueOf(relevanceScore), bg, Color.WHITE);
         }
 
         private ImageView makeTranslatePill(Context ctx, long postId, String text) {
@@ -201,11 +253,13 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
             final String target = targetTag;
 
             iv.setEnabled(false);
+            startSpin(iv);
             executor.execute(() -> {
                 FacebookPostTranslationEntity cached = translationDao.find(postId);
                 boolean hit = cached != null && target.equals(cached.targetLang);
                 iv.post(() -> {
                     if (hit) {
+                        stopSpin(iv);
                         iv.setEnabled(true);
                         tvText.setText(cached.translatedText);
                         translated = true;
@@ -221,11 +275,13 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
             LanguageIdentification.getClient().identifyLanguage(originalText)
                 .addOnSuccessListener(sourceTag -> {
                     if ("und".equals(sourceTag)) {
+                        stopSpin(iv);
                         iv.setEnabled(true);
                         Toast.makeText(ctx, R.string.fbgroups_translate_failed, Toast.LENGTH_SHORT).show();
                         return;
                     }
                     if (targetTag.equals(sourceTag)) {
+                        stopSpin(iv);
                         iv.setEnabled(true);
                         Toast.makeText(ctx, R.string.fbgroups_translate_same_language, Toast.LENGTH_SHORT).show();
                         return;
@@ -233,6 +289,7 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
                     runTranslation(ctx, iv, postId, originalText, sourceTag, targetTag);
                 })
                 .addOnFailureListener(e -> {
+                    stopSpin(iv);
                     iv.setEnabled(true);
                     Toast.makeText(ctx, R.string.fbgroups_translate_failed, Toast.LENGTH_SHORT).show();
                 });
@@ -248,6 +305,7 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
             translator.downloadModelIfNeeded()
                 .addOnSuccessListener(unused -> translator.translate(originalText)
                     .addOnSuccessListener(translatedText -> {
+                        stopSpin(iv);
                         iv.setEnabled(true);
                         tvText.setText(translatedText);
                         translated = true;
@@ -256,11 +314,13 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
                         saveTranslation(postId, translatedText, targetTag);
                     })
                     .addOnFailureListener(e -> {
+                        stopSpin(iv);
                         iv.setEnabled(true);
                         Toast.makeText(ctx, R.string.fbgroups_translate_failed, Toast.LENGTH_SHORT).show();
                         translator.close();
                     }))
                 .addOnFailureListener(e -> {
+                    stopSpin(iv);
                     iv.setEnabled(true);
                     Toast.makeText(ctx, R.string.fbgroups_translate_failed, Toast.LENGTH_SHORT).show();
                     translator.close();
@@ -275,6 +335,23 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
                 e.targetLang = targetTag;
                 translationDao.upsert(e);
             });
+        }
+
+        private void startSpin(ImageView iv) {
+            ObjectAnimator spin = ObjectAnimator.ofFloat(iv, View.ROTATION, 0f, 360f);
+            spin.setDuration(800);
+            spin.setRepeatCount(ObjectAnimator.INFINITE);
+            spin.setInterpolator(new LinearInterpolator());
+            iv.setTag(spin);
+            spin.start();
+        }
+
+        private void stopSpin(ImageView iv) {
+            if (iv.getTag() instanceof ObjectAnimator) {
+                ((ObjectAnimator) iv.getTag()).cancel();
+                iv.setTag(null);
+            }
+            iv.setRotation(0f);
         }
 
         private void setPillActive(ImageView iv, boolean active) {

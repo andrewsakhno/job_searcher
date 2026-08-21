@@ -154,7 +154,8 @@ initModelOverrideWidget(document.getElementById('cvMatchManualModelOverride'), '
 async function loadCvMatchVectorSettings() {
     const resp = await apiFetch('/api/cv-match-vector-settings');
     const data = await resp.json();
-    document.getElementById('cvMatchVectorThreshold').value = data.threshold ?? 0.25;
+    document.getElementById('cvMatchVectorThreshold').value = data.threshold ?? 0.5;
+    document.getElementById('cvMatchVectorAliases').value = data.aliases ?? '';
 }
 
 document.getElementById('saveCvMatchVectorSettingsBtn').addEventListener('click', async () => {
@@ -169,7 +170,10 @@ document.getElementById('saveCvMatchVectorSettingsBtn').addEventListener('click'
         const resp = await apiFetch('/api/cv-match-vector-settings', {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({threshold: parseFloat(document.getElementById('cvMatchVectorThreshold').value)})
+            body: JSON.stringify({
+                threshold: parseFloat(document.getElementById('cvMatchVectorThreshold').value),
+                aliases: document.getElementById('cvMatchVectorAliases').value
+            })
         });
         if (!resp.ok) throw new Error('Status ' + resp.status);
         await loadCvMatchVectorSettings();
@@ -349,6 +353,7 @@ async function loadCvGenerateSettings() {
     const data = await resp.json();
     document.getElementById('cvGeneratePrompt').value = data.prompt || '';
     document.getElementById('cvGenerateReviewerEnabled').checked = !!data.reviewerEnabled;
+    document.getElementById('cvGenerateOptimizedEnabled').checked = !!data.optimizedEnabled;
 }
 
 async function saveCvGeneratePrompt(prompt) {
@@ -365,7 +370,8 @@ async function saveCvGeneratePrompt(prompt) {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({
                 prompt,
-                reviewerEnabled: document.getElementById('cvGenerateReviewerEnabled').checked
+                reviewerEnabled: document.getElementById('cvGenerateReviewerEnabled').checked,
+                optimizedEnabled: document.getElementById('cvGenerateOptimizedEnabled').checked
             })
         });
         if (!resp.ok) throw new Error('Status ' + resp.status);
@@ -501,6 +507,106 @@ document.getElementById('resetCvGenerateClarificationPromptBtn').addEventListene
 });
 
 loadCvGenerateClarificationSettings();
+
+async function loadCvGenerateBaseSettings() {
+    const resp = await apiFetch('/api/cv-generate-base-settings');
+    const data = await resp.json();
+    document.getElementById('cvGenerateBasePrompt').value = data.prompt || '';
+}
+
+async function saveCvGenerateBasePrompt(prompt) {
+    const btn = document.getElementById('saveCvGenerateBaseSettingsBtn');
+    const spinner = document.getElementById('saveCvGenerateBaseSettingsSpinner');
+    const msg = document.getElementById('saveCvGenerateBaseSettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/cv-generate-base-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadCvGenerateBaseSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveCvGenerateBaseSettingsBtn').addEventListener('click', () =>
+    saveCvGenerateBasePrompt(document.getElementById('cvGenerateBasePrompt').value));
+
+document.getElementById('resetCvGenerateBasePromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт базового CV дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/cv-generate-base-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveCvGenerateBasePrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadCvGenerateBaseSettings();
+
+async function loadCvGeneratePatchSettings() {
+    const resp = await apiFetch('/api/cv-generate-patch-settings');
+    const data = await resp.json();
+    document.getElementById('cvGeneratePatchPrompt').value = data.prompt || '';
+}
+
+async function saveCvGeneratePatchPrompt(prompt) {
+    const btn = document.getElementById('saveCvGeneratePatchSettingsBtn');
+    const spinner = document.getElementById('saveCvGeneratePatchSettingsSpinner');
+    const msg = document.getElementById('saveCvGeneratePatchSettingsMsg');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    msg.textContent = '';
+
+    try {
+        const resp = await apiFetch('/api/cv-generate-patch-settings', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({prompt})
+        });
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        await loadCvGeneratePatchSettings();
+        msg.className = 'small ms-2 text-success';
+        msg.textContent = 'Saved';
+    } catch (err) {
+        msg.className = 'small ms-2 text-danger';
+        msg.textContent = 'Failed to save: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        spinner.classList.add('d-none');
+    }
+}
+
+document.getElementById('saveCvGeneratePatchSettingsBtn').addEventListener('click', () =>
+    saveCvGeneratePatchPrompt(document.getElementById('cvGeneratePatchPrompt').value));
+
+document.getElementById('resetCvGeneratePatchPromptBtn').addEventListener('click', async () => {
+    if (!confirm('Заменить текущий промпт патча дефолтным?')) return;
+    try {
+        const resp = await apiFetch('/api/cv-generate-patch-settings/default');
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        const data = await resp.json();
+        await saveCvGeneratePatchPrompt(data.prompt || '');
+    } catch (err) {
+        alert('Failed to load default prompt: ' + err.message);
+    }
+});
+
+loadCvGeneratePatchSettings();
 
 async function loadCoverLetterSettings() {
     const resp = await apiFetch('/api/cover-letter-settings');

@@ -112,10 +112,24 @@ public class FacebookPostRelevanceService {
      */
     public void enqueueIfEligible(Long postId) {
         facebookPostManager.findById(postId).ifPresent(post -> {
-            if (post.isDeleted() || post.isRelevanceCleared() || post.getRelevanceScore() != null) return;
+            if (post.isDeleted() || post.isHidden() || post.isRelevanceCleared() || post.getRelevanceScore() != null) return;
             if (post.getText() == null || post.getText().isBlank()) return;
             enqueue(postId, "webapp:FacebookPostRelevanceService (background auto-analysis on ingest)");
         });
+    }
+
+    /**
+     * Backfill counterpart to {@link #enqueueIfEligible}: queues every existing post still missing a
+     * relevance score (not just freshly-ingested ones) — e.g. posts that predate this feature, or
+     * that were skipped at ingest time because {@link RateLimiterService#isQuotaExhausted()} was true
+     * then. Safe to call repeatedly (see {@code FacebookPostQueueBackfillRunner}): re-checks
+     * eligibility and queue-dedup per id via {@link #enqueueIfEligible}, so an already-queued or
+     * already-scored post is a no-op.
+     */
+    public void enqueueAllEligible() {
+        for (Long postId : facebookPostManager.findIdsMissingRelevance()) {
+            enqueueIfEligible(postId);
+        }
     }
 
     public boolean isQueued(Long postId) {

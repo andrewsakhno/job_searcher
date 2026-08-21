@@ -57,4 +57,7 @@ public class LinkedinNotificationEntity {
 
     /** Set only alongside {@link #needsAnswer}: the model's plain-language summary of what's being asked. */
     public String interpretation;
+
+    /** Mirrors the backend's {@code LinkedinReadyDraft#isCancelled} — the candidate's "don't send this" instruction, set from here or the webapp's Recent-activity chat view. {@link LinkedinNotificationAdapter#isActionable} excludes a cancelled row (it renders as a read-only pill instead), since the extension will never send it regardless of {@link #approvedForSend}. */
+    public boolean cancelled;
 }

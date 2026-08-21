@@ -87,6 +87,14 @@ public class FacebookPost {
     @Column(name = "relevance_cleared")
     private Boolean relevanceCleared;
 
+    /** Set from Android's FB Groups pill "Скрыть" button ({@code FacebookPostManager#markHidden}) — a lighter signal than {@link #deleted}: the post drops out of every relevance computation ({@link com.jobsearcher.repository.FacebookPostRepository#findIdsMissingRelevance}, {@link com.jobsearcher.service.FacebookPostRelevanceService#enqueueIfEligible}) and out of the Android sync snapshot, but isn't soft-deleted on the webapp's own {@code /fbgroups} page. Nullable for the same ddl-auto-on-a-non-empty-table reason as {@link #relevanceCleared}. */
+    @Column(name = "hidden")
+    private Boolean hidden;
+
+    /** Set from Android's FB Groups pill "Полезно" button ({@code FacebookPostManager#markUseful}) — a positive relevance signal: marking a post useful pins {@link #relevanceScore} to 100. Nullable for the same ddl-auto-on-a-non-empty-table reason as {@link #relevanceCleared}. */
+    @Column(name = "useful")
+    private Boolean useful;
+
     protected FacebookPost() {}
 
     public FacebookPost(String externalPostId, String groupName, String groupUrl, String author,
@@ -157,4 +165,12 @@ public class FacebookPost {
     public boolean isRelevanceCleared() { return Boolean.TRUE.equals(relevanceCleared); }
 
     public void setRelevanceCleared(boolean relevanceCleared) { this.relevanceCleared = relevanceCleared; }
+
+    public boolean isHidden() { return Boolean.TRUE.equals(hidden); }
+
+    public void setHidden(boolean hidden) { this.hidden = hidden; }
+
+    public boolean isUseful() { return Boolean.TRUE.equals(useful); }
+
+    public void setUseful(boolean useful) { this.useful = useful; }
 }

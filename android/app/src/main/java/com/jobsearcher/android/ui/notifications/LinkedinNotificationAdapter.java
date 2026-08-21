@@ -46,6 +46,7 @@ public class LinkedinNotificationAdapter extends RecyclerView.Adapter<RecyclerVi
     public interface DraftListener {
         void onSend(LinkedinNotificationEntity draft, String editedText);
         void onAnswer(LinkedinNotificationEntity question, String answer);
+        void onCancel(LinkedinNotificationEntity draft);
     }
 
     // Pill colors mirror VacancyAdapter's (webapp vacancies.css palette).
@@ -55,6 +56,7 @@ public class LinkedinNotificationAdapter extends RecyclerView.Adapter<RecyclerVi
     private static final int PENDING_BG   = Color.parseColor("#FFC107");
     private static final int PENDING_TEXT = Color.parseColor("#212529");
     private static final int SOURCE_BG    = Color.parseColor("#6C757D");
+    private static final int CANCELLED_BG = Color.parseColor("#DC3545");
 
     private List<LinkedinNotificationEntity> items = new ArrayList<>();
     private final Set<Long> sendingIds = new HashSet<>();
@@ -80,9 +82,9 @@ public class LinkedinNotificationAdapter extends RecyclerView.Adapter<RecyclerVi
         return position >= 0 && position < items.size() ? items.get(position) : null;
     }
 
-    /** Used by the fragment's swipe-to-dismiss ItemTouchHelper too, so both agree on what counts as "still pending". Excludes a question row — {@link #isQuestion} owns that shape. */
+    /** Used by the fragment's swipe-to-dismiss ItemTouchHelper too, so both agree on what counts as "still pending". Excludes a question row — {@link #isQuestion} owns that shape — and a cancelled one, which renders as a read-only "Cancelled" pill instead since the extension will never send it. */
     public static boolean isActionable(LinkedinNotificationEntity e) {
-        return !e.sent && !e.approvedForSend && !e.needsAnswer;
+        return !e.sent && !e.approvedForSend && !e.needsAnswer && !e.cancelled;
     }
 
     /** A row still awaiting the candidate's own answer — same "not swipeable while an edit box is showing" reasoning as {@link #isActionable}. */
@@ -135,7 +137,7 @@ public class LinkedinNotificationAdapter extends RecyclerView.Adapter<RecyclerVi
     class ActionableViewHolder extends RecyclerView.ViewHolder {
         final TextView tvContact, tvStatus;
         final EditText etText;
-        final Button btnSend;
+        final Button btnSend, btnCancel;
 
         ActionableViewHolder(View itemView) {
             super(itemView);
@@ -143,6 +145,7 @@ public class LinkedinNotificationAdapter extends RecyclerView.Adapter<RecyclerVi
             tvStatus  = itemView.findViewById(R.id.tv_draft_status);
             etText    = itemView.findViewById(R.id.et_draft_text);
             btnSend   = itemView.findViewById(R.id.btn_send_draft);
+            btnCancel = itemView.findViewById(R.id.btn_cancel_draft);
         }
 
         void bind(LinkedinNotificationEntity draft, boolean sending) {
@@ -156,9 +159,13 @@ public class LinkedinNotificationAdapter extends RecyclerView.Adapter<RecyclerVi
                 : (draft.confident ? "" : itemView.getContext().getString(R.string.notification_low_confidence)));
             btnSend.setEnabled(!sending);
             btnSend.setText(sending ? R.string.notification_sending : R.string.notification_send);
+            btnCancel.setEnabled(!sending);
 
             btnSend.setOnClickListener(v -> {
                 if (listener != null) listener.onSend(draft, etText.getText().toString());
+            });
+            btnCancel.setOnClickListener(v -> {
+                if (listener != null) listener.onCancel(draft);
             });
         }
     }
@@ -221,7 +228,9 @@ public class LinkedinNotificationAdapter extends RecyclerView.Adapter<RecyclerVi
             boolean sent = n.sent;
             TextView statusPill = sent
                 ? makePill(ctx, ctx.getString(R.string.linkedin_notification_sent), SENT_BG, Color.WHITE)
-                : makePill(ctx, ctx.getString(R.string.linkedin_notification_pending), PENDING_BG, PENDING_TEXT);
+                : (n.cancelled
+                    ? makePill(ctx, ctx.getString(R.string.linkedin_notification_cancelled), CANCELLED_BG, Color.WHITE)
+                    : makePill(ctx, ctx.getString(R.string.linkedin_notification_pending), PENDING_BG, PENDING_TEXT));
             flHeader.addView(statusPill);
 
             if (n.folder != null && !n.folder.isEmpty()) {

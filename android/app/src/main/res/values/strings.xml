@@ -34,6 +34,7 @@
     <string name="notification_send_failed">Could not reach the webapp — try again</string>
     <string name="notification_answer">Answer</string>
     <string name="notification_answer_hint">Type your answer…</string>
+    <string name="notification_cancel">Cancel</string>
 
     <string name="linkedin_agent_status_title">Agent status</string>
     <string name="linkedin_agent_status_idle">Idle</string>
@@ -47,6 +48,7 @@
     <string name="linkedin_notifications_empty">No LinkedIn assistant messages yet.</string>
     <string name="linkedin_notification_sent">Sent</string>
     <string name="linkedin_notification_pending">Pending</string>
+    <string name="linkedin_notification_cancelled">Cancelled</string>
 
     <string name="fbgroups_empty">No Facebook group posts yet.</string>
     <string name="fbgroups_unknown_group">Unknown group</string>
@@ -56,6 +58,12 @@
     <string name="fbgroups_translate_failed">Translation failed — try again</string>
     <string name="fbgroups_translate_same_language">Already in your language</string>
     <string name="fbgroups_open_facebook">Go to Facebook</string>
+    <string name="fbgroups_relevance_filter_hint">Min relevance</string>
+    <string name="fbgroups_relevance_filter_apply">Apply</string>
+    <string name="fbgroups_useful">Useful</string>
+    <string name="fbgroups_useful_marked">Marked useful</string>
+    <string name="fbgroups_hide">Hide</string>
+    <string name="fbgroups_visible_count">Visible: %1$d</string>
 
     <string name="kb_queue_empty">No drafts to interview right now.</string>
     <string name="kb_queue_pick_skill">Which skill should we start with?</string>

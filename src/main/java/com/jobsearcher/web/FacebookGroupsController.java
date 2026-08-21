@@ -11,6 +11,7 @@ import com.jobsearcher.service.FacebookPostRelevanceService;
 import com.jobsearcher.service.FacebookPostSpecService;
 import com.jobsearcher.service.FacebookPostSummaryService;
 import com.jobsearcher.service.FacebookTopicTagEmbeddingService;
+import com.jobsearcher.service.RateLimiterService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -60,6 +61,7 @@ public class FacebookGroupsController {
     private final FacebookTopicTagManager topicTagManager;
     private final FacebookTopicTagEmbeddingService topicTagEmbeddingService;
     private final JsPropertyManager jsPropertyManager;
+    private final RateLimiterService rateLimiterService;
 
     public FacebookGroupsController(FacebookPostManager facebookPostManager,
                                     FacebookPostSpecService specService,
@@ -69,7 +71,8 @@ public class FacebookGroupsController {
                                     FacebookPostRelevanceService relevanceService,
                                     FacebookTopicTagManager topicTagManager,
                                     FacebookTopicTagEmbeddingService topicTagEmbeddingService,
-                                    JsPropertyManager jsPropertyManager) {
+                                    JsPropertyManager jsPropertyManager,
+                                    RateLimiterService rateLimiterService) {
         this.facebookPostManager = facebookPostManager;
         this.specService = specService;
         this.filterStateManager = filterStateManager;
@@ -79,6 +82,7 @@ public class FacebookGroupsController {
         this.topicTagManager = topicTagManager;
         this.topicTagEmbeddingService = topicTagEmbeddingService;
         this.jsPropertyManager = jsPropertyManager;
+        this.rateLimiterService = rateLimiterService;
     }
 
     /** Resolves the "За последние, ч" window: an explicit {@code hours} param wins (and, from the main page load, becomes the new persisted default so the Chrome extension's scraping stays in sync, see {@link FacebookPostManager#MAX_AGE_HOURS_KEY}); otherwise falls back to whatever was last persisted, or {@link FacebookPostManager#DEFAULT_MAX_AGE_HOURS}. */
@@ -321,6 +325,23 @@ public class FacebookGroupsController {
     public ResponseEntity<Void> clearRelevance(@PathVariable Long id) {
         relevanceService.clear(id);
         return ResponseEntity.noContent().build();
+    }
+
+    private record QueueStatusResponse(int queueSize, long etaSeconds) {}
+
+    /**
+     * Backs the FB Groups page's queue-status line at the top of the page — current size +
+     * approximate remaining time for JUST the "summarize" + "analyze relevance" background requests
+     * ({@link RateLimiterService#queueEtaForTypes}), not the whole shared {@code llm_processing_queue}
+     * (which also carries CV-match, translate, etc.). Both request types ride the same lane
+     * ({@code RateLimiterService#laneFor}), so they're reported as one combined figure rather than two
+     * independent ones — polled periodically by {@code fbgroups.js}.
+     */
+    @GetMapping("/api/fbgroups/queue-status")
+    public ResponseEntity<QueueStatusResponse> queueStatus() {
+        RateLimiterService.QueueEta combined = rateLimiterService.queueEtaForTypes(
+                RateLimiterService.RequestType.SUMMARIZE_FB_POST, RateLimiterService.RequestType.RELEVANCE_FB_POST);
+        return ResponseEntity.ok(new QueueStatusResponse(combined.count(), combined.etaSeconds()));
     }
 
     private record TopicTagRow(Long id, String text, boolean positive, String postText) {}

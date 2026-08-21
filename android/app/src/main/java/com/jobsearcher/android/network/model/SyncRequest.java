@@ -15,4 +15,7 @@ public class SyncRequest {
     @SerializedName("knowledgeBankResolutions")  public List<KnowledgeBankResolutionDto> knowledgeBankResolutions;
     @SerializedName("knowledgeBankInterviews")   public List<KnowledgeBankInterviewDto> knowledgeBankInterviews;
     @SerializedName("linkedinNotificationDismissals") public List<Long> linkedinNotificationDismissals;
+    @SerializedName("facebookPostDeletions")          public List<Long> facebookPostDeletions;
+    @SerializedName("facebookPostHidden")             public List<Long> facebookPostHidden;
+    @SerializedName("facebookPostUseful")             public List<Long> facebookPostUseful;
 }

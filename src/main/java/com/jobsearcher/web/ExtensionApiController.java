@@ -1,5 +1,6 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.manager.BrowserAgentLogManager;
 import com.jobsearcher.manager.ExtensionFieldSelectorManager;
 import com.jobsearcher.manager.ExtensionSiteManager;
 import com.jobsearcher.manager.FacebookPostManager;
@@ -10,6 +11,8 @@ import com.jobsearcher.manager.LinkedinContactClassificationManager;
 import com.jobsearcher.manager.LinkedinManagedContactManager;
 import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.manager.MarkupManager;
+import com.jobsearcher.model.BrowserAgentLog;
+import com.jobsearcher.model.ChatControlCommand;
 import com.jobsearcher.model.ExtensionFieldSelector;
 import com.jobsearcher.model.ExtensionSite;
 import com.jobsearcher.model.FacebookPost;
@@ -18,10 +21,12 @@ import com.jobsearcher.model.LinkedinBotLog;
 import com.jobsearcher.model.LinkedinChatMessage;
 import com.jobsearcher.model.LinkedinContactClassification;
 import com.jobsearcher.model.LinkedinManagedContact;
+import com.jobsearcher.model.LinkedinMessageStatus;
 import com.jobsearcher.model.LinkedinReadyDraft;
 import com.jobsearcher.model.Markup;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.service.BrowserAgentService;
+import com.jobsearcher.service.ChatControlBridgeService;
 import com.jobsearcher.service.ExtensionDataService;
 import com.jobsearcher.service.ExtensionDebugCommandService;
 import com.jobsearcher.service.FacebookPostRelevanceService;
@@ -79,9 +84,11 @@ public class ExtensionApiController {
     private final LinkedinContactSummaryService contactSummaryService;
     private final LinkedinAgentStatusService agentStatusService;
     private final BrowserAgentService browserAgentService;
+    private final BrowserAgentLogManager browserAgentLogManager;
     private final RateLimiterService rateLimiterService;
     private final JsPropertyManager jsPropertyManager;
     private final ExtensionDebugCommandService debugCommandService;
+    private final ChatControlBridgeService chatControlBridgeService;
     private final FacebookPostManager facebookPostManager;
     private final FacebookPostRelevanceService facebookPostRelevanceService;
     private final FacebookPostSummaryService facebookPostSummaryService;
@@ -101,9 +108,11 @@ public class ExtensionApiController {
                                    LinkedinContactSummaryService contactSummaryService,
                                    LinkedinAgentStatusService agentStatusService,
                                    BrowserAgentService browserAgentService,
+                                   BrowserAgentLogManager browserAgentLogManager,
                                    RateLimiterService rateLimiterService,
                                    JsPropertyManager jsPropertyManager,
                                    ExtensionDebugCommandService debugCommandService,
+                                   ChatControlBridgeService chatControlBridgeService,
                                    FacebookPostManager facebookPostManager,
                                    FacebookPostRelevanceService facebookPostRelevanceService,
                                    FacebookPostSummaryService facebookPostSummaryService) {
@@ -121,9 +130,11 @@ public class ExtensionApiController {
         this.contactSummaryService = contactSummaryService;
         this.agentStatusService = agentStatusService;
         this.browserAgentService = browserAgentService;
+        this.browserAgentLogManager = browserAgentLogManager;
         this.rateLimiterService = rateLimiterService;
         this.jsPropertyManager = jsPropertyManager;
         this.debugCommandService = debugCommandService;
+        this.chatControlBridgeService = chatControlBridgeService;
         this.facebookPostManager = facebookPostManager;
         this.facebookPostRelevanceService = facebookPostRelevanceService;
         this.facebookPostSummaryService = facebookPostSummaryService;
@@ -264,10 +275,18 @@ public class ExtensionApiController {
         return ResponseEntity.ok(Map.of("managed", true));
     }
 
-    /** Whether this thread is already on the managed list — background.js/sidepanel.js check this on every LinkedIn conversation tab change to decide whether the Start button shows. */
+    /**
+     * Whether this thread is already on the managed list — background.js/sidepanel.js check this on
+     * every LinkedIn conversation tab change to decide whether the Start button shows. {@code external}
+     * (see {@link LinkedinManagedContactManager#isExternal}) is true while an MCP client is actively
+     * driving this thread — background.js checks it too, right alongside {@code managed}, to suppress
+     * its own LLM-drafting auto-continuation for exactly this thread while that's the case.
+     */
     @GetMapping("/api/extension/linkedin-chat/managed")
     public ResponseEntity<Map<String, Object>> isLinkedinManaged(@RequestParam String threadId) {
-        return ResponseEntity.ok(Map.of("managed", managedContactManager.isManaged(threadId)));
+        return ResponseEntity.ok(Map.of(
+                "managed", managedContactManager.isManaged(threadId),
+                "external", managedContactManager.isExternal(threadId)));
     }
 
     /** Presence heartbeat: background.js posts this whenever the focused browser window enters/leaves a given managed thread — tracked purely for webapp-side history/monitoring, see {@link com.jobsearcher.model.LinkedinManagedContact#isInService()}. */
@@ -311,6 +330,7 @@ public class ExtensionApiController {
         // whenever the candidate actually reads/replies to it.
         if (!newRows.isEmpty()) {
             managedContactManager.touchLastMessage(threadId);
+            agentStatusService.publishHistoryUpdated(threadId);
         }
         // POC: tag every new message from the contact (not the candidate's own) with whether they're
         // asking for a CV — see LinkedinCvIntentClassifierService. Fire-and-forget, same as this whole
@@ -323,16 +343,27 @@ public class ExtensionApiController {
         return ResponseEntity.ok(Map.of("appended", newRows.size()));
     }
 
-    public record ChatMessageView(String sender, String text, String createdAt) {
-        static ChatMessageView of(LinkedinChatMessage m) {
-            return new ChatMessageView(m.getSender(), m.getText(), m.getCreatedAt() == null ? null : m.getCreatedAt().toString());
+    public record ChatMessageView(String sender, String text, String createdAt, String status,
+                                   Long readyDraftId, boolean cancelled) {
+        static ChatMessageView of(LinkedinChatMessage m, boolean cancelled) {
+            return new ChatMessageView(m.getSender(), m.getText(), m.getCreatedAt() == null ? null : m.getCreatedAt().toString(),
+                    m.getStatus() == null ? null : m.getStatus().name(), m.getReadyDraftId(), cancelled);
         }
     }
 
-    /** Full durable transcript for one managed thread, oldest first — webapp-side monitoring view backing {@link LinkedinChatMessageManager}. */
+    /**
+     * Full durable transcript for one managed thread, oldest first — webapp-side monitoring view backing
+     * {@link LinkedinChatMessageManager}. Each still-{@code DRAFT} row's {@code cancelled} flag is
+     * resolved from its backing {@link LinkedinReadyDraft} (see {@link LinkedinChatMessage#getReadyDraftId()})
+     * so the Recent-activity chat pane can render/toggle the "don't send this" marker directly on the
+     * bubble without a second round-trip.
+     */
     @GetMapping("/api/extension/linkedin-chat/history")
     public ResponseEntity<List<ChatMessageView>> linkedinChatHistory(@RequestParam String threadId) {
-        return ResponseEntity.ok(chatMessageManager.findHistory(threadId).stream().map(ChatMessageView::of).toList());
+        return ResponseEntity.ok(chatMessageManager.findHistory(threadId).stream()
+                .map(m -> ChatMessageView.of(m, m.getReadyDraftId() != null
+                        && readyDraftManager.findById(m.getReadyDraftId()).map(LinkedinReadyDraft::isCancelled).orElse(false)))
+                .toList());
     }
 
     public record ManagedContactView(Long id, String threadId, String threadUrl, String contactName,
@@ -452,11 +483,14 @@ public class ExtensionApiController {
     public record ReadyDraftView(Long id, String threadId, String threadUrl, String contactName, String folder,
                                   String replyText, boolean confident, String insertedAt,
                                   boolean approvedForSend, String textToSend, boolean sent,
-                                  boolean needsAnswer, String interpretation) {
+                                  boolean needsAnswer, String interpretation, String status, boolean cancelled) {
         static ReadyDraftView of(LinkedinReadyDraft d) {
             return new ReadyDraftView(d.getId(), d.getThreadId(), d.getThreadUrl(), d.getContactName(), d.getFolder(),
                     d.getReplyText(), d.isConfident(), d.getInsertedAt() == null ? null : d.getInsertedAt().toString(),
-                    d.isApprovedForSend(), d.textToSend(), d.isSent(), d.isNeedsAnswer(), d.getInterpretation());
+                    d.isApprovedForSend(), d.textToSend(), d.isSent(), d.isNeedsAnswer(), d.getInterpretation(),
+                    // Mirrors LinkedinChatMessage.status (see LinkedinMessageStatus) so the extension's
+                    // "what still needs sending" polls can check one status field instead of a raw boolean.
+                    (d.isSent() ? LinkedinMessageStatus.SEND : LinkedinMessageStatus.DRAFT).name(), d.isCancelled());
         }
     }
 
@@ -524,10 +558,33 @@ public class ExtensionApiController {
         return readyDraftManager.markSent(id)
                 .map(d -> {
                     botLogManager.markSentByReadyDraftId(d.getId(), d.textToSend());
+                    chatMessageManager.markSent(d.getId());
                     agentStatusService.publish("sent", d.getThreadId(), d.getContactName(), d.textToSend());
                     return ResponseEntity.ok(ReadyDraftView.of(d));
                 })
                 .orElse(ResponseEntity.notFound().build());
+    }
+
+    /**
+     * The candidate marked (or un-marked) this draft "don't send it" — from the webapp's Profile page
+     * "Recent activity" chat view or Android's LinkedIn Notifications tab. Body {@code {cancelled: true|false}}.
+     * A no-op if the draft already sent (see {@link LinkedinReadyDraft#setCancelled}). The extension's
+     * approve/send poll already excludes a cancelled row server-side ({@link LinkedinReadyDraftManager#findPendingApproval()});
+     * {@code background.js#processLinkedinAutoSend} additionally polls {@link #cancelledDraftIds()} each
+     * tick to catch a draft it already auto-inserted locally before this call landed.
+     */
+    @PatchMapping("/api/extension/linkedin-chat/ready-drafts/{id}/cancel")
+    public ResponseEntity<ReadyDraftView> cancelDraft(@PathVariable Long id, @RequestBody Map<String, Boolean> body) {
+        boolean cancelled = Boolean.TRUE.equals(body.get("cancelled"));
+        return readyDraftManager.setCancelled(id, cancelled)
+                .map(d -> ResponseEntity.ok(ReadyDraftView.of(d)))
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    /** Small, cheap poll target for {@code background.js#processLinkedinAutoSend} — see {@link LinkedinReadyDraftManager#findCancelledIds()}. */
+    @GetMapping("/api/extension/linkedin-chat/ready-drafts/cancelled-ids")
+    public ResponseEntity<List<Long>> cancelledDraftIds() {
+        return ResponseEntity.ok(readyDraftManager.findCancelledIds());
     }
 
     /**
@@ -675,6 +732,23 @@ public class ExtensionApiController {
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
     }
 
+    /**
+     * Durably records one thing the goal-directed Browser Agent could not do this run (lost the tab,
+     * a step request failed, hit the step cap) — {@code background.js}'s {@code AgentRun} calls this,
+     * fire-and-forget, with the exact same {@code message} it just pushed onto the side panel's own
+     * (transient, panel-only) history list, so the reason survives the panel closing or a restart.
+     * See {@link BrowserAgentLog}'s Javadoc.
+     */
+    @PostMapping("/api/extension/agent/log")
+    public ResponseEntity<Void> agentLog(@RequestBody Map<String, String> body) {
+        String message = body.get("message");
+        if (message == null || message.isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
+        browserAgentLogManager.create(body.get("goal"), body.get("url"), message);
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/api/extension/agent/step/poll/{id}")
     public ResponseEntity<Map<String, Object>> pollAgentStep(@PathVariable String id) {
         return rateLimiterService.pollResult(id)
@@ -710,6 +784,60 @@ public class ExtensionApiController {
     @PostMapping("/api/extension/debug/result/{id}")
     public ResponseEntity<Void> completeDebugCommand(@PathVariable String id, @RequestBody Map<String, Object> result) {
         return debugCommandService.complete(id, result)
+                ? ResponseEntity.noContent().build()
+                : ResponseEntity.notFound().build();
+    }
+
+    /**
+     * Durable, push-delivered counterpart to the debug bridge above — backs the {@code chat_send_message}
+     * MCP tool ({@link ChatControlBridgeService}). The side panel opens this once on load and keeps it
+     * open for as long as the panel is (same lifetime as the debug poll loop, just event-driven instead
+     * of polled): each {@code command} SSE event is one durably-persisted {@link ChatControlCommand} the
+     * panel should claim ({@link #claimChatControlCommand}) and execute against whichever LinkedIn tab
+     * matches its {@code threadId}.
+     */
+    @GetMapping(path = "/api/extension/chat-control/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter chatControlStream() {
+        return chatControlBridgeService.subscribe();
+    }
+
+    /**
+     * Catch-up list for a side panel that just (re)connected — any command still {@code PENDING} was
+     * broadcast at some point but never claimed (the panel wasn't open/listening yet, or was mid-reconnect),
+     * so this is the panel's chance to pick it up anyway instead of leaving the MCP tool call to time out.
+     */
+    @GetMapping("/api/extension/chat-control/pending")
+    public ResponseEntity<List<Map<String, Object>>> pendingChatControlCommands() {
+        List<Map<String, Object>> views = chatControlBridgeService.pendingCatchup().stream()
+                .map(c -> {
+                    Map<String, Object> view = new HashMap<>();
+                    view.put("id", c.getId());
+                    view.put("type", c.getType());
+                    view.put("threadId", c.getThreadId());
+                    try {
+                        view.put("payload", objectMapper.readValue(c.getPayloadJson(), Map.class));
+                    } catch (Exception e) {
+                        view.put("payload", Map.of());
+                    }
+                    return view;
+                })
+                .toList();
+        return ResponseEntity.ok(views);
+    }
+
+    /** Atomic claim so at most one open side panel (a candidate can have several, one per window) ever executes a given command — see {@link ChatControlBridgeService#claim}. */
+    @PostMapping("/api/extension/chat-control/claim/{id}")
+    public ResponseEntity<Void> claimChatControlCommand(@PathVariable Long id) {
+        return chatControlBridgeService.claim(id)
+                ? ResponseEntity.noContent().build()
+                : ResponseEntity.status(HttpStatus.CONFLICT).build();
+    }
+
+    /** Reports a chat-control command's result back, completing the MCP tool call blocked on {@link ChatControlBridgeService#dispatchAndWait}. */
+    @PostMapping("/api/extension/chat-control/result/{id}")
+    public ResponseEntity<Void> completeChatControlCommand(@PathVariable Long id, @RequestBody Map<String, Object> result) {
+        boolean error = Boolean.TRUE.equals(result.get("error")) || result.get("errorMessage") != null;
+        return chatControlBridgeService.complete(id, result, error)
                 ? ResponseEntity.noContent().build()
                 : ResponseEntity.notFound().build();
     }

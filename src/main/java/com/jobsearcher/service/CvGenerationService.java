@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.jobsearcher.config.DefaultValuesConfig;
+import com.jobsearcher.manager.GeneratedCvBaseManager;
 import com.jobsearcher.manager.GeneratedCvManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
@@ -12,6 +13,7 @@ import com.jobsearcher.manager.KnowledgeBankManager;
 import com.jobsearcher.manager.ManualCvGenerationManager;
 import com.jobsearcher.manager.ModelOverrideManager;
 import com.jobsearcher.model.GeneratedCv;
+import com.jobsearcher.model.GeneratedCvBase;
 import com.jobsearcher.model.ManualCvGeneration;
 import com.jobsearcher.model.KnowledgeBankEntry;
 import com.jobsearcher.model.KnowledgeBankSource;
@@ -26,6 +28,7 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -107,6 +110,40 @@ public class CvGenerationService {
      */
     public static final String CLARIFICATION_PROMPT_KEY = "cv_generate_clarification_prompt";
 
+    /**
+     * `js_properties` key holding the vacancy-neutral "base document" prompt — user-editable on
+     * {@code /cv} (the "Base CV — prompt" field inside the "CV Generation — prompt" card), exactly
+     * like {@link #PROMPT_KEY}, falling back to {@code default-values.yml}'s
+     * {@code cv_generate_base_prompt} ({@link DefaultValuesConfig#getCvGenerateBasePrompt()}). Only
+     * consulted when {@link #OPTIMIZED_ENABLED_KEY} is on — see {@link #buildBaseDocument}. Converts
+     * the Master CV + confirmed Knowledge Bank into the canonical {@link CvDocument} schema ONCE per
+     * {@code (masterCv, knowledgeBank, prompt)} state (cached in {@link GeneratedCvBaseManager}),
+     * instead of on every vacancy — the whole point of the optimized path.
+     */
+    public static final String BASE_PROMPT_KEY = "cv_generate_base_prompt";
+
+    /**
+     * `js_properties` key holding the per-vacancy "patch" prompt — user-editable on {@code /cv}
+     * alongside {@link #BASE_PROMPT_KEY}, falling back to {@code default-values.yml}'s
+     * {@code cv_generate_patch_prompt} ({@link DefaultValuesConfig#getCvGeneratePatchPrompt()}).
+     * Produces a small {@link CvPatch} JSON (summary/roles additions, missing-skill injections, a
+     * handful of requirement bullets) instead of a full {@link CvDocument} — see {@link #buildPatch}.
+     */
+    public static final String PATCH_PROMPT_KEY = "cv_generate_patch_prompt";
+
+    /**
+     * `js_properties` boolean toggle (default {@code false}/absent = off) gating the base+patch
+     * optimized generation path ({@link #buildBaseDocument} + {@link #buildPatch} +
+     * {@link #mergeBaseAndPatch}) in place of the single full-document LLM call
+     * ({@link #doGenerateFull}/{@link #doGenerateManualFull}). Cuts per-vacancy LLM input (no full
+     * Master CV/Knowledge Bank dump — only a condensed base summary) and output (a small patch
+     * instead of the whole CV) once the base is cached, at the cost of the base build itself (one
+     * extra LLM call the first time a given Master CV/Knowledge Bank/prompt state is used). Any
+     * failure in the optimized path (unparseable base/patch, cache/DB error) transparently falls
+     * back to the legacy single-call path for that generation — see {@link #doGenerate}.
+     */
+    public static final String OPTIMIZED_ENABLED_KEY = "cv_generate_optimized_enabled";
+
     private final RateLimiterService rateLimiterService;
     private final JobPostingManager jobPostingManager;
     private final JsPropertyManager jsPropertyManager;
@@ -114,10 +151,14 @@ public class CvGenerationService {
     private final GeneratedCvManager generatedCvManager;
     private final ManualCvGenerationManager manualCvGenerationManager;
     private final KnowledgeBankManager knowledgeBankManager;
+    private final GeneratedCvBaseManager generatedCvBaseManager;
     private final CvRenderService renderService;
     private final DefaultValuesConfig defaultValuesConfig;
     private final VacancyDescriptionRefresher descriptionRefresher;
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    /** Result of {@link #buildPatch}: either a normal {@link CvPatch}, or (mutually exclusive) a raised clarifications JSON — same short-circuit shape as the legacy path's {@link #extractClarificationsJson}. */
+    private record PatchResult(CvPatch patch, String clarificationsJson) {}
 
     /** A single clarification question the LLM raised when it could not confidently map a vacancy skill onto a specific master-CV project. */
     public record ClarificationQuestion(String project, String skill, String question) {}
@@ -132,6 +173,7 @@ public class CvGenerationService {
                                GeneratedCvManager generatedCvManager,
                                ManualCvGenerationManager manualCvGenerationManager,
                                KnowledgeBankManager knowledgeBankManager,
+                               GeneratedCvBaseManager generatedCvBaseManager,
                                CvRenderService renderService,
                                DefaultValuesConfig defaultValuesConfig,
                                VacancyDescriptionRefresher descriptionRefresher) {
@@ -142,6 +184,7 @@ public class CvGenerationService {
         this.generatedCvManager = generatedCvManager;
         this.manualCvGenerationManager = manualCvGenerationManager;
         this.knowledgeBankManager = knowledgeBankManager;
+        this.generatedCvBaseManager = generatedCvBaseManager;
         this.renderService = renderService;
         this.defaultValuesConfig = defaultValuesConfig;
         this.descriptionRefresher = descriptionRefresher;
@@ -156,6 +199,12 @@ public class CvGenerationService {
     /** Whether the optional drafter/reviewer second pass is enabled ({@link #REVIEWER_ENABLED_KEY}); default off. */
     public boolean isReviewerEnabled() {
         return jsPropertyManager.findById(REVIEWER_ENABLED_KEY).map(JsProperty::getValue)
+                .map(Boolean::parseBoolean).orElse(false);
+    }
+
+    /** Whether the base+patch optimized generation path ({@link #OPTIMIZED_ENABLED_KEY}) is on; default off. */
+    public boolean isOptimizedEnabled() {
+        return jsPropertyManager.findById(OPTIMIZED_ENABLED_KEY).map(JsProperty::getValue)
                 .map(Boolean::parseBoolean).orElse(false);
     }
 
@@ -476,7 +525,26 @@ public class CvGenerationService {
         }
     }
 
+    /**
+     * Dispatches to the optimized base+patch path when {@link #isOptimizedEnabled()}, falling back to
+     * {@link #doGenerateFull} — the original single full-document LLM call — both on the flag being
+     * off and on ANY failure of the optimized path (unparseable base/patch, cache/DB error): a bug or
+     * a model hiccup in the new path must never break CV generation, it must just cost what the old
+     * path always cost. {@code NEEDS_INPUT} clarification results from the optimized path are a
+     * normal outcome, not a failure, and are returned as-is (not treated as a reason to fall back).
+     */
     private Map<String, Object> doGenerate(String jobId, String language, LLMAbstractEngine engine, String model) throws Exception {
+        if (isOptimizedEnabled()) {
+            try {
+                return doGenerateOptimized(jobId, language, engine, model);
+            } catch (Exception e) {
+                log.warn("CV generate: optimized path failed for jobId={}, falling back to full-document generation: {}", jobId, e.getMessage());
+            }
+        }
+        return doGenerateFull(jobId, language, engine, model);
+    }
+
+    private Map<String, Object> doGenerateFull(String jobId, String language, LLMAbstractEngine engine, String model) throws Exception {
         JobPosting job = jobPostingManager.findByJobId(jobId)
                 .orElseThrow(() -> new IllegalStateException("Vacancy not found: " + jobId));
         job = descriptionRefresher.ensureDescription(job);
@@ -549,6 +617,17 @@ public class CvGenerationService {
      * hitting the LLM again — the caller (see {@code CvGenerateController}) checks that cache first.
      */
     private Map<String, Object> doGenerateManual(String description, String language, LLMAbstractEngine engine, String model) throws Exception {
+        if (isOptimizedEnabled()) {
+            try {
+                return doGenerateManualOptimized(description, language, engine, model);
+            } catch (Exception e) {
+                log.warn("CV generate (manual): optimized path failed, falling back to full-document generation: {}", e.getMessage());
+            }
+        }
+        return doGenerateManualFull(description, language, engine, model);
+    }
+
+    private Map<String, Object> doGenerateManualFull(String description, String language, LLMAbstractEngine engine, String model) throws Exception {
         if (description == null || description.isBlank()) {
             throw new IllegalStateException("Vacancy description text is required");
         }
@@ -595,6 +674,272 @@ public class CvGenerationService {
         log.info("CV generated (manual): {} chars JSON, provider={}", normalized.length(), engine.getProviderId());
         manualCvGenerationManager.save(description, language, normalized, html);
         return Map.of("contentJson", normalized, "html", html);
+    }
+
+    /**
+     * Optimized per-vacancy path: builds (or reuses the cached) vacancy-neutral base document, then
+     * requests only the small vacancy-specific {@link CvPatch} instead of a full re-drafted
+     * {@link CvDocument} — see {@link #buildBaseDocument}, {@link #buildPatch},
+     * {@link #mergeBaseAndPatch}. Mirrors {@link #doGenerateFull}'s clarification short-circuit,
+     * reviewer pass, and storage/render steps exactly, so the two paths are indistinguishable from
+     * the caller/UI's point of view.
+     */
+    private Map<String, Object> doGenerateOptimized(String jobId, String language, LLMAbstractEngine engine, String model) throws Exception {
+        JobPosting job = jobPostingManager.findByJobId(jobId)
+                .orElseThrow(() -> new IllegalStateException("Vacancy not found: " + jobId));
+        job = descriptionRefresher.ensureDescription(job);
+        String description = job.getDescription();
+        if (description == null || description.isBlank()) {
+            throw new IllegalStateException("Vacancy has no description — refresh it first");
+        }
+        String masterCv = getMasterCv();
+        if (masterCv.isBlank()) {
+            throw new IllegalStateException("Master CV on /profile is empty — import or paste it first");
+        }
+
+        CvDocument base = buildBaseDocument(masterCv, language, engine, model);
+        PatchResult patchResult = buildPatch(base, nullSafe(job.getTitle()), nullSafe(job.getCompany()), description, language, engine, model);
+
+        if (patchResult.clarificationsJson() != null) {
+            String provider = engine.getProviderId().name();
+            generatedCvManager.clearPendingClarifications(jobId);
+            generatedCvManager.markNeedsInput(jobId, language, provider, patchResult.clarificationsJson());
+            log.info("CV generate (optimized): LLM requested clarifications for jobId={}: {}", jobId, patchResult.clarificationsJson());
+            return Map.of("jobId", jobId,
+                    RateLimiterService.NEEDS_INPUT_SENTINEL_KEY, true,
+                    "clarifications", patchResult.clarificationsJson());
+        }
+
+        CvDocument doc = mergeBaseAndPatch(base, patchResult.patch());
+        doc = maybeReview(doc, masterCv, description, language, "jobId=" + jobId + " (optimized)", engine);
+        String normalized = objectMapper.writeValueAsString(doc);
+        String provider = engine.getProviderId().name();
+        generatedCvManager.upsert(jobId, language, normalized, provider);
+        renderAndStore(jobId, doc);
+        log.info("CV generated (optimized) for {} ({} chars JSON, provider={})", jobId, normalized.length(), provider);
+        return Map.of("jobId", jobId);
+    }
+
+    /** Manual analogue of {@link #doGenerateOptimized}, mirroring {@link #doGenerateManualFull}'s result shape (no jobId, cached by (description, language)). */
+    private Map<String, Object> doGenerateManualOptimized(String description, String language, LLMAbstractEngine engine, String model) throws Exception {
+        if (description == null || description.isBlank()) {
+            throw new IllegalStateException("Vacancy description text is required");
+        }
+        String masterCv = getMasterCv();
+        if (masterCv.isBlank()) {
+            throw new IllegalStateException("Master CV on /profile is empty — import or paste it first");
+        }
+
+        CvDocument base = buildBaseDocument(masterCv, language, engine, model);
+        PatchResult patchResult = buildPatch(base, "", "", description, language, engine, model);
+
+        if (patchResult.clarificationsJson() != null) {
+            log.info("CV generate (manual, optimized): LLM requested clarifications: {}", patchResult.clarificationsJson());
+            return Map.of(RateLimiterService.NEEDS_INPUT_SENTINEL_KEY, true, "clarifications", patchResult.clarificationsJson());
+        }
+
+        CvDocument doc = mergeBaseAndPatch(base, patchResult.patch());
+        doc = maybeReview(doc, masterCv, description, language, "manual (optimized)", engine);
+        String normalized = objectMapper.writeValueAsString(doc);
+        String html = renderService.renderHtml(doc);
+        log.info("CV generated (manual, optimized): {} chars JSON, provider={}", normalized.length(), engine.getProviderId());
+        manualCvGenerationManager.save(description, language, normalized, html);
+        return Map.of("contentJson", normalized, "html", html);
+    }
+
+    /**
+     * Builds (or returns the cached copy of) the vacancy-neutral base {@link CvDocument} — the
+     * Master CV + confirmed Knowledge Bank converted to the canonical schema ONCE per
+     * {@code (masterCv, knowledgeBank, prompt)} state, reused across every vacancy for as long as
+     * that state doesn't change. See {@link GeneratedCvBaseManager#buildStateHash}.
+     */
+    private CvDocument buildBaseDocument(String masterCv, String language, LLMAbstractEngine engine, String model) throws Exception {
+        String kbBlock = knowledgeBankBlock();
+        String basePrompt = jsPropertyManager.findById(BASE_PROMPT_KEY).map(JsProperty::getValue)
+                .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getCvGenerateBasePrompt());
+        String provider = engine.getProviderId().name();
+        String stateHash = generatedCvBaseManager.buildStateHash(masterCv, kbBlock, basePrompt);
+
+        Optional<GeneratedCvBase> cached = generatedCvBaseManager.findCached(stateHash, language, provider);
+        if (cached.isPresent()) {
+            return parse(cached.get().getContentJson());
+        }
+
+        String fullPrompt = basePrompt
+                + "\n\n" + PromptSafety.INJECTION_GUARD
+                + "\n\nWrite all CV content in " + language + "."
+                + "\n\nMASTER CV:\n" + masterCv
+                + kbBlock;
+
+        log.info("CV generate: base-document LLM request ({} chars, stateHash={})", fullPrompt.length(), stateHash);
+        String response = engine.submitFrom(fullPrompt, model);
+        String json = stripCodeFence(response);
+        CvDocument base;
+        try {
+            base = parse(json);
+        } catch (Exception e) {
+            throw new IllegalStateException("LLM returned unparseable base CV JSON: " + e.getMessage(), e);
+        }
+        String normalized = objectMapper.writeValueAsString(base);
+        generatedCvBaseManager.save(stateHash, language, provider, normalized);
+        log.info("CV generate: base document built and cached ({} chars, stateHash={})", normalized.length(), stateHash);
+        return base;
+    }
+
+    /**
+     * Compact plain-text digest of the base document for the patch prompt — omits bullets (the bulk
+     * of the base document) since the patch only needs to know WHAT already exists (roles/skills/
+     * projects), not the full prose, to decide what's missing for this vacancy.
+     */
+    private String buildCondensedBase(CvDocument base) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("NAME: ").append(nullSafe(base.name())).append("\n");
+        sb.append("TITLE: ").append(nullSafe(base.title())).append("\n");
+        sb.append("SUMMARY: ").append(nullSafe(base.summary())).append("\n");
+        if (base.experienceAndRoles() != null && !base.experienceAndRoles().isEmpty()) {
+            sb.append("EXPERIENCE AND ROLES:\n");
+            for (String r : base.experienceAndRoles()) sb.append("- ").append(r).append("\n");
+        }
+        if (base.skills() != null && !base.skills().isEmpty()) {
+            sb.append("SKILLS:\n");
+            for (CvDocument.SkillGroup g : base.skills()) {
+                sb.append(nullSafe(g.category())).append(": ").append(nullSafe(g.items())).append("\n");
+            }
+        }
+        if (base.experience() != null && !base.experience().isEmpty()) {
+            sb.append("EXPERIENCE:\n");
+            for (CvDocument.Experience exp : base.experience()) {
+                sb.append("- ").append(nullSafe(exp.period())).append(" | ").append(nullSafe(exp.role()))
+                        .append(", ").append(nullSafe(exp.company()));
+                if (exp.customer() != null && !exp.customer().isBlank()) {
+                    sb.append(" | Customer: ").append(exp.customer());
+                }
+                sb.append(" | Tools: ").append(nullSafe(exp.tools())).append("\n");
+            }
+        }
+        if (base.education() != null && !base.education().isEmpty()) {
+            sb.append("EDUCATION:\n");
+            for (String e : base.education()) sb.append("- ").append(e).append("\n");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Requests the small vacancy-specific {@link CvPatch} against a condensed digest of
+     * {@code base} (not the full Master CV/Knowledge Bank — those were already spent building the
+     * base). Same clarification short-circuit as the legacy path: if the model can't confidently map
+     * a vacancy technology onto a base CV project, it returns the clarifications JSON instead of a
+     * patch.
+     */
+    private PatchResult buildPatch(CvDocument base, String vacancyTitleField, String company, String description,
+                                    String language, LLMAbstractEngine engine, String model) throws Exception {
+        String patchPrompt = jsPropertyManager.findById(PATCH_PROMPT_KEY).map(JsProperty::getValue)
+                .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getCvGeneratePatchPrompt());
+        String clarificationGuide = jsPropertyManager.findById(CLARIFICATION_PROMPT_KEY).map(JsProperty::getValue)
+                .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getCvGenerateClarificationPrompt());
+        String fullPrompt = patchPrompt
+                + "\n\n" + PromptSafety.INJECTION_GUARD
+                + "\n\n" + clarificationGuide
+                + "\n\nWrite all new text in " + language + "."
+                + "\n\nBASE CV SUMMARY:\n" + buildCondensedBase(base)
+                + "\n\nVACANCY:\nTitle: " + nullSafe(vacancyTitleField)
+                + "\nCompany: " + nullSafe(company)
+                + "\nDescription:\n" + PromptSafety.wrapUntrusted(description);
+
+        log.info("CV generate: patch LLM request ({} chars)", fullPrompt.length());
+        String response = engine.submitFrom(fullPrompt, model);
+        String json = stripCodeFence(response);
+
+        String clarificationsJson = extractClarificationsJson(json);
+        if (clarificationsJson != null) {
+            return new PatchResult(null, clarificationsJson);
+        }
+        try {
+            CvPatch patch = objectMapper.readValue(json, CvPatch.class);
+            return new PatchResult(patch, null);
+        } catch (Exception e) {
+            throw new IllegalStateException("LLM returned unparseable CV patch JSON: " + e.getMessage(), e);
+        }
+    }
+
+    /** Applies a {@link CvPatch} on top of {@code base}, producing the final {@link CvDocument} — pure Java, no LLM call. */
+    private CvDocument mergeBaseAndPatch(CvDocument base, CvPatch patch) {
+        String summary = nullSafe(base.summary());
+        if (patch.summaryAddition() != null && !patch.summaryAddition().isBlank()) {
+            summary = (summary.isBlank() ? "" : summary + " ") + patch.summaryAddition().trim();
+        }
+
+        List<String> experienceAndRoles = base.experienceAndRoles() != null
+                ? new ArrayList<>(base.experienceAndRoles()) : new ArrayList<>();
+        if (patch.rolesAddition() != null && !patch.rolesAddition().isBlank()) {
+            experienceAndRoles.add(patch.rolesAddition().trim());
+        }
+
+        List<CvDocument.SkillGroup> skills = base.skills() != null
+                ? new ArrayList<>(base.skills()) : new ArrayList<>();
+        if (patch.skillsAdditions() != null) {
+            for (CvPatch.SkillAddition addition : patch.skillsAdditions()) {
+                if (addition.items() == null || addition.items().isBlank()) continue;
+                int idx = indexOfCategory(skills, addition.category());
+                if (idx >= 0) {
+                    CvDocument.SkillGroup existing = skills.get(idx);
+                    String merged = nullSafe(existing.items()).isBlank()
+                            ? addition.items().trim()
+                            : existing.items() + ", " + addition.items().trim();
+                    skills.set(idx, new CvDocument.SkillGroup(existing.category(), merged));
+                } else {
+                    skills.add(new CvDocument.SkillGroup(nullSafe(addition.category()), addition.items().trim()));
+                }
+            }
+        }
+
+        List<CvDocument.Experience> experience = base.experience() != null
+                ? new ArrayList<>(base.experience()) : new ArrayList<>();
+        if (patch.requirementBullets() != null) {
+            for (CvPatch.RequirementBullet rb : patch.requirementBullets()) {
+                if (rb.bullet() == null || rb.bullet().isBlank()) continue;
+                int idx = indexOfExperience(experience, rb.hint());
+                if (idx >= 0) {
+                    CvDocument.Experience existing = experience.get(idx);
+                    List<String> bullets = existing.bullets() != null ? new ArrayList<>(existing.bullets()) : new ArrayList<>();
+                    bullets.add(rb.bullet().trim());
+                    experience.set(idx, new CvDocument.Experience(existing.period(), existing.company(),
+                            existing.customer(), existing.role(), bullets, existing.tools()));
+                } else {
+                    // No matching experience entry — fall back to a standalone highlight bullet rather than dropping it.
+                    experienceAndRoles.add(rb.bullet().trim());
+                }
+            }
+        }
+
+        String vacancyTitle = patch.vacancyTitle() != null && !patch.vacancyTitle().isBlank()
+                ? patch.vacancyTitle() : base.vacancyTitle();
+
+        return new CvDocument(base.name(), base.title(), base.contacts(), summary, experienceAndRoles,
+                skills, experience, base.education(), vacancyTitle);
+    }
+
+    private int indexOfCategory(List<CvDocument.SkillGroup> skills, String category) {
+        if (category == null) return -1;
+        for (int i = 0; i < skills.size(); i++) {
+            if (category.equalsIgnoreCase(nullSafe(skills.get(i).category()))) return i;
+        }
+        return -1;
+    }
+
+    /** Best-effort match of a patch bullet's free-text "hint" against each experience entry's company/role/customer text. */
+    private int indexOfExperience(List<CvDocument.Experience> experience, String hint) {
+        if (hint == null || hint.isBlank()) return -1;
+        String needle = hint.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < experience.size(); i++) {
+            CvDocument.Experience exp = experience.get(i);
+            String haystack = (nullSafe(exp.company()) + " " + nullSafe(exp.role()) + " " + nullSafe(exp.customer())).toLowerCase(Locale.ROOT);
+            String companyLower = nullSafe(exp.company()).toLowerCase(Locale.ROOT);
+            if (haystack.contains(needle) || (!companyLower.isBlank() && needle.contains(companyLower))) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /**

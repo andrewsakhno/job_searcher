@@ -378,18 +378,33 @@
     return activeLinkedInThreadHeaderName();
   }
 
-  /** Switches into the conversation's own folder if needed, then clicks its list entry — this is the "switch to the persona" step, so failing to find it (list re-rendered, snippet moved on to a newer message, account has no such item any more) is reported back as false rather than silently doing nothing. */
-  async function openLinkedInThread(id, folder) {
+  /**
+   * Switches into the conversation's own folder if needed, then clicks its list entry — this is the
+   * "switch to the persona" step, so failing to find it (list re-rendered, snippet moved on to a newer
+   * message, account has no such item any more) is reported back as false rather than silently doing
+   * nothing. Clicking a row only *starts* LinkedIn's SPA navigation — the previous conversation's
+   * message list/compose box stays in the DOM for a beat afterward, so a caller that reads either right
+   * after the click can silently read/write the WRONG person's thread. When `expectedName` is given
+   * (every real caller below supplies it), this also waits for `activeLinkedInConversationName()` to
+   * actually report that name before returning true — this is what caught a real bug where a
+   * contact-details reply drafted for one person got inserted (and auto-sent) into a different,
+   * still-on-screen conversation because the click's target hadn't finished swapping in yet.
+   */
+  async function openLinkedInThread(id, folder, expectedName) {
     await switchLinkedInFolder(folder === 'requests' ? REQUESTS_FOLDER_KEYWORDS : FOCUSED_FOLDER_KEYWORDS);
     const row = findConversationRowById(id);
     if (!row) return false;
     row.click();
+    if (expectedName) {
+      const switched = await waitUntil(() => activeLinkedInConversationName() === expectedName || null);
+      if (!switched) return false;
+    }
     return true;
   }
 
   /** Opens the given unread conversation (see openLinkedInThread) and scrapes its full thread the same way the manual "Suggest reply" panel does, grounding the auto-drafted reply in the real transcript instead of just the inbox preview snippet. */
-  async function openLinkedInConversationAndScrape(id, folder) {
-    if (!(await openLinkedInThread(id, folder))) return [];
+  async function openLinkedInConversationAndScrape(id, folder, expectedName) {
+    if (!(await openLinkedInThread(id, folder, expectedName))) return [];
     const loaded = await waitUntil(() => {
       const messages = scrapeLinkedInChat();
       return messages.length ? messages : null;
@@ -398,8 +413,8 @@
   }
 
   /** Re-opens a specific conversation — this can run minutes after the reply was first drafted, once the LLM lane resolves it, so it may not be the thread currently on screen — and types the drafted reply into its compose box. Never sends it; the candidate still reviews and hits Send themselves. */
-  async function insertReplyIntoConversation(id, folder, text) {
-    if (!(await openLinkedInThread(id, folder))) return false;
+  async function insertReplyIntoConversation(id, folder, text, expectedName) {
+    if (!(await openLinkedInThread(id, folder, expectedName))) return false;
     const boxReady = await waitUntil(() =>
       document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]'));
     if (!boxReady) return false;
@@ -496,7 +511,17 @@
     }, 2000, 100);
     if (!btn) return { inserted: true, sent: false };
     btn.click();
-    return { inserted: true, sent: true };
+    // A successful click() doesn't guarantee LinkedIn actually posted the message (e.g. a stale/wrong
+    // compose box, or the click landing before the form's own submit handler was ready) — confirm it
+    // really landed by waiting for the transcript's own last message to become this exact text as 'me',
+    // same exact-match idiom as clearLinkedInComposeBoxIfMatches/sendLinkedInReply above, instead of
+    // trusting the click alone and letting the MCP caller record a send that never happened.
+    const confirmed = await waitUntil(() => {
+      const messages = scrapeLinkedInChat();
+      const last = messages[messages.length - 1];
+      return last && last.sender === 'me' && last.text.trim() === text.trim() ? true : null;
+    }, 3000, 200);
+    return { inserted: true, sent: !!confirmed };
   }
 
   /**
@@ -543,8 +568,8 @@
    * (background.js#processLinkedinAutoSend): a confident draft that's sat untouched past the configured
    * timeout gets sent as-is via this, not by re-running insertAndSendLinkedInReply.
    */
-  async function sendCurrentDraftInConversation(id, folder, expectedText) {
-    if (!(await openLinkedInThread(id, folder))) return { sent: false, alreadyAnswered: false };
+  async function sendCurrentDraftInConversation(id, folder, expectedText, expectedName) {
+    if (!(await openLinkedInThread(id, folder, expectedName))) return { sent: false, alreadyAnswered: false };
     return sendLinkedInReply(expectedText);
   }
 
@@ -987,15 +1012,15 @@
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'OPEN_LINKEDIN_CONVERSATION') {
-      openLinkedInConversationAndScrape(msg.id, msg.folder).then((messages) => sendResponse({ messages }));
+      openLinkedInConversationAndScrape(msg.id, msg.folder, msg.name).then((messages) => sendResponse({ messages }));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'INSERT_LINKEDIN_REPLY_INTO_CONVERSATION') {
-      insertReplyIntoConversation(msg.id, msg.folder, msg.text).then((ok) => sendResponse({ ok }));
+      insertReplyIntoConversation(msg.id, msg.folder, msg.text, msg.name).then((ok) => sendResponse({ ok }));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'SEND_CURRENT_DRAFT_IN_CONVERSATION') {
-      sendCurrentDraftInConversation(msg.id, msg.folder, msg.text).then((res) => sendResponse(res));
+      sendCurrentDraftInConversation(msg.id, msg.folder, msg.text, msg.name).then((res) => sendResponse(res));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'SEND_LINKEDIN_REPLY') {
@@ -1068,18 +1093,24 @@
   // messaging thread, since LinkedIn's SPA navigation doesn't reload this script between pages.
   if (location.hostname.endsWith('linkedin.com')) {
     let mutationDebounce = null;
+    function notifyThreadMutated() {
+      if (!/\/messaging\//.test(location.pathname)) return;
+      clearTimeout(mutationDebounce);
+      mutationDebounce = setTimeout(() => {
+        chrome.runtime.sendMessage({ type: 'LINKEDIN_THREAD_MUTATED' }).catch(() => {});
+      }, 800);
+    }
     const messageObserver = new MutationObserver((mutations) => {
-      if (!/\/messaging\/thread\//.test(location.pathname)) return;
+      if (!/\/messaging\//.test(location.pathname)) return;
       const touchedMessage = mutations.some((m) => [...m.addedNodes].some((n) =>
         n.nodeType === Node.ELEMENT_NODE &&
         (n.matches?.('.msg-s-event-listitem, [class*="event-listitem"]') ||
           n.querySelector?.('.msg-s-event-listitem, [class*="event-listitem"]'))));
       if (!touchedMessage) return;
-      clearTimeout(mutationDebounce);
-      mutationDebounce = setTimeout(() => {
-        chrome.runtime.sendMessage({ type: 'LINKEDIN_THREAD_MUTATED' }).catch(() => {});
-      }, 800);
+      notifyThreadMutated();
     });
     messageObserver.observe(document.body, { childList: true, subtree: true });
+    // Trigger an initial sync when page finishes loading on messaging
+    setTimeout(notifyThreadMutated, 1500);
   }
 })();

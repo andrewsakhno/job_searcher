@@ -5,6 +5,8 @@ import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.PushNotificationService;
 import com.jobsearcher.service.SyncService;
+import com.jobsearcher.web.sync.FacebookPostDto;
+import com.jobsearcher.web.sync.FacebookPostsSyncRequest;
 import com.jobsearcher.web.sync.SyncRequest;
 import com.jobsearcher.web.sync.SyncResponse;
 import com.jobsearcher.web.sync.VacancyDto;
@@ -13,6 +15,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -37,6 +40,18 @@ public class SyncController {
     @PostMapping
     public SyncResponse sync(@RequestBody SyncRequest request) {
         return syncService.sync(request);
+    }
+
+    /**
+     * Scoped sync for the Android FB Groups tab's pull-to-refresh: pushes swiped-away/hidden/useful
+     * post ids and returns a fresh {@code facebookPosts} snapshot only — unlike {@link #sync}, this
+     * never touches vacancies/notes/filters/etc., so a pull-down on that tab can't accidentally
+     * push/pull unrelated pending state queued elsewhere in the app. Also kicks off relevance
+     * recalculation for exactly the posts whose status just changed (see {@code SyncService#syncFacebookPosts}).
+     */
+    @PostMapping("/facebook-posts")
+    public List<FacebookPostDto> syncFacebookPosts(@RequestBody(required = false) FacebookPostsSyncRequest request) {
+        return syncService.syncFacebookPosts(request != null ? request : new FacebookPostsSyncRequest());
     }
 
     /** Read-only current state of one vacancy — backs Android's long-press "Reload" action. */

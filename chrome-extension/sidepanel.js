@@ -23,7 +23,9 @@ const FlowState = Object.freeze({
 // own windowId right after connecting so background.js can track "open in window X" as a set rather
 // than a single flag, and closing one window's panel doesn't wrongly disarm another window's.
 const sidepanelPort = chrome.runtime.connect({ name: 'sidepanel' });
+let sidepanelWindowId = null;
 chrome.windows.getCurrent().then((win) => {
+  sidepanelWindowId = win.id;
   sidepanelPort.postMessage({ type: 'ANNOUNCE_WINDOW', windowId: win.id });
 }).catch(() => {});
 
@@ -99,6 +101,7 @@ const linkedinNextCheckTimer = document.getElementById('linkedinNextCheckTimer')
 const linkedinForceCheckBtn = document.getElementById('linkedinForceCheckBtn');
 const agentModeRadios = document.querySelectorAll('input[name="agentMode"]');
 const agentStartBtn = document.getElementById('agentStartBtn');
+const linkedinExternalBanner = document.getElementById('linkedinExternalBanner');
 const agentStopBtn = document.getElementById('agentStopBtn');
 const agentStatus = document.getElementById('agentStatus');
 const agentLlmPendingStatus = document.getElementById('agentLlmPendingStatus');
@@ -128,8 +131,15 @@ const facebookCollectStatus = document.getElementById('facebookCollectStatus');
 
 let currentPageMarkupFields = [];
 
+// windowId (captured once at connect time above) rather than currentWindow:true — the latter resolves
+// against whichever window currently has OS focus, so alt-tabbing away from Chrome (or just clicking into
+// another window) and back made this panel briefly read a different window's active tab, e.g. flashing
+// the managed-thread Start button on/off (see refreshManagedStartVisibility's visibilitychange caller).
 async function getActiveTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const query = sidepanelWindowId != null
+    ? { active: true, windowId: sidepanelWindowId }
+    : { active: true, currentWindow: true };
+  const [tab] = await chrome.tabs.query(query);
   return tab;
 }
 
@@ -272,6 +282,82 @@ async function pollDebugCommand() {
 }
 
 setInterval(pollDebugCommand, 2000);
+
+// ---- MCP chat-control bridge ------------------------------------------------------------------------
+// Durable, push-delivered counterpart to the debug bridge above (com.jobsearcher.service.ChatControlBridgeService)
+// — backs the chat_send_message MCP tool so an external MCP client (e.g. Antigravity, Claude Desktop) can
+// drive a LinkedIn conversation without this app's own LLM ever being called for that text. Delivered over
+// Server-Sent Events instead of 2s polling, so a command lands the instant it's dispatched; GET
+// .../chat-control/pending is a one-time catch-up for anything dispatched while this exact panel wasn't
+// connected yet (just opened, briefly reconnecting, ...) — the backend persists every command instead of
+// holding it only in memory, so nothing dispatched while disconnected is silently lost.
+
+/** Local copy of background.js's own helper — separate unbundled scripts, no shared import, same "kept as a literal copy" precedent as this file's FlowState mirror above. */
+function linkedinThreadIdFromUrlForChatControl(url) {
+  try {
+    const match = new URL(url).pathname.match(/\/messaging\/thread\/([^/]+)/);
+    return match ? match[1] : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/** Same "already-open tab matched by its own URL, no click-through" idiom background.js#trySendManagedLinkedinReply uses — chat_send_message requires the candidate to already have this exact thread open, it never navigates a tab itself. */
+async function findLinkedinMessagingTabByThreadId(threadId) {
+  const tabs = await chrome.tabs.query({ url: 'https://www.linkedin.com/messaging/*' });
+  return tabs.find((t) => linkedinThreadIdFromUrlForChatControl(t.url) === threadId) || null;
+}
+
+async function executeChatControlCommand(command) {
+  let result;
+  try {
+    const claimRes = await fetch(`${API_BASE}/api/extension/chat-control/claim/${encodeURIComponent(command.id)}`, { method: 'POST' });
+    if (claimRes.status === 409) return; // another open side panel window already claimed this one
+    if (!claimRes.ok) return;
+    if (command.type === 'SEND_MESSAGE') {
+      const tab = await findLinkedinMessagingTabByThreadId(command.threadId);
+      if (!tab) {
+        result = { sent: false, error: 'no open LinkedIn messaging tab for this thread' };
+      } else {
+        result = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_AND_SEND_LINKEDIN_REPLY', text: command.payload?.text });
+      }
+    } else {
+      result = { error: `unknown chat-control command type: ${command.type}` };
+    }
+  } catch (e) {
+    result = { error: e.message };
+  }
+  try {
+    await fetch(`${API_BASE}/api/extension/chat-control/result/${encodeURIComponent(command.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(result || {})
+    });
+  } catch (e) {
+    // best-effort — if this fails, the MCP tool call just times out with "no response" rather than hanging forever
+  }
+}
+
+let chatControlEventSource = null;
+
+/** Opened once per panel lifetime (same scope as sidepanelPort above) — EventSource auto-reconnects on its own on a drop, and onopen re-runs the catch-up fetch every time, including on that first reconnect. */
+function connectChatControlStream() {
+  if (chatControlEventSource) return;
+  chatControlEventSource = new EventSource(`${API_BASE}/api/extension/chat-control/stream`);
+  chatControlEventSource.addEventListener('command', (evt) => {
+    try {
+      executeChatControlCommand(JSON.parse(evt.data));
+    } catch (e) { /* malformed event — ignore */ }
+  });
+  chatControlEventSource.onopen = () => {
+    fetch(`${API_BASE}/api/extension/chat-control/pending`)
+      .then((res) => (res.ok ? res.json() : []))
+      .then((commands) => commands.forEach(executeChatControlCommand))
+      .catch(() => {});
+  };
+}
+
+connectChatControlStream();
 
 // ---- LinkedIn Auto-Check ---------------------------------------------------------------------------
 // Always visible — configures background.js's periodic alarm and shows what it's found. The interval is persisted server-side
@@ -554,24 +640,28 @@ async function checkLinkedinConversationChanged(tab) {
   agentStatus.textContent = 'Conversation changed — click Start again to draft a reply for this person';
 }
 
-/** Hides the Start button once this thread is on the webapp's managed list (background.js's checkManagedContinuation takes over from here on); shows it again for any other conversation. Called on every tab-change hook alongside checkLinkedinConversationChanged, and pushed live via LINKEDIN_MANAGED_STATUS whenever background.js's own tab-focus handling resolves it first. */
+/** Hides the Start button once this thread is on the webapp's managed list (background.js's checkManagedContinuation takes over from here on); shows it again for any other conversation. Called on every tab-change hook alongside checkLinkedinConversationChanged, and pushed live via LINKEDIN_MANAGED_STATUS whenever background.js's own tab-focus handling resolves it first. Also toggles the "external control active" banner (see linkedinExternalBanner) off the same fetch's `external` field — an MCP client (chat_read_conversation/chat_send_message) touching this thread, not a candidate-facing toggle. */
 async function refreshManagedStartVisibility(tab) {
   tab = tab || await getActiveTab();
   if (!tab?.url || !isLinkedinConversationUrl(tab.url)) {
     agentStartBtn.style.display = '';
+    linkedinExternalBanner.style.display = 'none';
     return;
   }
   const threadId = linkedinThreadId(tab.url);
   if (!threadId) {
     agentStartBtn.style.display = '';
+    linkedinExternalBanner.style.display = 'none';
     return;
   }
   try {
     const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/managed?threadId=${encodeURIComponent(threadId)}`);
-    const data = res.ok ? await res.json() : { managed: false };
+    const data = res.ok ? await res.json() : { managed: false, external: false };
     agentStartBtn.style.display = data.managed ? 'none' : '';
+    linkedinExternalBanner.style.display = data.external ? '' : 'none';
   } catch (e) {
     agentStartBtn.style.display = '';
+    linkedinExternalBanner.style.display = 'none';
   }
 }
 
@@ -1478,6 +1568,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     getActiveTab().then((tab) => {
       if (tab?.url && linkedinThreadId(tab.url) === msg.threadId) {
         agentStartBtn.style.display = msg.managed ? 'none' : '';
+        linkedinExternalBanner.style.display = msg.external ? '' : 'none';
       }
     });
     return;

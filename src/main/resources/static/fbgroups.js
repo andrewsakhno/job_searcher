@@ -1,7 +1,7 @@
 // FB Groups page — infinite scroll + Group/Author column filters, structural twin of vacancies'
 // Company/Location filters (main.js + filters.js), reusing their generic pill/popup/modal helpers.
 
-import { apiFetch, subscribeTranslateResult, requestFbPostSummary, getFbPostSummaryStatus, clearFbPostSummary, requestFbPostRelevance, getFbPostRelevanceStatus, clearFbPostRelevance, fetchFbTopicTags, addFbTopicTag, deleteFbTopicTag } from './api.js';
+import { apiFetch, subscribeTranslateResult, requestFbPostSummary, getFbPostSummaryStatus, clearFbPostSummary, requestFbPostRelevance, getFbPostRelevanceStatus, clearFbPostRelevance, fetchFbTopicTags, addFbTopicTag, deleteFbTopicTag, getFbQueueStatus } from './api.js';
 import { loadFilterPills, addAndRefresh, clearAndRefresh, showCellModal, initFilterPopups } from './filters.js';
 import { escapeHtml, escapeAttr, isScrolledPast } from './utils.js';
 
@@ -374,6 +374,39 @@ function restorePendingRelevance(container) {
     });
 }
 
+// ---- Queue status line ----
+//
+// Combined size + remaining time for JUST the two background LLM request types this page drives
+// (analyze relevance, summarize) — riding RateLimiterService.queueEtaForTypes — see
+// FacebookGroupsController#queueStatus. Reported as one figure, not the whole shared
+// llm_processing_queue (which also carries CV-match, translate, etc.) and not two independent
+// per-type figures, since both types ride the same underlying lane. Polled independently of the
+// posts table, same "count * observed per-record interval" idiom cv-match.js's updateQueueSummary
+// uses for its own queue line.
+
+function formatEta(seconds) {
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
+async function pollFbQueueStatus() {
+    const el = document.getElementById('fbQueueStatus');
+    if (!el) return;
+    try {
+        const status = await getFbQueueStatus();
+        if (status.queueSize === 0) {
+            el.classList.add('d-none');
+            el.textContent = '';
+            return;
+        }
+        el.textContent = `Summarize + Analyze relevance queue: ${status.queueSize} · ~${formatEta(status.etaSeconds)} remaining`;
+        el.classList.remove('d-none');
+    } catch (e) {
+        // ignore transient polling failures
+    }
+}
+
 // ---- "Ключевые темы" table ----
 //
 // Every summary gist tagged so far via the pill's hover +/- buttons (see fbpost-summary-tag above),
@@ -636,6 +669,8 @@ document.addEventListener('DOMContentLoaded', () => {
     restorePendingSummaries(document);
     restorePendingRelevance(document);
     loadTopicTags();
+    pollFbQueueStatus();
+    setInterval(pollFbQueueStatus, 3000);
 
     document.addEventListener('filterChanged', () => {
         refreshFbPostsTable();

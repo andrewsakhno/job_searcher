@@ -2,6 +2,8 @@ package com.jobsearcher.model;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -43,6 +45,21 @@ public class LinkedinChatMessage {
     private LocalDateTime createdAt;
 
     /**
+     * {@link LinkedinMessageStatus#DRAFT} only for a "me" row inserted the instant the model's reply is
+     * ready ({@code LinkedinChatMessageManager#createDraft}, mirrors the {@link LinkedinReadyDraft} row
+     * named by {@link #readyDraftId}); every other row (scraped "them"/"me" history, and any draft row
+     * once actually sent — see {@code LinkedinChatMessageManager#markSent}/{@code #appendNew}) is
+     * {@link LinkedinMessageStatus#SEND}.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "status", nullable = false)
+    private LinkedinMessageStatus status = LinkedinMessageStatus.SEND;
+
+    /** Set only on a {@link LinkedinMessageStatus#DRAFT} row — the {@link LinkedinReadyDraft} it mirrors, so {@code markSent} can find it directly instead of waiting for the next scrape. */
+    @Column(name = "ready_draft_id")
+    private Long readyDraftId;
+
+    /**
      * POC: filled asynchronously by {@code LinkedinCvIntentClassifierService} shortly after this row is
      * inserted (fire-and-forget from {@code ExtensionApiController#appendLinkedinChatHistory}, "them"
      * messages only) — null until classified, never recomputed once set. Whether the contact appears to
@@ -69,6 +86,25 @@ public class LinkedinChatMessage {
         this.createdAt = LocalDateTime.now();
     }
 
+    /** See {@link #status}/{@link #readyDraftId} — {@code position} is the slot this message will occupy once the extension's next scrape confirms it was actually sent (see {@code LinkedinChatMessageManager#appendNew}). */
+    public static LinkedinChatMessage draft(String threadId, int position, String text, Long readyDraftId) {
+        LinkedinChatMessage message = new LinkedinChatMessage(threadId, position, "me", text);
+        message.status = LinkedinMessageStatus.DRAFT;
+        message.readyDraftId = readyDraftId;
+        return message;
+    }
+
+    /** The extension confirmed it actually clicked Send — see {@code LinkedinChatMessageManager#markSent}. No-op if already promoted (e.g. by {@code #confirmSent} on the next scrape beating this call). */
+    public void markSent() {
+        this.status = LinkedinMessageStatus.SEND;
+    }
+
+    /** The next scrape found real content at this row's position — see {@code LinkedinChatMessageManager#appendNew}. Reconciles the scraped text (the candidate may have edited it before sending) and promotes {@link #status}. */
+    public void confirmSent(String scrapedText) {
+        this.text = scrapedText;
+        this.status = LinkedinMessageStatus.SEND;
+    }
+
     public Long getId() { return id; }
 
     public String getThreadId() { return threadId; }
@@ -84,6 +120,10 @@ public class LinkedinChatMessage {
     public Boolean getCvRequested() { return cvRequested; }
 
     public String getJobDescriptionExtract() { return jobDescriptionExtract; }
+
+    public LinkedinMessageStatus getStatus() { return status; }
+
+    public Long getReadyDraftId() { return readyDraftId; }
 
     public void setCvIntentClassification(boolean cvRequested, String jobDescriptionExtract) {
         this.cvRequested = cvRequested;

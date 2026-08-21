@@ -1,6 +1,7 @@
 package com.jobsearcher.manager;
 
 import com.jobsearcher.model.LinkedinChatMessage;
+import com.jobsearcher.model.LinkedinMessageStatus;
 import com.jobsearcher.repository.LinkedinChatMessageRepository;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -8,6 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Durable per-message transcript behind {@link com.jobsearcher.model.LinkedinManagedContact} — see
@@ -19,26 +21,133 @@ public class LinkedinChatMessageManager {
 
     private final LinkedinChatMessageRepository repository;
 
+    /**
+     * Per-thread monitor guarding the read-count-then-insert-at-that-position sequence shared by
+     * {@link #appendNew} and {@link #createDraft} — without it, a scrape and a just-generated draft
+     * racing on the same thread can both read the same {@code countByThreadId}/{@code existingRows.size()}
+     * and collide on the {@code (thread_id, position)} unique constraint, silently losing whichever one
+     * loses the race (its caller's generic catch swallows the exception, so the reply gets sent but never
+     * recorded here).
+     */
+    private final Map<String, Object> threadLocks = new ConcurrentHashMap<>();
+
     public LinkedinChatMessageManager(LinkedinChatMessageRepository repository) {
         this.repository = repository;
     }
 
+    private Object lockFor(String threadId) {
+        return threadLocks.computeIfAbsent(threadId, k -> new Object());
+    }
+
     /**
-     * {@code messages} is the freshly scraped, oldest-first, full transcript for {@code threadId} —
-     * anything at or beyond the already-stored row count is new. Safe to call repeatedly with the same
-     * or a growing list. Returns the newly created rows (not just a count) so a caller can act on them —
-     * see {@code ExtensionApiController#appendLinkedinChatHistory} enqueueing CV-intent classification
-     * for each new "them" row.
+     * {@code messages} is the freshly scraped, oldest-first, full transcript for {@code threadId}.
+     * Positions already backed by a row are normally left alone — except a still-{@link
+     * LinkedinMessageStatus#DRAFT} row (see {@link #createDraft}) sitting at that slot, which this
+     * promotes to {@link LinkedinMessageStatus#SEND} in place (reconciling its text, in case the
+     * candidate edited it before sending) instead of being re-inserted. Anything past the already-stored
+     * rows is new. Safe to call repeatedly with the same or a growing list. Returns both the newly
+     * inserted rows and any row just promoted from draft to sent — a caller treats either as "genuinely
+     * new activity on this thread" (see {@code ExtensionApiController#appendLinkedinChatHistory}'s
+     * touchLastMessage call), though only a truly new "them" row is worth CV-intent classification, since
+     * a promoted row is always the candidate's own already-classified-as-"me" message.
      */
     @Transactional
     public List<LinkedinChatMessage> appendNew(String threadId, List<Map<String, String>> messages) {
-        long existing = repository.countByThreadId(threadId);
-        List<LinkedinChatMessage> appended = new ArrayList<>();
-        for (int i = (int) existing; i < messages.size(); i++) {
-            Map<String, String> m = messages.get(i);
-            appended.add(repository.save(new LinkedinChatMessage(threadId, i, m.getOrDefault("sender", ""), m.getOrDefault("text", ""))));
+        synchronized (lockFor(threadId)) {
+            List<LinkedinChatMessage> existingRows = repository.findByThreadIdOrderByPositionAsc(threadId);
+            List<LinkedinChatMessage> appended = new ArrayList<>();
+            if (existingRows.isEmpty()) {
+                for (int i = 0; i < messages.size(); i++) {
+                    Map<String, String> m = messages.get(i);
+                    appended.add(repository.save(new LinkedinChatMessage(threadId, i, m.getOrDefault("sender", ""), m.getOrDefault("text", ""))));
+                }
+                return appended;
+            }
+
+            // Check if any existing draft row needs to be promoted to SENT
+            for (LinkedinChatMessage row : existingRows) {
+                if (row.getStatus() == LinkedinMessageStatus.DRAFT) {
+                    for (Map<String, String> m : messages) {
+                        if (row.getSender().equals(m.getOrDefault("sender", "")) &&
+                                (row.getText().trim().equals(m.getOrDefault("text", "").trim()) || m.getOrDefault("text", "").contains(row.getText().trim()))) {
+                            row.confirmSent(m.getOrDefault("text", row.getText()));
+                            appended.add(row);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Find the point where new messages begin by finding the last known existing row in messages
+            int matchIndexInMessages = -1;
+            for (int e = existingRows.size() - 1; e >= 0; e--) {
+                LinkedinChatMessage row = existingRows.get(e);
+                for (int i = messages.size() - 1; i >= 0; i--) {
+                    Map<String, String> m = messages.get(i);
+                    if (row.getSender().equals(m.getOrDefault("sender", "")) &&
+                            row.getText().trim().equals(m.getOrDefault("text", "").trim())) {
+                        matchIndexInMessages = i;
+                        break;
+                    }
+                }
+                if (matchIndexInMessages >= 0) break;
+            }
+
+            int nextPosition = existingRows.size();
+            int startIndexToAppend = (matchIndexInMessages >= 0) ? (matchIndexInMessages + 1) : 0;
+            if (matchIndexInMessages < 0) {
+                // Fallback: skip any leading messages that already exist in database
+                for (int i = 0; i < messages.size(); i++) {
+                    Map<String, String> m = messages.get(i);
+                    boolean alreadyExists = existingRows.stream().anyMatch(r ->
+                            r.getSender().equals(m.getOrDefault("sender", "")) &&
+                            r.getText().trim().equals(m.getOrDefault("text", "").trim()));
+                    if (!alreadyExists) {
+                        startIndexToAppend = i;
+                        break;
+                    }
+                    startIndexToAppend = i + 1;
+                }
+            }
+
+            for (int i = startIndexToAppend; i < messages.size(); i++) {
+                Map<String, String> m = messages.get(i);
+                appended.add(repository.save(new LinkedinChatMessage(threadId, nextPosition++, m.getOrDefault("sender", ""), m.getOrDefault("text", ""))));
+            }
+            return appended;
         }
-        return appended;
+    }
+
+    /** Inserted the instant the model's reply is ready, before it's actually sent — see {@link LinkedinChatMessage#draft}. {@code position} is the next free slot, same as a scraped row would get. */
+    @Transactional
+    public LinkedinChatMessage createDraft(String threadId, String text, Long readyDraftId) {
+        synchronized (lockFor(threadId)) {
+            int position = (int) repository.countByThreadId(threadId);
+            return repository.save(LinkedinChatMessage.draft(threadId, position, text, readyDraftId));
+        }
+    }
+
+    /**
+     * Records a message an external MCP client already had the extension send (see {@code
+     * chat_send_message} on {@code com.jobsearcher.mcp.ExtensionMcpConfig}) — unlike {@link #createDraft},
+     * there's no drafting phase to record ahead of the send, so this goes straight in as {@link
+     * LinkedinMessageStatus#SEND} (the same default a plain scraped row gets). A later scrape of this
+     * thread (if any local watch still has it open) will see this row already sitting at the matching
+     * position and skip re-inserting it — same trailing-match dedup {@link #appendNew} already does for a
+     * promoted draft.
+     */
+    @Transactional
+    public LinkedinChatMessage recordSent(String threadId, String text) {
+        synchronized (lockFor(threadId)) {
+            int position = (int) repository.countByThreadId(threadId);
+            return repository.save(new LinkedinChatMessage(threadId, position, "me", text));
+        }
+    }
+
+    /** The extension confirmed it actually clicked Send for {@link com.jobsearcher.model.LinkedinReadyDraft#getId()} — best-effort, a no-op if this draft never got a transcript row (e.g. the thread was deleted mid-flight). */
+    @Transactional
+    public void markSent(Long readyDraftId) {
+        repository.findByReadyDraftId(readyDraftId).ifPresent(LinkedinChatMessage::markSent);
     }
 
     /** Best-effort target for {@code LinkedinCvIntentClassifierService} — a no-op if the row is gone (thread history cleared mid-flight). */

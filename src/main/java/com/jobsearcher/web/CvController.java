@@ -120,7 +120,9 @@ public class CvController {
     @GetMapping("/api/cv-match-vector-settings")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> getCvMatchVectorSettings() {
-        return ResponseEntity.ok(Map.of("threshold", vectorMatchService.getThreshold()));
+        return ResponseEntity.ok(Map.of(
+                "threshold", vectorMatchService.getThreshold(),
+                "aliases", vectorMatchService.getAliasesRaw()));
     }
 
     @PutMapping("/api/cv-match-vector-settings")
@@ -133,6 +135,8 @@ public class CvController {
             threshold = VectorMatchService.DEFAULT_THRESHOLD;
         }
         jsPropertyManager.save(new JsProperty(VectorMatchService.THRESHOLD_KEY, String.valueOf(threshold)));
+        jsPropertyManager.save(new JsProperty(VectorMatchService.ALIASES_KEY,
+                String.valueOf(body.getOrDefault("aliases", VectorMatchService.DEFAULT_ALIASES))));
         return ResponseEntity.noContent().build();
     }
 
@@ -292,10 +296,13 @@ public class CvController {
                 .orElse(defaultPrompt);
         boolean reviewerEnabled = jsPropertyManager.findById(CvGenerationService.REVIEWER_ENABLED_KEY)
                 .map(JsProperty::getValue).map(Boolean::parseBoolean).orElse(false);
+        boolean optimizedEnabled = jsPropertyManager.findById(CvGenerationService.OPTIMIZED_ENABLED_KEY)
+                .map(JsProperty::getValue).map(Boolean::parseBoolean).orElse(false);
         return ResponseEntity.ok(Map.of(
                 "prompt", prompt,
                 "isDefault", prompt.equals(defaultPrompt),
-                "reviewerEnabled", reviewerEnabled
+                "reviewerEnabled", reviewerEnabled,
+                "optimizedEnabled", optimizedEnabled
         ));
     }
 
@@ -304,11 +311,15 @@ public class CvController {
     public ResponseEntity<Void> saveCvGenerateSettings(@RequestBody Map<String, Object> body) {
         jsPropertyManager.save(new JsProperty(CvGenerationService.PROMPT_KEY,
                 String.valueOf(body.getOrDefault("prompt", ""))));
-        // Only touch the reviewer toggle when the caller actually sent it — the /profile page's
-        // prompt-only save (same endpoint) omits it and must not silently reset it.
+        // Only touch the reviewer/optimized toggles when the caller actually sent them — the
+        // /profile page's prompt-only save (same endpoint) omits them and must not silently reset them.
         if (body.containsKey("reviewerEnabled")) {
             jsPropertyManager.save(new JsProperty(CvGenerationService.REVIEWER_ENABLED_KEY,
                     String.valueOf(Boolean.parseBoolean(String.valueOf(body.get("reviewerEnabled"))))));
+        }
+        if (body.containsKey("optimizedEnabled")) {
+            jsPropertyManager.save(new JsProperty(CvGenerationService.OPTIMIZED_ENABLED_KEY,
+                    String.valueOf(Boolean.parseBoolean(String.valueOf(body.get("optimizedEnabled"))))));
         }
         return ResponseEntity.noContent().build();
     }
@@ -408,6 +419,64 @@ public class CvController {
     @ResponseBody
     public ResponseEntity<Map<String, String>> getCvGenerateClarificationSettingsDefault() {
         return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getCvGenerateClarificationPrompt()));
+    }
+
+    @GetMapping("/api/cv-generate-base-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getCvGenerateBaseSettings() {
+        String defaultPrompt = defaultValuesConfig.getCvGenerateBasePrompt();
+        String prompt = jsPropertyManager.findById(CvGenerationService.BASE_PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/cv-generate-base-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveCvGenerateBaseSettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(CvGenerationService.BASE_PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the optimized path's base-document prompt — the `default-values.yml` text. */
+    @GetMapping("/api/cv-generate-base-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getCvGenerateBaseSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getCvGenerateBasePrompt()));
+    }
+
+    @GetMapping("/api/cv-generate-patch-settings")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> getCvGeneratePatchSettings() {
+        String defaultPrompt = defaultValuesConfig.getCvGeneratePatchPrompt();
+        String prompt = jsPropertyManager.findById(CvGenerationService.PATCH_PROMPT_KEY)
+                .map(JsProperty::getValue)
+                .filter(v -> !v.isBlank())
+                .orElse(defaultPrompt);
+        return ResponseEntity.ok(Map.of(
+                "prompt", prompt,
+                "isDefault", prompt.equals(defaultPrompt)
+        ));
+    }
+
+    @PutMapping("/api/cv-generate-patch-settings")
+    @ResponseBody
+    public ResponseEntity<Void> saveCvGeneratePatchSettings(@RequestBody Map<String, Object> body) {
+        jsPropertyManager.save(new JsProperty(CvGenerationService.PATCH_PROMPT_KEY,
+                String.valueOf(body.getOrDefault("prompt", ""))));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Backs the "Сбросить к дефолту" button on the optimized path's per-vacancy patch prompt — the `default-values.yml` text. */
+    @GetMapping("/api/cv-generate-patch-settings/default")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> getCvGeneratePatchSettingsDefault() {
+        return ResponseEntity.ok(Map.of("prompt", defaultValuesConfig.getCvGeneratePatchPrompt()));
     }
 
     @GetMapping("/api/email-classify-settings")

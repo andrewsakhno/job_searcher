@@ -1,17 +1,27 @@
 package com.jobsearcher.mcp;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jobsearcher.manager.LinkedinChatMessageManager;
+import com.jobsearcher.manager.LinkedinManagedContactManager;
+import com.jobsearcher.model.LinkedinChatMessage;
+import com.jobsearcher.model.LinkedinManagedContact;
+import com.jobsearcher.service.ChatControlBridgeService;
 import com.jobsearcher.service.ExtensionDebugCommandService;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpServerFeatures;
 import io.modelcontextprotocol.server.McpSyncServer;
+import io.modelcontextprotocol.server.transport.HttpServletSseServerTransportProvider;
 import io.modelcontextprotocol.server.transport.HttpServletStreamableServerTransportProvider;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 
@@ -24,12 +34,26 @@ import java.util.concurrent.TimeoutException;
  * {@link HttpServletStreamableServerTransportProvider} is used instead of pulling in Spring AI's MCP
  * starter — this app's Spring Boot 3.3.5 predates Spring AI 2.0's minimum version, and the SDK's own
  * docs recommend this exact registration for a plain Spring Web app.
+ *
+ * <p>A second, legacy HTTP+SSE transport ({@link HttpServletSseServerTransportProvider}, deprecated by
+ * the SDK but still shipped for backwards compatibility) is registered alongside it at
+ * {@code /mcp/sse} + {@code /mcp/message}. Some MCP clients (e.g. the Antigravity IDE) still speak the
+ * pre-2025-03-26 transport — they open a bare {@code GET} to establish the SSE stream and expect the
+ * server to hand back a session id via an {@code endpoint} event, rather than {@code POST}ing an
+ * {@code initialize} request first the way Streamable HTTP requires. Against the Streamable-only
+ * endpoint that {@code GET} fails with {@code 400 Session ID required}, and the client spins forever
+ * retrying it. Both transports share the same tool set (see {@link #registerTools}) and the same
+ * underlying services, so either endpoint exposes identical behavior — clients just pick whichever
+ * transport they support.
  */
 @Configuration
 public class ExtensionMcpConfig {
 
     private static final String MCP_ENDPOINT = "/mcp";
+    private static final String MCP_SSE_ENDPOINT = "/mcp/sse";
+    private static final String MCP_MESSAGE_ENDPOINT = "/mcp/message";
     private static final long LINKEDIN_DEBUG_TIMEOUT_SECONDS = 20;
+    private static final long CHAT_SEND_TIMEOUT_SECONDS = 30;
 
     @Bean
     public HttpServletStreamableServerTransportProvider mcpTransportProvider() {
@@ -48,17 +72,77 @@ public class ExtensionMcpConfig {
         return registration;
     }
 
+    @Bean
+    public HttpServletSseServerTransportProvider mcpLegacySseTransportProvider() {
+        return HttpServletSseServerTransportProvider.builder()
+                .sseEndpoint(MCP_SSE_ENDPOINT)
+                .messageEndpoint(MCP_MESSAGE_ENDPOINT)
+                .build();
+    }
+
+    @Bean
+    public ServletRegistrationBean<HttpServletSseServerTransportProvider> mcpLegacySseServlet(
+            HttpServletSseServerTransportProvider transportProvider) {
+        ServletRegistrationBean<HttpServletSseServerTransportProvider> registration =
+                new ServletRegistrationBean<>(transportProvider, MCP_SSE_ENDPOINT, MCP_MESSAGE_ENDPOINT);
+        registration.setAsyncSupported(true);
+        registration.setLoadOnStartup(1);
+        return registration;
+    }
+
+    private static final int DEFAULT_QUERY_MAX_ROWS = 100;
+    private static final int HARD_QUERY_MAX_ROWS = 1000;
+
     @Bean(destroyMethod = "close")
     public McpSyncServer mcpSyncServer(HttpServletStreamableServerTransportProvider transportProvider,
-                                        ExtensionDebugCommandService debugCommandService) {
+                                        ExtensionDebugCommandService debugCommandService,
+                                        DatabaseAccessService databaseAccessService,
+                                        ChatControlBridgeService chatControlBridgeService,
+                                        LinkedinManagedContactManager managedContactManager,
+                                        LinkedinChatMessageManager chatMessageManager) {
         McpSyncServer server = McpServer.sync(transportProvider)
                 .serverInfo("job-searcher", "0.1.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
                 .build();
+        registerTools(server, debugCommandService, databaseAccessService, chatControlBridgeService,
+                managedContactManager, chatMessageManager);
+        return server;
+    }
+
+    /**
+     * Same tool set as {@link #mcpSyncServer}, bound to the legacy SSE transport instead — see the
+     * class-level javadoc for why this second transport exists.
+     */
+    @Bean(destroyMethod = "close")
+    public McpSyncServer mcpLegacySseSyncServer(HttpServletSseServerTransportProvider legacyTransportProvider,
+                                                 ExtensionDebugCommandService debugCommandService,
+                                                 DatabaseAccessService databaseAccessService,
+                                                 ChatControlBridgeService chatControlBridgeService,
+                                                 LinkedinManagedContactManager managedContactManager,
+                                                 LinkedinChatMessageManager chatMessageManager) {
+        McpSyncServer server = McpServer.sync(legacyTransportProvider)
+                .serverInfo("job-searcher", "0.1.0")
+                .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
+                .build();
+        registerTools(server, debugCommandService, databaseAccessService, chatControlBridgeService,
+                managedContactManager, chatMessageManager);
+        return server;
+    }
+
+    private void registerTools(McpSyncServer server,
+                                ExtensionDebugCommandService debugCommandService,
+                                DatabaseAccessService databaseAccessService,
+                                ChatControlBridgeService chatControlBridgeService,
+                                LinkedinManagedContactManager managedContactManager,
+                                LinkedinChatMessageManager chatMessageManager) {
         server.addTool(linkedinDebugScrapeTool(debugCommandService));
         server.addTool(linkedinDebugActionTool(debugCommandService));
         server.addTool(facebookDebugScrapeTool(debugCommandService));
-        return server;
+        server.addTool(databaseQueryTool(databaseAccessService));
+        server.addTool(databaseExecuteTool(databaseAccessService));
+        server.addTool(chatListConversationsTool(managedContactManager));
+        server.addTool(chatReadConversationTool(managedContactManager, chatMessageManager));
+        server.addTool(chatSendMessageTool(chatControlBridgeService, managedContactManager, chatMessageManager));
     }
 
     /**
@@ -153,6 +237,254 @@ public class ExtensionMcpConfig {
                 .tool(tool)
                 .callHandler((exchange, request) ->
                         runDebugCommand(debugCommandService, "DEBUG_SCRAPE_FACEBOOK_POSTS", Map.of()))
+                .build();
+    }
+
+    /**
+     * Every LinkedIn thread on the managed-contacts list (candidate Start-clicked it, or an external MCP
+     * client already touched it via {@link #chatReadConversationTool}/{@link #chatSendMessageTool}) —
+     * unlike the debug tools above, this and the two chat tools below never touch the browser: they read
+     * straight from the durable {@code linkedin_managed_contacts}/{@code linkedin_chat_messages} tables,
+     * so they work whether or not the extension's side panel is currently open.
+     */
+    private McpServerFeatures.SyncToolSpecification chatListConversationsTool(LinkedinManagedContactManager managedContactManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("chat_list_conversations")
+                .description("Lists every LinkedIn conversation thread the extension already knows about (managed contacts — "
+                        + "started by the candidate or previously touched by an external MCP client), most recently active "
+                        + "first. Returns threadId, contactName, lastMessageAt, whether the candidate's browser is currently "
+                        + "sitting on that thread (inService), and whether it's currently under external MCP control "
+                        + "(external). Reads straight from the database — no browser tab needs to be open.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    List<Map<String, Object>> views = new ArrayList<>();
+                    for (LinkedinManagedContact contact : managedContactManager.findAll()) {
+                        Map<String, Object> view = new HashMap<>();
+                        view.put("threadId", contact.getThreadId());
+                        view.put("contactName", contact.getContactName());
+                        view.put("lastMessageAt", contact.getLastMessageAt());
+                        view.put("inService", contact.isInService());
+                        view.put("external", managedContactManager.isExternal(contact.getThreadId()));
+                        views.add(view);
+                    }
+                    return toResult(views);
+                })
+                .build();
+    }
+
+    /**
+     * Full durable transcript for one thread ({@link LinkedinChatMessageManager#findHistory}) — every
+     * message either side has sent, plus each "me" row's {@code status} (DRAFT while a locally-generated
+     * reply is queued but not yet sent, SEND once it actually went out or was scraped straight off the
+     * page). Calling this also marks the thread under external control for a short window (see {@link
+     * LinkedinManagedContactManager#markExternalControl}), which suppresses the extension's own
+     * LLM-drafting auto-continuation for it — an external client reading a thread's transcript is treated
+     * as a signal it may be about to reply, same as the send tool below.
+     */
+    private McpServerFeatures.SyncToolSpecification chatReadConversationTool(LinkedinManagedContactManager managedContactManager,
+                                                                               LinkedinChatMessageManager chatMessageManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("chat_read_conversation")
+                .description("Reads the full durable transcript of one LinkedIn conversation thread (oldest first): every "
+                        + "message from either side, each 'me' message's send status (DRAFT = a locally-drafted reply not yet "
+                        + "sent, SEND = actually sent). Reads straight from the database, so it reflects everything logged so "
+                        + "far even if no browser tab is currently open on this thread. Marks the thread as under external "
+                        + "control for a short window, pausing the extension's own automatic reply-drafting for it.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "threadId", Map.of("type", "string", "description", "The LinkedIn thread id, as returned by chat_list_conversations")
+                ), "required", List.of("threadId"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object threadIdArg = arguments.get("threadId");
+                    if (!(threadIdArg instanceof String) || ((String) threadIdArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("threadId is required").build();
+                    }
+                    String threadId = (String) threadIdArg;
+                    managedContactManager.markExternalControl(threadId, null, null);
+                    List<Map<String, Object>> messages = new ArrayList<>();
+                    for (LinkedinChatMessage m : chatMessageManager.findHistory(threadId)) {
+                        Map<String, Object> view = new HashMap<>();
+                        view.put("sender", m.getSender());
+                        view.put("text", m.getText());
+                        view.put("status", m.getStatus());
+                        view.put("createdAt", m.getCreatedAt());
+                        messages.add(view);
+                    }
+                    Map<String, Object> result = new HashMap<>();
+                    result.put("threadId", threadId);
+                    result.put("messages", messages);
+                    return toResult(result);
+                })
+                .build();
+    }
+
+    /**
+     * The one chat tool that actually reaches into the browser: dispatches a durable {@code
+     * ChatControlCommand} ({@link ChatControlBridgeService}) that whichever side panel is open picks up
+     * over SSE, opens the thread's own LinkedIn messaging tab, types {@code text} into its compose box,
+     * and clicks Send — the same real send path a candidate's own "Approve & Send" click uses, so the
+     * extension never generates or calls an LLM for this text, it only relays what the external model
+     * already decided. Requires a LinkedIn messaging tab with this thread open in Chrome, same requirement
+     * {@link #linkedinDebugActionTool} already has for any action that touches the page. On a confirmed
+     * send, records the message directly into the durable transcript as already-sent (see {@link
+     * LinkedinChatMessageManager#recordSent}) and marks the thread under external control, same as the
+     * read tool above.
+     */
+    private McpServerFeatures.SyncToolSpecification chatSendMessageTool(ChatControlBridgeService chatControlBridgeService,
+                                                                          LinkedinManagedContactManager managedContactManager,
+                                                                          LinkedinChatMessageManager chatMessageManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("chat_send_message")
+                .description("Sends a message into a LinkedIn conversation thread on the candidate's behalf — types it into "
+                        + "the compose box and clicks Send, the same real action the extension's own 'Approve & Send' button "
+                        + "performs. Never calls an LLM: the caller supplies the exact text to send. Requires the extension's "
+                        + "side panel to be open in Chrome with a LinkedIn messaging tab already on this thread "
+                        + "(https://www.linkedin.com/messaging/thread/<threadId>/) — this tool cannot open a new tab itself. "
+                        + "Marks the thread as under external control, pausing the extension's own automatic reply-drafting "
+                        + "for it.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "threadId", Map.of("type", "string", "description", "The LinkedIn thread id, as returned by chat_list_conversations"),
+                        "text", Map.of("type", "string", "description", "Exact message text to send")
+                ), "required", List.of("threadId", "text"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object threadIdArg = arguments.get("threadId");
+                    Object textArg = arguments.get("text");
+                    if (!(threadIdArg instanceof String) || ((String) threadIdArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("threadId is required").build();
+                    }
+                    if (!(textArg instanceof String) || ((String) textArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("text is required").build();
+                    }
+                    String threadId = (String) threadIdArg;
+                    String text = (String) textArg;
+                    managedContactManager.markExternalControl(threadId, null, null);
+                    CompletableFuture<Map<String, Object>> future = chatControlBridgeService.dispatchAndWait(
+                            "SEND_MESSAGE", threadId, Map.of("text", text), CHAT_SEND_TIMEOUT_SECONDS);
+                    try {
+                        Map<String, Object> result = future.get();
+                        boolean sent = Boolean.TRUE.equals(result.get("sent"));
+                        if (sent) {
+                            chatMessageManager.recordSent(threadId, text);
+                            return toResult(Map.of("sent", true));
+                        }
+                        Map<String, Object> failure = new HashMap<>(result);
+                        failure.putIfAbsent("sent", false);
+                        return McpSchema.CallToolResult.builder().isError(true)
+                                .addTextContent("Not sent: " + failure).build();
+                    } catch (ExecutionException e) {
+                        boolean timedOut = e.getCause() instanceof TimeoutException;
+                        return McpSchema.CallToolResult.builder().isError(true)
+                                .addTextContent(timedOut
+                                        ? "No response from the extension within " + CHAT_SEND_TIMEOUT_SECONDS
+                                                + "s. Is a LinkedIn messaging tab open on this thread, with the side panel open?"
+                                        : "Failed: " + e.getCause())
+                                .build();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("Interrupted").build();
+                    }
+                })
+                .build();
+    }
+
+    private McpSchema.CallToolResult toResult(Object value) {
+        try {
+            String json = DEBUG_RESULT_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(value);
+            return McpSchema.CallToolResult.builder().addTextContent(json).build();
+        } catch (Exception e) {
+            return McpSchema.CallToolResult.builder().isError(true).addTextContent("Serialization failed: " + e.getMessage()).build();
+        }
+    }
+
+    /**
+     * Read-only raw SQL access against this app's own Postgres database, delegated to
+     * {@link DatabaseAccessService#query} which rejects anything that isn't a {@code SELECT}/{@code WITH}
+     * statement — a client wanting to mutate data must use {@link #databaseExecuteTool} instead, so the
+     * two tools' names alone tell an operator (or a future audit of MCP call logs) which kind of
+     * statement ran, matching this repo's own "SELECT via query, mutations via execute" convention for
+     * how a human operates the separate {@code postgres} MCP server (see {@code CLAUDE.md}).
+     */
+    private McpServerFeatures.SyncToolSpecification databaseQueryTool(DatabaseAccessService databaseAccessService) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("database_query")
+                .description("Runs a read-only SQL statement (SELECT/WITH) against this app's own Postgres database and returns "
+                        + "the matched rows. Rejects any statement that isn't SELECT/WITH — use database_execute for writes. "
+                        + "Row count is capped by maxRows (default " + DEFAULT_QUERY_MAX_ROWS + ", hard max " + HARD_QUERY_MAX_ROWS
+                        + ") — add your own LIMIT/ORDER BY in the SQL for predictable results rather than relying on this cap alone.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "sql", Map.of("type", "string", "description", "A single SELECT or WITH statement"),
+                        "maxRows", Map.of("type", "integer", "description", "Max rows to return (default "
+                                + DEFAULT_QUERY_MAX_ROWS + ", capped at " + HARD_QUERY_MAX_ROWS + ")")
+                ), "required", List.of("sql"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object sql = arguments.get("sql");
+                    if (!(sql instanceof String) || ((String) sql).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("sql is required").build();
+                    }
+                    int maxRows = DEFAULT_QUERY_MAX_ROWS;
+                    Object maxRowsArg = arguments.get("maxRows");
+                    if (maxRowsArg instanceof Number) {
+                        maxRows = Math.min(HARD_QUERY_MAX_ROWS, Math.max(1, ((Number) maxRowsArg).intValue()));
+                    }
+                    try {
+                        Object rows = databaseAccessService.query((String) sql, maxRows);
+                        String json = DEBUG_RESULT_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(rows);
+                        return McpSchema.CallToolResult.builder().addTextContent(json).build();
+                    } catch (IllegalArgumentException e) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent(e.getMessage()).build();
+                    } catch (Exception e) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("Query failed: " + e.getMessage()).build();
+                    }
+                })
+                .build();
+    }
+
+    /**
+     * Mutating raw SQL access (INSERT/UPDATE/DELETE/DDL), delegated to {@link DatabaseAccessService#execute}
+     * which rejects a {@code SELECT}/{@code WITH} statement — those must go through {@link #databaseQueryTool}.
+     */
+    private McpServerFeatures.SyncToolSpecification databaseExecuteTool(DatabaseAccessService databaseAccessService) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("database_execute")
+                .description("Runs a mutating SQL statement (INSERT/UPDATE/DELETE/DDL) against this app's own Postgres database "
+                        + "and returns the number of affected rows. Rejects SELECT/WITH statements — use database_query for reads. "
+                        + "This writes directly to the live database with no confirmation step of its own — the calling client is "
+                        + "responsible for confirming intent with its operator before invoking it, same as any other destructive tool.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "sql", Map.of("type", "string", "description", "A single INSERT/UPDATE/DELETE/DDL statement")
+                ), "required", List.of("sql"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object sql = arguments.get("sql");
+                    if (!(sql instanceof String) || ((String) sql).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("sql is required").build();
+                    }
+                    try {
+                        int affected = databaseAccessService.execute((String) sql);
+                        return McpSchema.CallToolResult.builder().addTextContent("Rows affected: " + affected).build();
+                    } catch (IllegalArgumentException e) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent(e.getMessage()).build();
+                    } catch (Exception e) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("Execute failed: " + e.getMessage()).build();
+                    }
+                })
                 .build();
     }
 

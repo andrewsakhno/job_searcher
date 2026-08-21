@@ -6,7 +6,7 @@ import { apiFetch, upsertKnowledgeBankEntry, previewCombineKnowledgeBankEntries,
     getLinkedinManagedContacts, getLinkedinChatHistory, deleteLinkedinManagedContact,
     getLinkedinContactClassifications, saveLinkedinContactClassification, deleteLinkedinContactClassification,
     requestLinkedinContactSummary, getLinkedinContactSummaryStatus, saveLinkedinContactSummary, clearLinkedinContactSummary,
-    getLinkedinAutoSendSettings, saveLinkedinManagedAutoSendDelay } from './api.js';
+    getLinkedinAutoSendSettings, saveLinkedinManagedAutoSendDelay, setLinkedinDraftCancelled } from './api.js';
 import { escapeAttr } from './utils.js';
 import { openKnowledgeBankInterviewDialog } from './knowledge-bank-dialog.js';
 
@@ -1304,13 +1304,41 @@ async function selectLinkedinContact(threadId) {
         }
         messages.innerHTML = history.map(m => {
             const mine = m.sender === 'me';
+            // status (LinkedinMessageStatus: DRAFT/SEND) only means anything for the candidate's own
+            // messages — "them" rows only ever land here already-sent, via a scrape. A still-DRAFT row
+            // the candidate has cancelled (readyDraftId's LinkedinReadyDraft#cancelled) reads as its own
+            // "cancelled" pill state rather than "draft", since it's never going to promote to "sent".
+            const draft = mine && m.status === 'DRAFT';
+            const statusPill = mine && m.status
+                ? `<span class="la-msg-status-pill la-msg-status-${draft && m.cancelled ? 'cancelled' : m.status.toLowerCase()}">${draft ? (m.cancelled ? 'cancelled' : 'draft') : 'sent'}</span>`
+                : '';
+            // Only a still-DRAFT row with a backing LinkedinReadyDraft can be cancelled — a SEND row
+            // already went out, cancelling it after the fact would be a no-op lie (see setCancelled).
+            const cancelToggle = draft && m.readyDraftId
+                ? `<button type="button" class="la-msg-cancel-toggle" data-ready-draft-id="${m.readyDraftId}" data-cancelled="${m.cancelled ? '1' : '0'}" title="${m.cancelled ? 'Un-cancel — allow this draft to be sent' : 'Cancel — the extension will never send this draft'}">${m.cancelled ? 'Uncancel' : 'Cancel'}</button>`
+                : '';
             return `<div class="la-msg-row${mine ? ' la-msg-row-me' : ''}">
-                <div class="la-msg-bubble ${mine ? 'la-msg-me' : 'la-msg-them'}">${escapeHtml(m.text || '')}</div>
+                <div class="la-msg-bubble ${mine ? 'la-msg-me' : 'la-msg-them'}">${escapeHtml(m.text || '')}${statusPill}</div>
+                ${cancelToggle}
             </div>`;
         }).join('');
         messages.scrollTop = messages.scrollHeight;
+        messages.querySelectorAll('.la-msg-cancel-toggle').forEach(btn => {
+            btn.addEventListener('click', () => toggleLinkedinDraftCancelled(btn.dataset.readyDraftId, btn.dataset.cancelled !== '1'));
+        });
     } catch (err) {
         messages.innerHTML = '<div class="text-danger small">Failed to load: ' + escapeHtml(err.message) + '</div>';
+    }
+}
+
+/** "Cancel"/"Uncancel" toggle on a still-DRAFT message bubble in the Recent-activity chat pane — see setLinkedinDraftCancelled. Reloads the thread on success so the pill/toggle reflect the new state. */
+async function toggleLinkedinDraftCancelled(readyDraftId, cancelled) {
+    try {
+        const resp = await setLinkedinDraftCancelled(readyDraftId, cancelled);
+        if (!resp.ok) throw new Error('Status ' + resp.status);
+        if (linkedinSelectedThreadId) await selectLinkedinContact(linkedinSelectedThreadId);
+    } catch (err) {
+        alert('Failed to update: ' + err.message);
     }
 }
 
@@ -1483,6 +1511,13 @@ async function renderContactSummaryPanel(threadId, panelEl) {
     });
 }
 
+function refreshLinkedinActivity(threadId) {
+    loadLinkedinContacts();
+    if (threadId && threadId === linkedinSelectedThreadId) {
+        selectLinkedinContact(linkedinSelectedThreadId);
+    }
+}
+
 function subscribeLinkedinAgentStream() {
     const source = new EventSource('/api/extension/linkedin-chat/agent-stream');
     source.addEventListener('agent-status', (e) => {
@@ -1493,10 +1528,19 @@ function subscribeLinkedinAgentStream() {
         } catch (err) {
             console.error('Failed to parse agent-status event', err);
         }
-        loadLinkedinContacts();
-        if (event && event.threadId && event.threadId === linkedinSelectedThreadId) {
-            selectLinkedinContact(linkedinSelectedThreadId);
+        refreshLinkedinActivity(event && event.threadId);
+    });
+    // Fired for a plain extension scrape (background.js checkManagedContinuation, sidepanel.js
+    // Start-click) that appended new transcript rows without ever running the reply-generation agent —
+    // "agent-status" alone would miss these, leaving the panel stale until the next agent run.
+    source.addEventListener('history-updated', (e) => {
+        let event = null;
+        try {
+            event = JSON.parse(e.data);
+        } catch (err) {
+            console.error('Failed to parse history-updated event', err);
         }
+        refreshLinkedinActivity(event && event.threadId);
     });
     source.onerror = () => {
         // EventSource auto-reconnects; nothing to do here besides letting the status go stale.

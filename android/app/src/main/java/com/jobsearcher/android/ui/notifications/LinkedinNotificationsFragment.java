@@ -194,6 +194,37 @@ public class LinkedinNotificationsFragment extends Fragment implements LinkedinN
         });
     }
 
+    /** The Notification tab's "Cancel" action — same {@code cancel} endpoint the webapp's Recent-activity chat view toggles. Doesn't wait for a follow-up sync the way onSend does: the row's own {@code cancelled} flag (once synced back) is what flips its shape to a read-only pill, there's no in-browser action for this one to confirm. */
+    @Override
+    public void onCancel(LinkedinNotificationEntity draft) {
+        adapter.setSending(draft.id, true);
+        executor.execute(() -> {
+            String host = syncManager.resolveHost();
+            if (host == null) {
+                mainHandler.post(() -> {
+                    adapter.setSending(draft.id, false);
+                    Toast.makeText(requireContext(), R.string.notification_send_failed, Toast.LENGTH_SHORT).show();
+                });
+                return;
+            }
+            try {
+                SyncApiService api = syncManager.apiFor(host);
+                Map<String, Boolean> body = new HashMap<>();
+                body.put("cancelled", true);
+                retrofit2.Response<Map<String, Object>> response = api.cancelLinkedinDraft(draft.id, body).execute();
+                if (!response.isSuccessful()) {
+                    throw new java.io.IOException("HTTP " + response.code());
+                }
+                scheduleFollowUpSyncs();
+            } catch (Exception e) {
+                mainHandler.post(() -> {
+                    adapter.setSending(draft.id, false);
+                    Toast.makeText(requireContext(), R.string.notification_send_failed, Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
     @Override
     public void onAnswer(LinkedinNotificationEntity question, String answer) {
         adapter.setSending(question.id, true);

@@ -9,9 +9,10 @@
     app:cardCornerRadius="12dp"
     app:cardElevation="1dp">
 
-    <!-- Read-only row, pill-styled like item_linkedin_notification: group/author pills on one
-         wrapping line, the post text as plain body text below. The card itself is not clickable —
-         only tv_post_link opens postUrl, so taps inside the body text don't accidentally navigate. -->
+    <!-- Pill-styled like item_linkedin_notification: group/author pills on one wrapping line, the
+         post text as plain body text below. The card itself is not clickable — only the bottom row's
+         tv_post_link/tv_post_useful/tv_post_hide are, so taps inside the body text don't accidentally
+         navigate/act. -->
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -39,18 +40,57 @@
             android:textSize="11sp"
             android:textColor="?attr/colorOnSurfaceVariant"/>
 
-        <TextView
-            android:id="@+id/tv_post_link"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:clickable="true"
-            android:focusable="true"
-            android:background="?attr/selectableItemBackground"
-            android:paddingVertical="2dp"
-            android:textSize="12sp"
-            android:textStyle="bold"
-            android:textColor="?attr/colorPrimary"/>
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/tv_post_link"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:clickable="true"
+                android:focusable="true"
+                android:background="?attr/selectableItemBackground"
+                android:paddingVertical="2dp"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:textColor="?attr/colorPrimary"/>
+
+            <!-- Right-aligned pair: "Полезно" (positive relevance signal) then "Скрыть" (hides the
+                 post and excludes it from relevance entirely) — see FacebookPostAdapter#ViewHolder. -->
+            <TextView
+                android:id="@+id/tv_post_useful"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:clickable="true"
+                android:focusable="true"
+                android:background="?attr/selectableItemBackground"
+                android:paddingHorizontal="6dp"
+                android:paddingVertical="2dp"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:text="@string/fbgroups_useful"/>
+
+            <TextView
+                android:id="@+id/tv_post_hide"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:background="?attr/selectableItemBackground"
+                android:paddingHorizontal="6dp"
+                android:paddingVertical="2dp"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:textColor="?attr/colorError"
+                android:text="@string/fbgroups_hide"/>
+
+        </LinearLayout>
 
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

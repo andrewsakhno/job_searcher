@@ -18,6 +18,12 @@ public class SyncRequest {
     private List<KnowledgeBankInterviewDto> knowledgeBankInterviews = new ArrayList<>();
     /** Ids of LinkedIn notification-history rows swiped away on Android — same monotonic "flag pushed up, never cleared" idiom as {@link #vacancyStatusUpdates}' dismissed. */
     private List<Long> linkedinNotificationDismissals = new ArrayList<>();
+    /** Ids of Facebook posts swiped away on Android's FB Groups tab — same monotonic "flag pushed up, never cleared" idiom as {@link #linkedinNotificationDismissals}. */
+    private List<Long> facebookPostDeletions = new ArrayList<>();
+    /** Ids of Facebook posts hidden via Android's FB Groups pill "Скрыть" button — same monotonic idiom as {@link #facebookPostDeletions}. */
+    private List<Long> facebookPostHidden = new ArrayList<>();
+    /** Ids of Facebook posts flagged via Android's FB Groups pill "Полезно" button — same monotonic idiom as {@link #facebookPostDeletions}. */
+    private List<Long> facebookPostUseful = new ArrayList<>();
 
     public String getLastSyncAt() { return lastSyncAt; }
     public void setLastSyncAt(String lastSyncAt) { this.lastSyncAt = lastSyncAt; }
@@ -41,4 +47,10 @@ public class SyncRequest {
     public void setKnowledgeBankInterviews(List<KnowledgeBankInterviewDto> knowledgeBankInterviews) { this.knowledgeBankInterviews = knowledgeBankInterviews; }
     public List<Long> getLinkedinNotificationDismissals() { return linkedinNotificationDismissals; }
     public void setLinkedinNotificationDismissals(List<Long> linkedinNotificationDismissals) { this.linkedinNotificationDismissals = linkedinNotificationDismissals; }
+    public List<Long> getFacebookPostDeletions() { return facebookPostDeletions; }
+    public void setFacebookPostDeletions(List<Long> facebookPostDeletions) { this.facebookPostDeletions = facebookPostDeletions; }
+    public List<Long> getFacebookPostHidden() { return facebookPostHidden; }
+    public void setFacebookPostHidden(List<Long> facebookPostHidden) { this.facebookPostHidden = facebookPostHidden; }
+    public List<Long> getFacebookPostUseful() { return facebookPostUseful; }
+    public void setFacebookPostUseful(List<Long> facebookPostUseful) { this.facebookPostUseful = facebookPostUseful; }
 }

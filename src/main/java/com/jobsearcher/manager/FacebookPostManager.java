@@ -96,6 +96,18 @@ public class FacebookPostManager {
         return repository.findById(id);
     }
 
+    /** Ids of every non-deleted, non-cleared, text-bearing post still missing a summary — see {@code FacebookPostSummaryService#enqueueAllEligible}. */
+    @Transactional(readOnly = true)
+    public List<Long> findIdsMissingSummary() {
+        return repository.findIdsMissingSummary();
+    }
+
+    /** Ids of every non-deleted, non-cleared, text-bearing post still missing a relevance score — see {@code FacebookPostRelevanceService#enqueueAllEligible}. */
+    @Transactional(readOnly = true)
+    public List<Long> findIdsMissingRelevance() {
+        return repository.findIdsMissingRelevance();
+    }
+
     /** Marks a post as having a translate request in flight — see {@link FacebookPost#getTranslateTaskId()}. */
     @Transactional
     public void startTranslateTask(Long id, String taskId) {
@@ -172,6 +184,26 @@ public class FacebookPostManager {
             post.setRelevanceScore(null);
             post.setRelevanceReason(null);
             post.setRelevanceCleared(true);
+            repository.save(post);
+        });
+    }
+
+    /** Android FB Groups pill's "Скрыть" button — excludes the post from every relevance computation (see {@link FacebookPost#isHidden()}) without soft-deleting it on the webapp's own {@code /fbgroups} page. */
+    @Transactional
+    public void markHidden(Long id) {
+        repository.findById(id).ifPresent(post -> {
+            post.setHidden(true);
+            repository.save(post);
+        });
+    }
+
+    /** Android FB Groups pill's "Полезно" button — flags the post as a positive relevance signal and pins {@link FacebookPost#getRelevanceScore()} to 100 (see {@link FacebookPost#isUseful()}). */
+    @Transactional
+    public void markUseful(Long id) {
+        repository.findById(id).ifPresent(post -> {
+            post.setUseful(true);
+            post.setRelevanceScore(100);
+            post.setRelevanceReason("Отмечено как полезное пользователем");
             repository.save(post);
         });
     }

@@ -29,6 +29,7 @@
 .fbpost-summary-cell {
     display: flex;
     flex-direction: column;
+    justify-content: center;
     gap: 0.35em;
     align-items: flex-start;
 }
@@ -137,4 +138,42 @@
 }
 .fbtopic-row-negative > td {
     background-color: rgba(220, 53, 69, 0.12);
+}
+
+/* Both tables use fixed column widths spanning the full browser width, and wrap
+   long content instead of letting it overflow the cell. */
+.fbposts-table,
+.fbtopic-tags-table {
+    table-layout: fixed;
+    width: 100%;
+}
+.fbposts-table td,
+.fbtopic-tags-table td {
+    overflow-wrap: break-word;
+    word-break: break-word;
+}
+.fbposts-table th:nth-child(1), .fbposts-table td:nth-child(1) { width: 7%; }
+.fbposts-table th:nth-child(2), .fbposts-table td:nth-child(2) { width: 15%; }
+.fbposts-table th:nth-child(3), .fbposts-table td:nth-child(3) { width: 38%; }
+.fbposts-table th:nth-child(4), .fbposts-table td:nth-child(4) { width: 24%; }
+.fbposts-table th:nth-child(5), .fbposts-table td:nth-child(5) { width: 10%; }
+.fbposts-table th:nth-child(6), .fbposts-table td:nth-child(6) { width: 6%; }
+
+.fbtopic-tags-table th:nth-child(1), .fbtopic-tags-table td:nth-child(1) { width: 28%; }
+.fbtopic-tags-table th:nth-child(2), .fbtopic-tags-table td:nth-child(2) { width: 64%; }
+.fbtopic-tags-table th:nth-child(3), .fbtopic-tags-table td:nth-child(3) { width: 8%; }
+.fbtopic-tags-table td {
+    white-space: normal;
+}
+
+/* Shows ~10 rows before scrolling, with the header pinned while scrolling. */
+.fbtopic-tags-scroll {
+    max-height: 390px;
+    overflow-y: auto;
+}
+.fbtopic-tags-scroll thead th {
+    position: sticky;
+    top: 0;
+    background-color: #fff;
+    z-index: 1;
 }

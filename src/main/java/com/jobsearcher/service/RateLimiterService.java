@@ -60,12 +60,18 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@link #enqueuePersisted} is wrapped by {@link Lane#callWithQuotaBackoff}. On a retryable
  * failure — {@link #isRetryableGeminiError}: an HTTP 429 ("quota exceeded"), an HTTP 503 ("model
  * currently experiencing high demand"), or a connect/read timeout — the call is retried in place
- * after doubling {@link #queueLane}'s effective inter-call interval (capped at
- * {@link #MAX_BACKOFF_SECS}, 5 hours), and this elevated interval also governs the wait before
- * every subsequent call on that lane until it recovers. Retries are not unbounded: once a call has
- * been attempted {@link #getQuotaMaxAttempts} times (initial call included, default
- * {@link #DEFAULT_QUOTA_MAX_ATTEMPTS}) and still fails the same way, the exception propagates
- * instead of backing off again. Any other exception is not retried.
+ * after doubling the lane's effective inter-call interval, and this elevated interval also governs
+ * the wait before every subsequent call on that lane until it recovers — which also means every
+ * other item still queued behind it inherits an inflated ETA (see {@link Lane#getObservedAvgIntervalSecs}).
+ * The doubling is capped at {@link #MAX_BACKOFF_SECS} (5 hours) for a 429/503 — a genuine
+ * provider-side signal (real quota exhaustion or real overload) that can legitimately take that
+ * long to clear — but at the much lower {@link #MAX_TIMEOUT_BACKOFF_SECS} for a connect/read
+ * timeout, which is typically just a transient network blip and previously shared the same 5-hour
+ * cap, letting one flaky connection balloon the whole lane's pacing (and every queued item's ETA)
+ * for hours. Retries are not unbounded: once a call has been attempted {@link #getQuotaMaxAttempts}
+ * times (initial call included, default {@link #DEFAULT_QUOTA_MAX_ATTEMPTS}) and still fails the
+ * same way, the exception propagates instead of backing off again. Any other exception is not
+ * retried.
  *
  * <p>The actual outbound call for every request type is made through
  * {@link com.jobsearcher.service.llm.LLMAbstractEngine#submit}, on whichever provider is
@@ -87,11 +93,26 @@ public class RateLimiterService {
     public static final String QUOTA_MAX_ATTEMPTS_KEY = "gemini_quota_max_attempts";
     public static final long DEFAULT_QUOTA_MAX_ATTEMPTS = 10L;
 
-    /** How long a finished result stays available for polling before being evicted. */
-    private static final long RESULT_TTL_MS = 10 * 60 * 1000L;
+    /**
+     * How long a finished result stays available for polling before being evicted. Was 10 minutes;
+     * bumped as a safety margin after a real incident where the Chrome extension's LinkedIn Agent
+     * (interactive lane) backed up under heavy multi-window traffic and a couple of drafts finished
+     * without any poller catching them inside the old window, silently losing the result. The extension
+     * now also self-heals from a lost/evicted result (see background.js's PENDING_DRAFT_MAX_AGE_MS), but
+     * this is the more direct fix — give polling a realistically wide window in the first place.
+     */
+    private static final long RESULT_TTL_MS = 30 * 60 * 1000L;
 
-    /** Ceiling for the quota-exceeded backoff: doubling never pushes a lane's effective interval past this. */
+    /** Ceiling for a 429/503 backoff: doubling never pushes a lane's effective interval past this. */
     private static final long MAX_BACKOFF_SECS = 5 * 3600L;
+
+    /**
+     * Ceiling for a connect/read-timeout backoff — much lower than {@link #MAX_BACKOFF_SECS}
+     * because a timeout is typically a transient network blip, not a real provider-side signal, so
+     * it doesn't warrant holding the whole lane (and every item queued behind it) to a multi-hour
+     * pace the way a genuine 429/503 does.
+     */
+    private static final long MAX_TIMEOUT_BACKOFF_SECS = 10 * 60L;
 
     /** `js_properties` key holding which {@link LlmProvider} {@link #getEngine()} returns — switched from the dropdown on `/vacancies`. */
     public static final String ACTIVE_PROVIDER_KEY = "llm_active_provider";
@@ -143,6 +164,16 @@ public class RateLimiterService {
      * whichever model the active engine's cascade lands on at call time.
      */
     public record QueueItem(String id, RequestType type, String jobId, int position, long etaSeconds, String model) {}
+
+    /**
+     * Approximate remaining time for one request type: currently-queued count for that type times
+     * its lane's in-memory EMA of the observed per-call interval ({@link Lane#getObservedAvgIntervalSecs})
+     * — count * time-per-record. Simpler than {@link #queueSnapshot}'s per-item position-based ETA
+     * (which also counts every OTHER type ahead of it on the same shared lane); this is a type-scoped
+     * aggregate for a page-level "N queued, ~M remaining" status line rather than a per-item ETA — see
+     * {@code FacebookGroupsController}'s queue-status endpoint.
+     */
+    public record QueueEta(int count, long etaSeconds) {}
 
     private final JsPropertyManager jsPropertyManager;
     private final LlmProcessingQueueManager queueManager;
@@ -396,6 +427,31 @@ public class RateLimiterService {
         return queueLane.size() + interactiveLane.size();
     }
 
+    /** See {@link QueueEta}. */
+    public QueueEta queueEtaForType(RequestType type) {
+        int count = queuedJobIds(type).size();
+        long intervalSecs = laneFor(type).getObservedAvgIntervalSecs();
+        return new QueueEta(count, count * intervalSecs);
+    }
+
+    /**
+     * Combined size + approximate remaining time across several request types that share one lane
+     * (e.g. {@link RequestType#SUMMARIZE_FB_POST} + {@link RequestType#RELEVANCE_FB_POST}, both on
+     * {@link #queueLane}) — a page-level "N queued, ~M remaining" status line for a feature backed by
+     * more than one request type, without exposing the whole shared lane (every other request type
+     * riding it too). Every type passed in must share the same lane ({@link #laneFor}) — the interval
+     * basis is taken from the first type only, since a lane's observed-interval EMA is lane-wide, not
+     * per-type.
+     */
+    public QueueEta queueEtaForTypes(RequestType... types) {
+        int count = 0;
+        for (RequestType type : types) {
+            count += queuedJobIds(type).size();
+        }
+        long intervalSecs = laneFor(types[0]).getObservedAvgIntervalSecs();
+        return new QueueEta(count, count * intervalSecs);
+    }
+
     /**
      * Every currently-queued request across all types, oldest (next to run) first, each annotated
      * with its position and an ETA (position times its lane's in-memory EMA of the actually observed
@@ -588,7 +644,7 @@ public class RateLimiterService {
                                 attempt, maxAttempts, responseBodyOrMessage(e));
                         throw e;
                     }
-                    long waitSecs = onQuotaExceeded();
+                    long waitSecs = onQuotaExceeded(isTimeout(e));
                     log.warn("LLM call failed (attempt {}/{}); backing off {}s before retry. Response: {}",
                             attempt, maxAttempts, waitSecs, responseBodyOrMessage(e));
                     attempt++;
@@ -620,9 +676,16 @@ public class RateLimiterService {
             return avg > 0 ? Math.round(avg / 1000.0) : currentIntervalSecs();
         }
 
-        /** Doubles this lane's effective interval (capped at {@link #MAX_BACKOFF_SECS}) and returns the new value. */
-        private long onQuotaExceeded() {
-            long doubled = Math.min(currentIntervalSecs() * 2, MAX_BACKOFF_SECS);
+        /**
+         * Doubles this lane's effective interval and returns the new value — capped at
+         * {@link #MAX_TIMEOUT_BACKOFF_SECS} for a connect/read timeout, or at {@link #MAX_BACKOFF_SECS}
+         * for a real 429/503. Applying the lower cap re-clamps the interval down immediately even if a
+         * prior 429/503 on this same lane had already pushed it above the timeout ceiling — a plain
+         * network blip shouldn't keep riding out a stale multi-hour quota backoff either.
+         */
+        private long onQuotaExceeded(boolean isTimeout) {
+            long cap = isTimeout ? MAX_TIMEOUT_BACKOFF_SECS : MAX_BACKOFF_SECS;
+            long doubled = Math.min(currentIntervalSecs() * 2, cap);
             effectiveIntervalSecs.set(doubled);
             return doubled;
         }

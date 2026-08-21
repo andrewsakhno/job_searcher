@@ -24,6 +24,8 @@ import java.util.Map;
  *   <li>{@code vacancy_deviation_prompt} — the "deviation score" prompt comparing a vacancy against the candidate's prior application(s) at the same company</li>
  *   <li>{@code cv_generate_reviewer_prompt} — the optional CV drafter/reviewer second-pass prompt</li>
  *   <li>{@code cv_generate_clarification_prompt} — the CV-generation "I can't map this skill" clarification contract</li>
+ *   <li>{@code cv_generate_base_prompt} — the optimized base+patch CV-generation path's vacancy-neutral base-document prompt (opt-in via {@code cv_generate_optimized_enabled})</li>
+ *   <li>{@code cv_generate_patch_prompt} — the optimized base+patch CV-generation path's per-vacancy patch prompt</li>
  *   <li>{@code kb_dialogue_prompt} — the Knowledge Bank AI assistant's dialogue prompt</li>
  *   <li>{@code kb_quiz_prompt} — the Knowledge Bank AI assistant's post-training reinforcement-quiz prompt (Android {@code LEARNT} queue only)</li>
  *   <li>{@code email_classify_prompt} — the applications-inbox email classification prompt</li>
@@ -48,6 +50,8 @@ public class DefaultValuesConfig {
     private String vacancyDeviationPrompt = "";
     private String cvGenerateReviewerPrompt = "";
     private String cvGenerateClarificationPrompt = "";
+    private String cvGenerateBasePrompt = "";
+    private String cvGeneratePatchPrompt = "";
     private String kbDialoguePrompt = "";
     private String kbQuizPrompt = "";
     private String emailClassifyPrompt = "";
@@ -75,6 +79,8 @@ public class DefaultValuesConfig {
                 vacancyDeviationPrompt = String.valueOf(data.getOrDefault("vacancy_deviation_prompt", ""));
                 cvGenerateReviewerPrompt = String.valueOf(data.getOrDefault("cv_generate_reviewer_prompt", ""));
                 cvGenerateClarificationPrompt = String.valueOf(data.getOrDefault("cv_generate_clarification_prompt", ""));
+                cvGenerateBasePrompt = String.valueOf(data.getOrDefault("cv_generate_base_prompt", ""));
+                cvGeneratePatchPrompt = String.valueOf(data.getOrDefault("cv_generate_patch_prompt", ""));
                 kbDialoguePrompt = String.valueOf(data.getOrDefault("kb_dialogue_prompt", ""));
                 kbQuizPrompt = String.valueOf(data.getOrDefault("kb_quiz_prompt", ""));
                 emailClassifyPrompt = String.valueOf(data.getOrDefault("email_classify_prompt", ""));
@@ -120,6 +126,14 @@ public class DefaultValuesConfig {
 
     public String getCvGenerateClarificationPrompt() {
         return cvGenerateClarificationPrompt;
+    }
+
+    public String getCvGenerateBasePrompt() {
+        return cvGenerateBasePrompt;
+    }
+
+    public String getCvGeneratePatchPrompt() {
+        return cvGeneratePatchPrompt;
     }
 
     public String getKbDialoguePrompt() {

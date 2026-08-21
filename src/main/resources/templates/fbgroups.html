@@ -18,7 +18,7 @@
     </div>
 </nav>
 
-<div class="container-fluid" style="max-width: 1300px;">
+<div class="container-fluid">
 
     <div class="d-flex justify-content-between align-items-center mb-3">
         <h4 class="mb-0">FB Groups</h4>
@@ -36,6 +36,8 @@
         или на facebook.com/groups/feed/) — здесь всё, что было собрано. Иконка со шкалой в колонке "Опубликовано"
         оценивает "нужность" поста (0-100) на основе тегов из таблицы "Ключевые темы" ниже.
     </div>
+
+    <div id="fbQueueStatus" class="alert alert-secondary py-2 small d-none" role="status"></div>
 
     <div class="card shadow-sm mb-3">
         <div class="card-body py-2">
@@ -71,7 +73,7 @@
         <div class="card-body p-0">
             <div id="fbPostsTable" class="table-responsive"
                  th:attr="data-current-page=${currentPage},data-total-pages=${totalPages}">
-                <table class="table table-sm table-hover align-middle mb-0">
+                <table class="table table-sm table-hover align-middle mb-0 fbposts-table">
                     <thead>
                     <tr>
                         <th>ID</th>
@@ -105,7 +107,7 @@
                                    class="ms-1 text-decoration-none" title="Open author"><i class="bi bi-box-arrow-up-right"></i></a>
                             </div>
                         </td>
-                        <td class="fbpost-text-cell" style="max-width: 420px; white-space: pre-wrap;"
+                        <td class="fbpost-text-cell" style="white-space: pre-wrap;"
                             th:attr="data-id=${post.id},data-task-id=${post.translateTaskId}">
                             <button type="button" class="btn btn-sm btn-link p-0 me-1 fbpost-translate-btn" title="Перевести на русский"
                                     th:disabled="${post.translateTaskId != null}"><i th:class="${post.translateTaskId != null} ? 'spinner-border spinner-border-sm' : 'bi bi-translate'"></i></button><button type="button" class="btn btn-sm btn-link p-0 me-1 text-danger fbpost-delete-btn" title="Удалить" th:if="${!post.deleted}"><i class="bi bi-trash"></i></button><span class="fbpost-text" th:text="${post.translatedText != null ? post.translatedText : post.text}">Text</span>
@@ -164,18 +166,20 @@
             <span class="text-muted small ms-2">— наведите на тему у поста, нажмите + (релевантно) или − (нерелевантно)</span>
         </div>
         <div class="card-body p-0">
-            <table class="table table-sm mb-0">
-                <thead>
-                <tr>
-                    <th>Тема</th>
-                    <th>Текст поста</th>
-                    <th></th>
-                </tr>
-                </thead>
-                <tbody id="fbTopicTagsTableBody">
-                <tr class="fbtopic-empty-row"><td colspan="3" class="text-muted small">Загрузка…</td></tr>
-                </tbody>
-            </table>
+            <div class="fbtopic-tags-scroll">
+                <table class="table table-sm mb-0 fbtopic-tags-table">
+                    <thead>
+                    <tr>
+                        <th>Тема</th>
+                        <th>Текст поста</th>
+                        <th></th>
+                    </tr>
+                    </thead>
+                    <tbody id="fbTopicTagsTableBody">
+                    <tr class="fbtopic-empty-row"><td colspan="3" class="text-muted small">Загрузка…</td></tr>
+                    </tbody>
+                </table>
+            </div>
         </div>
     </div>
 
