@@ -1,12 +1,15 @@
 package com.jobsearcher.mcp;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jobsearcher.manager.LinkedinChatAttachmentManager;
 import com.jobsearcher.manager.LinkedinChatMessageManager;
 import com.jobsearcher.manager.LinkedinManagedContactManager;
+import com.jobsearcher.model.LinkedinChatAttachment;
 import com.jobsearcher.model.LinkedinChatMessage;
 import com.jobsearcher.model.LinkedinManagedContact;
 import com.jobsearcher.service.ChatControlBridgeService;
 import com.jobsearcher.service.ExtensionDebugCommandService;
+import com.jobsearcher.service.LinkedinChatSendService;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpServerFeatures;
 import io.modelcontextprotocol.server.McpSyncServer;
@@ -21,6 +24,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
@@ -53,7 +57,9 @@ public class ExtensionMcpConfig {
     private static final String MCP_SSE_ENDPOINT = "/mcp/sse";
     private static final String MCP_MESSAGE_ENDPOINT = "/mcp/message";
     private static final long LINKEDIN_DEBUG_TIMEOUT_SECONDS = 20;
-    private static final long CHAT_SEND_TIMEOUT_SECONDS = 30;
+    private static final long LINKEDIN_SWITCH_TIMEOUT_SECONDS = 30;
+    /** Not a real LinkedIn thread id — the {@code chat_control_commands.thread_id} column is {@code NOT NULL}, and these three tools dispatch commands that aren't scoped to one thread (a global mode switch, an inbox-wide scan). */
+    private static final String GLOBAL_COMMAND_THREAD_ID = "GLOBAL";
 
     @Bean
     public HttpServletStreamableServerTransportProvider mcpTransportProvider() {
@@ -99,13 +105,15 @@ public class ExtensionMcpConfig {
                                         DatabaseAccessService databaseAccessService,
                                         ChatControlBridgeService chatControlBridgeService,
                                         LinkedinManagedContactManager managedContactManager,
-                                        LinkedinChatMessageManager chatMessageManager) {
+                                        LinkedinChatMessageManager chatMessageManager,
+                                        LinkedinChatAttachmentManager chatAttachmentManager,
+                                        LinkedinChatSendService chatSendService) {
         McpSyncServer server = McpServer.sync(transportProvider)
                 .serverInfo("job-searcher", "0.1.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
                 .build();
         registerTools(server, debugCommandService, databaseAccessService, chatControlBridgeService,
-                managedContactManager, chatMessageManager);
+                managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService);
         return server;
     }
 
@@ -119,13 +127,15 @@ public class ExtensionMcpConfig {
                                                  DatabaseAccessService databaseAccessService,
                                                  ChatControlBridgeService chatControlBridgeService,
                                                  LinkedinManagedContactManager managedContactManager,
-                                                 LinkedinChatMessageManager chatMessageManager) {
+                                                 LinkedinChatMessageManager chatMessageManager,
+                                                 LinkedinChatAttachmentManager chatAttachmentManager,
+                                                 LinkedinChatSendService chatSendService) {
         McpSyncServer server = McpServer.sync(legacyTransportProvider)
                 .serverInfo("job-searcher", "0.1.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
                 .build();
         registerTools(server, debugCommandService, databaseAccessService, chatControlBridgeService,
-                managedContactManager, chatMessageManager);
+                managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService);
         return server;
     }
 
@@ -134,15 +144,217 @@ public class ExtensionMcpConfig {
                                 DatabaseAccessService databaseAccessService,
                                 ChatControlBridgeService chatControlBridgeService,
                                 LinkedinManagedContactManager managedContactManager,
-                                LinkedinChatMessageManager chatMessageManager) {
+                                LinkedinChatMessageManager chatMessageManager,
+                                LinkedinChatAttachmentManager chatAttachmentManager,
+                                LinkedinChatSendService chatSendService) {
         server.addTool(linkedinDebugScrapeTool(debugCommandService));
         server.addTool(linkedinDebugActionTool(debugCommandService));
         server.addTool(facebookDebugScrapeTool(debugCommandService));
         server.addTool(databaseQueryTool(databaseAccessService));
         server.addTool(databaseExecuteTool(databaseAccessService));
         server.addTool(chatListConversationsTool(managedContactManager));
-        server.addTool(chatReadConversationTool(managedContactManager, chatMessageManager));
-        server.addTool(chatSendMessageTool(chatControlBridgeService, managedContactManager, chatMessageManager));
+        server.addTool(chatReadConversationTool(managedContactManager, chatMessageManager, chatAttachmentManager));
+        server.addTool(chatSendMessageTool(chatSendService));
+        server.addTool(chatDownloadAttachmentTool(chatAttachmentManager));
+        server.addTool(linkedinSetAutoModeTool(chatControlBridgeService));
+        server.addTool(linkedinListUnreadConversationsTool(chatControlBridgeService));
+        server.addTool(linkedinListConversationsTool(chatControlBridgeService));
+        server.addTool(linkedinOpenConversationTool(chatControlBridgeService, managedContactManager));
+    }
+
+    /**
+     * Turns "Auto mode" on/off under external control — the one tool that flips both halves of the
+     * switch at once: the side panel's own {@code agentMode} radio (so the candidate sees "Auto" selected
+     * — the visible/"external" half) AND {@code externalAutoMode}, a persistent flag with no UI control of
+     * its own that unconditionally suppresses this app's own LLM-drafting call sites in {@code
+     * background.js} (the "internal" half) — see that flag's declaration in {@code background.js} for
+     * exactly which mechanisms it gates. Chat history keeps being logged either way; only this app's own
+     * reply drafting is what turning this on pauses, since the expectation is the calling MCP client will
+     * draft/send replies itself via {@code chat_send_message}. Turning it back off resets {@code agentMode}
+     * to {@code manual} (today's safe default) rather than guessing at whatever mode the candidate had
+     * selected before — the candidate can always re-pick a mode from the side panel afterward.
+     */
+    private McpServerFeatures.SyncToolSpecification linkedinSetAutoModeTool(ChatControlBridgeService chatControlBridgeService) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("linkedin_set_auto_mode")
+                .description("Turns LinkedIn 'Auto mode' on or off under external (MCP) control. When enabled=true: the side "
+                        + "panel's Agent-mode radio switches to 'Auto' (visible to the candidate) AND this app's own automatic "
+                        + "LLM-drafted replies are unconditionally disabled for every LinkedIn thread — the calling MCP client "
+                        + "is expected to read conversations (chat_read_conversation) and send replies itself "
+                        + "(chat_send_message) instead. Chat history keeps being logged regardless. When enabled=false: reverts "
+                        + "the radio to 'Manual' and re-enables this app's own drafting. Requires the extension's side panel to "
+                        + "be open in Chrome.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "enabled", Map.of("type", "boolean", "description", "true to arm external-controlled Auto mode, false to revert to Manual")
+                ), "required", List.of("enabled"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object enabledArg = arguments.get("enabled");
+                    if (!(enabledArg instanceof Boolean)) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("enabled (boolean) is required").build();
+                    }
+                    boolean enabled = (Boolean) enabledArg;
+                    Map<String, Object> payload = new HashMap<>();
+                    payload.put("agentMode", enabled ? "auto" : "manual");
+                    payload.put("externalAuto", enabled);
+                    CompletableFuture<Map<String, Object>> future = chatControlBridgeService.dispatchAndWait(
+                            "SET_MODE", GLOBAL_COMMAND_THREAD_ID, payload, LINKEDIN_SWITCH_TIMEOUT_SECONDS);
+                    return awaitChatControlResult(future, LINKEDIN_SWITCH_TIMEOUT_SECONDS);
+                })
+                .build();
+    }
+
+    /**
+     * The discovery step for external-controlled Auto mode: asks whichever LinkedIn messaging tab is open
+     * to scan its inbox (both the main "Focused" folder and "Message requests", if present) for unread
+     * conversations, the same scan {@code background.js#runLinkedinCheck}'s own periodic alarm performs —
+     * except this reports every unread item back to the caller instead of silently filtering to only
+     * already-managed contacts, since the whole point here is finding threads an external LLM hasn't seen
+     * yet. Returns each item's inbox list-item {@code id} (not yet a real thread id — pass it straight
+     * into {@link #linkedinOpenConversationTool} to switch to it and learn the real thread id), {@code
+     * name}, {@code folder}, and inbox preview {@code snippet}. Never touches the browser beyond reading
+     * the inbox list itself — no persona switch happens until {@code linkedin_open_conversation} is
+     * called.
+     */
+    private McpServerFeatures.SyncToolSpecification linkedinListUnreadConversationsTool(ChatControlBridgeService chatControlBridgeService) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("linkedin_list_unread_conversations")
+                .description("Scans the open LinkedIn messaging inbox (Focused + Message requests folders) for unread "
+                        + "conversations and returns them all — not just ones already known to this app. Each entry has an "
+                        + "'id' (an inbox list-item id, not yet a real thread id), 'name', 'folder', and preview 'snippet'. "
+                        + "Pass an entry's id/folder/name into linkedin_open_conversation to switch to it, read its full "
+                        + "transcript, and learn its real threadId. Requires the extension's side panel to be open in Chrome "
+                        + "with a LinkedIn messaging tab open (any conversation or the inbox itself).")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    CompletableFuture<Map<String, Object>> future = chatControlBridgeService.dispatchAndWait(
+                            "LIST_UNREAD", GLOBAL_COMMAND_THREAD_ID, Map.of(), LINKEDIN_SWITCH_TIMEOUT_SECONDS);
+                    return awaitChatControlResult(future, LINKEDIN_SWITCH_TIMEOUT_SECONDS);
+                })
+                .build();
+    }
+
+    /**
+     * Full inbox listing (read AND unread), across both folders — the discovery step for a conversation
+     * {@link #linkedinListUnreadConversationsTool} can never find because the candidate already read it
+     * (so it's not unread) but it was never Start-clicked into the managed list (so {@link
+     * #chatListConversationsTool} doesn't know about it either). Otherwise identical shape/contract to the
+     * unread-only tool — same inbox list-item {@code id} (not yet a real thread id), pass into
+     * {@link #linkedinOpenConversationTool} to switch to it and learn the real threadId.
+     */
+    private McpServerFeatures.SyncToolSpecification linkedinListConversationsTool(ChatControlBridgeService chatControlBridgeService) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("linkedin_list_conversations")
+                .description("Scans the open LinkedIn messaging inbox (Focused + Message requests folders) for EVERY "
+                        + "conversation, read or unread — use this to find a conversation the candidate has already read "
+                        + "(so linkedin_list_unread_conversations won't show it) but that isn't yet known to this app (not "
+                        + "returned by chat_list_conversations either, since it was never Start-clicked or previously opened "
+                        + "via MCP). Each entry has an 'id' (an inbox list-item id, not yet a real thread id), 'name', "
+                        + "'folder', 'snippet', and 'isUnread'. Pass an entry's id/folder/name into linkedin_open_conversation "
+                        + "to switch to it, read its full transcript, and learn its real threadId — this both syncs the "
+                        + "conversation into durable history and marks it managed. Requires the extension's side panel to be "
+                        + "open in Chrome with a LinkedIn messaging tab open (any conversation or the inbox itself).")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    CompletableFuture<Map<String, Object>> future = chatControlBridgeService.dispatchAndWait(
+                            "LIST_ALL", GLOBAL_COMMAND_THREAD_ID, Map.of(), LINKEDIN_SWITCH_TIMEOUT_SECONDS);
+                    return awaitChatControlResult(future, LINKEDIN_SWITCH_TIMEOUT_SECONDS);
+                })
+                .build();
+    }
+
+    /**
+     * Switches the open LinkedIn messaging tab to one specific conversation ("switches persona", same
+     * click-through {@code content.js#openLinkedInThread} every other mechanism in this extension uses)
+     * and scrapes its full thread — the browser-driving counterpart to {@link #chatReadConversationTool},
+     * which only ever reads what's already durably logged. The freshly scraped transcript is logged into
+     * that same durable history and the thread is marked managed (so {@code chat_list_conversations}/
+     * {@code chat_read_conversation} can see it immediately, without needing the candidate's own Start
+     * click) and under external control, exactly like reading or sending already do.
+     */
+    private McpServerFeatures.SyncToolSpecification linkedinOpenConversationTool(ChatControlBridgeService chatControlBridgeService,
+                                                                                   LinkedinManagedContactManager managedContactManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("linkedin_open_conversation")
+                .description("Switches the open LinkedIn messaging tab to one specific conversation (from "
+                        + "linkedin_list_unread_conversations, or chat_list_conversations for an already-known thread's own "
+                        + "inbox row) and scrapes its full transcript, oldest first. Marks the thread managed and under "
+                        + "external control, and logs the transcript into durable history so a later chat_read_conversation "
+                        + "call sees it too. Returns {threadId, name, messages} — threadId is what chat_send_message expects. "
+                        + "Requires the extension's side panel to be open in Chrome with a LinkedIn messaging tab open.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "id", Map.of("type", "string", "description", "Inbox list-item id, from linkedin_list_unread_conversations"),
+                        "folder", Map.of("type", "string", "description", "'focused' or 'requests', from linkedin_list_unread_conversations (defaults to 'focused')"),
+                        "name", Map.of("type", "string", "description", "Contact display name, from linkedin_list_unread_conversations (used to confirm the UI actually switched)")
+                ), "required", List.of("id"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object idArg = arguments.get("id");
+                    if (!(idArg instanceof String) || ((String) idArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("id is required").build();
+                    }
+                    Map<String, Object> payload = new HashMap<>();
+                    payload.put("id", idArg);
+                    payload.put("folder", arguments.get("folder"));
+                    payload.put("name", arguments.get("name"));
+                    CompletableFuture<Map<String, Object>> future = chatControlBridgeService.dispatchAndWait(
+                            "OPEN_CONVERSATION", GLOBAL_COMMAND_THREAD_ID, payload, LINKEDIN_SWITCH_TIMEOUT_SECONDS);
+                    try {
+                        Map<String, Object> result = future.get();
+                        if (result.get("error") != null) {
+                            return McpSchema.CallToolResult.builder().isError(true).addTextContent(String.valueOf(result.get("error"))).build();
+                        }
+                        Object threadId = result.get("threadId");
+                        if (threadId instanceof String && !((String) threadId).isBlank()) {
+                            managedContactManager.markExternalControl((String) threadId, null, null);
+                        }
+                        return toResult(result);
+                    } catch (ExecutionException e) {
+                        return chatControlTimeoutOrFailure(e);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("Interrupted").build();
+                    }
+                })
+                .build();
+    }
+
+    /** Shared wait/format logic for the two tools above that don't need to post-process a successful result (unlike linkedin_open_conversation, which also marks external control). */
+    private McpSchema.CallToolResult awaitChatControlResult(CompletableFuture<Map<String, Object>> future, long timeoutSeconds) {
+        try {
+            Map<String, Object> result = future.get();
+            if (result.get("error") != null) {
+                return McpSchema.CallToolResult.builder().isError(true).addTextContent(String.valueOf(result.get("error"))).build();
+            }
+            return toResult(result);
+        } catch (ExecutionException e) {
+            return chatControlTimeoutOrFailure(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return McpSchema.CallToolResult.builder().isError(true).addTextContent("Interrupted").build();
+        }
+    }
+
+    private McpSchema.CallToolResult chatControlTimeoutOrFailure(ExecutionException e) {
+        boolean timedOut = e.getCause() instanceof TimeoutException;
+        return McpSchema.CallToolResult.builder().isError(true)
+                .addTextContent(timedOut
+                        ? "No response from the extension within " + LINKEDIN_SWITCH_TIMEOUT_SECONDS
+                                + "s. Is a LinkedIn messaging tab open, with the side panel open?"
+                        : "Failed: " + e.getCause())
+                .build();
     }
 
     /**
@@ -285,14 +497,17 @@ public class ExtensionMcpConfig {
      * as a signal it may be about to reply, same as the send tool below.
      */
     private McpServerFeatures.SyncToolSpecification chatReadConversationTool(LinkedinManagedContactManager managedContactManager,
-                                                                               LinkedinChatMessageManager chatMessageManager) {
+                                                                               LinkedinChatMessageManager chatMessageManager,
+                                                                               LinkedinChatAttachmentManager chatAttachmentManager) {
         McpSchema.Tool tool = McpSchema.Tool.builder()
                 .name("chat_read_conversation")
                 .description("Reads the full durable transcript of one LinkedIn conversation thread (oldest first): every "
                         + "message from either side, each 'me' message's send status (DRAFT = a locally-drafted reply not yet "
-                        + "sent, SEND = actually sent). Reads straight from the database, so it reflects everything logged so "
-                        + "far even if no browser tab is currently open on this thread. Marks the thread as under external "
-                        + "control for a short window, pausing the extension's own automatic reply-drafting for it.")
+                        + "sent, SEND = actually sent), and any files shared in that message under 'attachments' (each "
+                        + "{id, name, contentType, fileSize} — pass id into chat_download_attachment to get the actual file). "
+                        + "Reads straight from the database, so it reflects everything logged so far even if no browser tab is "
+                        + "currently open on this thread. Marks the thread as under external control for a short window, "
+                        + "pausing the extension's own automatic reply-drafting for it.")
                 .inputSchema(Map.of("type", "object", "properties", Map.of(
                         "threadId", Map.of("type", "string", "description", "The LinkedIn thread id, as returned by chat_list_conversations")
                 ), "required", List.of("threadId"), "additionalProperties", false))
@@ -314,6 +529,12 @@ public class ExtensionMcpConfig {
                         view.put("text", m.getText());
                         view.put("status", m.getStatus());
                         view.put("createdAt", m.getCreatedAt());
+                        List<Map<String, Object>> attachments = new ArrayList<>();
+                        for (LinkedinChatAttachment a : chatAttachmentManager.findByChatMessageId(m.getId())) {
+                            attachments.add(Map.of("id", a.getId(), "name", a.getFileName(),
+                                    "contentType", a.getContentType() == null ? "" : a.getContentType(), "fileSize", a.getFileSize()));
+                        }
+                        if (!attachments.isEmpty()) view.put("attachments", attachments);
                         messages.add(view);
                     }
                     Map<String, Object> result = new HashMap<>();
@@ -324,75 +545,126 @@ public class ExtensionMcpConfig {
                 .build();
     }
 
+    /** 15MB — generous for a resume/document but keeps a base64-inlined MCP result from ballooning past what a client comfortably handles; see the tool description for the fallback. */
+    private static final long MAX_INLINE_ATTACHMENT_BYTES = 15L * 1024 * 1024;
+
     /**
-     * The one chat tool that actually reaches into the browser: dispatches a durable {@code
-     * ChatControlCommand} ({@link ChatControlBridgeService}) that whichever side panel is open picks up
-     * over SSE, opens the thread's own LinkedIn messaging tab, types {@code text} into its compose box,
-     * and clicks Send — the same real send path a candidate's own "Approve & Send" click uses, so the
-     * extension never generates or calls an LLM for this text, it only relays what the external model
-     * already decided. Requires a LinkedIn messaging tab with this thread open in Chrome, same requirement
-     * {@link #linkedinDebugActionTool} already has for any action that touches the page. On a confirmed
-     * send, records the message directly into the durable transcript as already-sent (see {@link
-     * LinkedinChatMessageManager#recordSent}) and marks the thread under external control, same as the
-     * read tool above.
+     * Returns one attachment's actual file content, base64-inlined directly in the tool result rather
+     * than just a URL — an external MCP client may not be able to reach this app's localhost HTTP server
+     * the way the extension/webapp UI can, so the bytes travel over the MCP channel itself, same as
+     * {@link #chatSendMessageTool} never assumes the caller can reach LinkedIn directly.
      */
-    private McpServerFeatures.SyncToolSpecification chatSendMessageTool(ChatControlBridgeService chatControlBridgeService,
-                                                                          LinkedinManagedContactManager managedContactManager,
-                                                                          LinkedinChatMessageManager chatMessageManager) {
+    private McpServerFeatures.SyncToolSpecification chatDownloadAttachmentTool(LinkedinChatAttachmentManager chatAttachmentManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("chat_download_attachment")
+                .description("Downloads one file attachment from a LinkedIn chat message (see the 'attachments' field on "
+                        + "chat_read_conversation's messages). Returns {fileName, contentType, fileSize, dataBase64} with the "
+                        + "file's content base64-encoded inline. Files larger than " + (MAX_INLINE_ATTACHMENT_BYTES / (1024 * 1024))
+                        + "MB are rejected with a downloadUrl instead (this app's own local HTTP endpoint) for the caller to "
+                        + "fetch directly if it can reach localhost.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "attachmentId", Map.of("type", "integer", "description", "Attachment id, from chat_read_conversation's 'attachments' field")
+                ), "required", List.of("attachmentId"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object idArg = arguments.get("attachmentId");
+                    if (!(idArg instanceof Number)) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("attachmentId is required").build();
+                    }
+                    Long id = ((Number) idArg).longValue();
+                    Optional<LinkedinChatAttachment> found = chatAttachmentManager.findById(id);
+                    if (found.isEmpty()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("No attachment with id " + id).build();
+                    }
+                    LinkedinChatAttachment a = found.get();
+                    if (a.getFileSize() > MAX_INLINE_ATTACHMENT_BYTES) {
+                        return toResult(Map.of("fileName", a.getFileName(), "contentType", a.getContentType() == null ? "" : a.getContentType(),
+                                "fileSize", a.getFileSize(), "downloadUrl", "http://localhost:8080/api/extension/linkedin-chat/attachment/" + id + "/download"));
+                    }
+                    String dataBase64 = java.util.Base64.getEncoder().encodeToString(a.getData());
+                    return toResult(Map.of("fileName", a.getFileName(), "contentType", a.getContentType() == null ? "" : a.getContentType(),
+                            "fileSize", a.getFileSize(), "dataBase64", dataBase64));
+                })
+                .build();
+    }
+
+    /**
+     * The one chat tool that actually reaches into the browser: dispatches a durable chat-control command
+     * ({@link ChatControlBridgeService}) that whichever side panel is open picks up over SSE, opens the
+     * thread's own LinkedIn messaging tab, types {@code text} into its compose box, attaches any {@code
+     * attachments} via LinkedIn's own file inputs, and clicks Send — the same real send path a candidate's
+     * own "Approve & Send" click uses, so the extension never generates or calls an LLM for this content,
+     * it only relays what the external model already decided. All the actual dispatch/record-keeping is
+     * shared with the webapp's own Profile-page composer via {@link LinkedinChatSendService} — see there
+     * for exactly what "sent" and per-attachment success mean. Requires a LinkedIn messaging tab with this
+     * thread open in Chrome, same requirement {@link #linkedinDebugActionTool} already has for any action
+     * that touches the page.
+     */
+    private McpServerFeatures.SyncToolSpecification chatSendMessageTool(LinkedinChatSendService chatSendService) {
         McpSchema.Tool tool = McpSchema.Tool.builder()
                 .name("chat_send_message")
-                .description("Sends a message into a LinkedIn conversation thread on the candidate's behalf — types it into "
-                        + "the compose box and clicks Send, the same real action the extension's own 'Approve & Send' button "
-                        + "performs. Never calls an LLM: the caller supplies the exact text to send. Requires the extension's "
-                        + "side panel to be open in Chrome with a LinkedIn messaging tab already on this thread "
-                        + "(https://www.linkedin.com/messaging/thread/<threadId>/) — this tool cannot open a new tab itself. "
-                        + "Marks the thread as under external control, pausing the extension's own automatic reply-drafting "
-                        + "for it.")
+                .description("Sends a message — text, one or more attachments (images/documents), or both — into a LinkedIn "
+                        + "conversation thread on the candidate's behalf: types the text into the compose box, attaches each "
+                        + "file via LinkedIn's own attach-a-file/photo controls, and clicks Send, the same real action the "
+                        + "extension's own 'Approve & Send' button performs. Never calls an LLM: the caller supplies the exact "
+                        + "content to send. Requires the extension's side panel to be open in Chrome with a LinkedIn messaging "
+                        + "tab already on this thread (https://www.linkedin.com/messaging/thread/<threadId>/) — this tool "
+                        + "cannot open a new tab itself. Marks the thread as under external control, pausing the extension's "
+                        + "own automatic reply-drafting for it. Each attachment must be under "
+                        + (LinkedinChatSendService.MAX_ATTACHMENT_BYTES / (1024 * 1024)) + "MB.")
                 .inputSchema(Map.of("type", "object", "properties", Map.of(
                         "threadId", Map.of("type", "string", "description", "The LinkedIn thread id, as returned by chat_list_conversations"),
-                        "text", Map.of("type", "string", "description", "Exact message text to send")
-                ), "required", List.of("threadId", "text"), "additionalProperties", false))
+                        "text", Map.of("type", "string", "description", "Message text to send. May be omitted/empty if at least one attachment is given."),
+                        "attachments", Map.of("type", "array", "description", "Files to attach (images or documents), each under "
+                                        + (LinkedinChatSendService.MAX_ATTACHMENT_BYTES / (1024 * 1024)) + "MB",
+                                "items", Map.of("type", "object", "properties", Map.of(
+                                        "fileName", Map.of("type", "string", "description", "File name including extension, e.g. resume.pdf"),
+                                        "contentType", Map.of("type", "string", "description", "MIME type, e.g. application/pdf or image/png"),
+                                        "dataBase64", Map.of("type", "string", "description", "Base64-encoded file content")
+                                ), "required", List.of("fileName", "dataBase64"), "additionalProperties", false))
+                ), "required", List.of("threadId"), "additionalProperties", false))
                 .build();
         return McpServerFeatures.SyncToolSpecification.builder()
                 .tool(tool)
                 .callHandler((exchange, request) -> {
                     Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
                     Object threadIdArg = arguments.get("threadId");
-                    Object textArg = arguments.get("text");
                     if (!(threadIdArg instanceof String) || ((String) threadIdArg).isBlank()) {
                         return McpSchema.CallToolResult.builder().isError(true).addTextContent("threadId is required").build();
                     }
-                    if (!(textArg instanceof String) || ((String) textArg).isBlank()) {
-                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("text is required").build();
-                    }
                     String threadId = (String) threadIdArg;
-                    String text = (String) textArg;
-                    managedContactManager.markExternalControl(threadId, null, null);
-                    CompletableFuture<Map<String, Object>> future = chatControlBridgeService.dispatchAndWait(
-                            "SEND_MESSAGE", threadId, Map.of("text", text), CHAT_SEND_TIMEOUT_SECONDS);
-                    try {
-                        Map<String, Object> result = future.get();
-                        boolean sent = Boolean.TRUE.equals(result.get("sent"));
-                        if (sent) {
-                            chatMessageManager.recordSent(threadId, text);
-                            return toResult(Map.of("sent", true));
+                    String text = arguments.get("text") instanceof String s ? s : "";
+                    List<LinkedinChatSendService.AttachmentInput> attachments = new ArrayList<>();
+                    Object attachmentsArg = arguments.get("attachments");
+                    if (attachmentsArg instanceof List<?> rawList) {
+                        for (Object o : rawList) {
+                            if (!(o instanceof Map<?, ?> m)) continue;
+                            Object fileName = m.get("fileName");
+                            Object dataBase64 = m.get("dataBase64");
+                            if (!(fileName instanceof String) || !(dataBase64 instanceof String)) {
+                                return McpSchema.CallToolResult.builder().isError(true)
+                                        .addTextContent("each attachment needs a string fileName and dataBase64").build();
+                            }
+                            Object contentType = m.get("contentType");
+                            attachments.add(new LinkedinChatSendService.AttachmentInput(
+                                    (String) fileName, contentType instanceof String ct ? ct : null, (String) dataBase64));
                         }
-                        Map<String, Object> failure = new HashMap<>(result);
-                        failure.putIfAbsent("sent", false);
-                        return McpSchema.CallToolResult.builder().isError(true)
-                                .addTextContent("Not sent: " + failure).build();
-                    } catch (ExecutionException e) {
-                        boolean timedOut = e.getCause() instanceof TimeoutException;
-                        return McpSchema.CallToolResult.builder().isError(true)
-                                .addTextContent(timedOut
-                                        ? "No response from the extension within " + CHAT_SEND_TIMEOUT_SECONDS
-                                                + "s. Is a LinkedIn messaging tab open on this thread, with the side panel open?"
-                                        : "Failed: " + e.getCause())
-                                .build();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("Interrupted").build();
                     }
+                    if (text.isBlank() && attachments.isEmpty()) {
+                        return McpSchema.CallToolResult.builder().isError(true)
+                                .addTextContent("text or at least one attachment is required").build();
+                    }
+                    LinkedinChatSendService.SendOutcome outcome = chatSendService.send(threadId, text, attachments);
+                    if (!outcome.sent()) {
+                        return McpSchema.CallToolResult.builder().isError(true)
+                                .addTextContent("Not sent: " + outcome.error()
+                                        + (outcome.attachmentResults().isEmpty() ? "" : ", attachmentResults=" + outcome.attachmentResults()))
+                                .build();
+                    }
+                    return toResult(Map.of("sent", true, "attachmentResults", outcome.attachmentResults()));
                 })
                 .build();
     }

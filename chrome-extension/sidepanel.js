@@ -308,6 +308,12 @@ async function findLinkedinMessagingTabByThreadId(threadId) {
   return tabs.find((t) => linkedinThreadIdFromUrlForChatControl(t.url) === threadId) || null;
 }
 
+/** Any tab already sitting on the LinkedIn messaging inbox — used by LIST_UNREAD/OPEN_CONVERSATION, which (unlike SEND_MESSAGE) don't yet know a real threadId to match on: LIST_UNREAD is the discovery step, OPEN_CONVERSATION's own `id` is the inbox list-item id, not a thread id, until after the click-through resolves the tab's URL. Mirrors runLinkedinCheck's own "never opens/navigates a tab itself" v1 limitation in background.js — an external client needs a LinkedIn messaging tab already open, same as every other mechanism in this file. */
+async function findAnyLinkedinMessagingTab() {
+  const [tab] = await chrome.tabs.query({ url: 'https://www.linkedin.com/messaging/*' });
+  return tab || null;
+}
+
 async function executeChatControlCommand(command) {
   let result;
   try {
@@ -319,7 +325,60 @@ async function executeChatControlCommand(command) {
       if (!tab) {
         result = { sent: false, error: 'no open LinkedIn messaging tab for this thread' };
       } else {
-        result = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_AND_SEND_LINKEDIN_REPLY', text: command.payload?.text });
+        result = await chrome.tabs.sendMessage(tab.id, {
+          type: 'INSERT_AND_SEND_LINKEDIN_REPLY',
+          text: command.payload?.text,
+          attachments: command.payload?.attachments
+        });
+      }
+    } else if (command.type === 'SET_MODE') {
+      // Both the UI-visible radio (applyAgentMode — the "external" half the candidate can see) and
+      // background.js's own drafting gate (applyExternalAutoMode — the "internal" half) flip together,
+      // so 'auto mode under MCP control' means exactly what the side panel shows, not a hidden mismatch.
+      await applyAgentMode(command.payload?.agentMode || 'auto');
+      await applyExternalAutoMode(!!command.payload?.externalAuto);
+      result = { agentMode: currentAgentMode, externalAuto: !!command.payload?.externalAuto };
+    } else if (command.type === 'LIST_UNREAD') {
+      const tab = await findAnyLinkedinMessagingTab();
+      if (!tab) {
+        result = { error: 'no open LinkedIn messaging tab' };
+      } else {
+        const res = await chrome.tabs.sendMessage(tab.id, { type: 'CHECK_LINKEDIN_MESSAGES' });
+        result = { conversations: res?.conversations || [] };
+      }
+    } else if (command.type === 'LIST_ALL') {
+      // Discovery path for a conversation the candidate already read (so it was never unread) but never
+      // Start-clicked into the managed list — LIST_UNREAD's own CHECK_LINKEDIN_MESSAGES scan can't see
+      // it, since it filters to unread rows only.
+      const tab = await findAnyLinkedinMessagingTab();
+      if (!tab) {
+        result = { error: 'no open LinkedIn messaging tab' };
+      } else {
+        const res = await chrome.tabs.sendMessage(tab.id, { type: 'LIST_ALL_LINKEDIN_CONVERSATIONS' });
+        result = { conversations: res?.conversations || [] };
+      }
+    } else if (command.type === 'OPEN_CONVERSATION') {
+      const tab = await findAnyLinkedinMessagingTab();
+      const { id, folder, name } = command.payload || {};
+      if (!tab) {
+        result = { error: 'no open LinkedIn messaging tab' };
+      } else if (!id) {
+        result = { error: 'payload.id is required (from LIST_UNREAD)' };
+      } else {
+        // Same "switch persona, scrape the real thread" step runLinkedinCheck/checkManagedContinuation
+        // already use — grounds the external model in the actual transcript, not just the inbox snippet.
+        const openRes = await chrome.tabs.sendMessage(tab.id, { type: 'OPEN_LINKEDIN_CONVERSATION', id, folder, name });
+        const messages = openRes?.messages || [];
+        const openedTab = await chrome.tabs.get(tab.id).catch(() => null);
+        const threadId = linkedinThreadId(openedTab?.url || '');
+        if (threadId && messages.length) {
+          // Logged and marked managed right away so chat_list_conversations/chat_read_conversation can
+          // see this thread immediately — an external client shouldn't need a candidate's own Start click
+          // just because it discovered the thread itself via LIST_UNREAD instead.
+          postLinkedinChatHistory(threadId, messages);
+          await markLinkedinContactManaged(threadId, openedTab?.url || '', name || '');
+        }
+        result = { threadId, name: name || '', messages };
       }
     } else {
       result = { error: `unknown chat-control command type: ${command.type}` };
@@ -499,28 +558,64 @@ async function loadAgentMode() {
   refreshLinkedinCountdown();
 }
 
+/**
+ * Shared body behind the radio group's own onchange handler below AND the MCP chat-control 'SET_MODE'
+ * command (see executeChatControlCommand) — an external MCP client flips this same switch, so it must
+ * go through the exact same storage-write + AGENT_MODE_UPDATED broadcast + countdown bookkeeping a
+ * candidate's own click would, rather than a parallel path that could drift from it.
+ */
+async function applyAgentMode(value) {
+  currentAgentMode = value;
+  agentModeRadios.forEach((r) => { r.checked = r.value === value; });
+  await chrome.storage.local.set({ [AGENT_MODE_STORAGE_KEY]: value });
+  chrome.runtime.sendMessage({ type: 'AGENT_MODE_UPDATED', mode: value }).catch(() => {});
+  // Switching away from 'auto' stops the countdown immediately (see refreshLinkedinCountdown) —
+  // switching to it restarts the countdown right away instead of waiting for the next poll.
+  refreshLinkedinCountdown();
+  // Only 'currentUser' promises auto-send (see sidepanel.html) — switching away from it mid-countdown
+  // must not send behind the candidate's back.
+  if (value !== 'currentUser') cancelAutoSendCountdown();
+  // Switching to 'manual' must also call off an already-queued background (managedAutoSend) send —
+  // its own autoSend flag was fixed at draft-request time (agentMode !== 'manual'), so without this it
+  // would still fire on background.js's next tick even though the candidate just picked "manual".
+  if (value === 'manual' && managedAutoSendPending) {
+    chrome.runtime.sendMessage({ type: 'CANCEL_MANAGED_AUTO_SEND', id: managedAutoSendPending.id }).catch(() => {});
+    stopManagedAutoSendCountdown();
+    agentAutoSendWrap.style.display = 'none';
+  }
+}
+
 agentModeRadios.forEach((radio) => {
-  radio.onchange = async () => {
+  radio.onchange = () => {
     if (!radio.checked) return;
-    currentAgentMode = radio.value;
-    await chrome.storage.local.set({ [AGENT_MODE_STORAGE_KEY]: radio.value });
-    chrome.runtime.sendMessage({ type: 'AGENT_MODE_UPDATED', mode: radio.value }).catch(() => {});
-    // Switching away from 'auto' stops the countdown immediately (see refreshLinkedinCountdown) —
-    // switching to it restarts the countdown right away instead of waiting for the next poll.
-    refreshLinkedinCountdown();
-    // Only 'currentUser' promises auto-send (see sidepanel.html) — switching away from it mid-countdown
-    // must not send behind the candidate's back.
-    if (radio.value !== 'currentUser') cancelAutoSendCountdown();
-    // Switching to 'manual' must also call off an already-queued background (managedAutoSend) send —
-    // its own autoSend flag was fixed at draft-request time (agentMode !== 'manual'), so without this it
-    // would still fire on background.js's next tick even though the candidate just picked "manual".
-    if (radio.value === 'manual' && managedAutoSendPending) {
-      chrome.runtime.sendMessage({ type: 'CANCEL_MANAGED_AUTO_SEND', id: managedAutoSendPending.id }).catch(() => {});
-      stopManagedAutoSendCountdown();
-      agentAutoSendWrap.style.display = 'none';
-    }
+    applyAgentMode(radio.value);
   };
 });
+
+// ---- External (MCP-driven) Auto mode -----------------------------------------------------------------
+// A persistent, global override distinct from the per-thread, 15-minute isExternal TTL flag
+// (background.js#isLinkedinThreadExternal): while this is on, background.js's own internal-LLM
+// drafting call sites (runLinkedinCheck's managed branch, checkManagedContinuation,
+// checkCurrentUserConversation) are unconditionally skipped for every thread, not just ones the
+// external client happened to touch in the last 15 minutes — chat history keeps being logged either
+// way. Set exclusively by the MCP 'linkedin_set_auto_mode' tool (see executeChatControlCommand's
+// 'SET_MODE' case below) — there is no UI control for it, only the read-only banner in sidepanel.html,
+// since the whole point is an external LLM (not the candidate) drives this switch.
+const EXTERNAL_AUTO_MODE_STORAGE_KEY = 'linkedinExternalAutoMode';
+const linkedinExternalAutoModeBanner = document.getElementById('linkedinExternalAutoModeBanner');
+
+async function loadExternalAutoMode() {
+  const { [EXTERNAL_AUTO_MODE_STORAGE_KEY]: enabled } = await chrome.storage.local.get(EXTERNAL_AUTO_MODE_STORAGE_KEY);
+  linkedinExternalAutoModeBanner.style.display = enabled ? 'block' : 'none';
+}
+
+async function applyExternalAutoMode(enabled) {
+  await chrome.storage.local.set({ [EXTERNAL_AUTO_MODE_STORAGE_KEY]: !!enabled });
+  chrome.runtime.sendMessage({ type: 'EXTERNAL_AUTO_MODE_UPDATED', enabled: !!enabled }).catch(() => {});
+  linkedinExternalAutoModeBanner.style.display = enabled ? 'block' : 'none';
+}
+
+loadExternalAutoMode();
 
 loadAgentMode();
 
@@ -941,13 +1036,49 @@ async function refreshManagedAutoSendCountdown() {
   if (!managedAutoSendTimer) managedAutoSendTimer = setInterval(tickManagedAutoSendCountdown, 1000);
 }
 
-/** Fire-and-forget — appends whatever's new in this scrape to the webapp's durable per-thread transcript (LinkedinChatMessage), mirroring background.js's own postLinkedinChatHistory (separate, unbundled scripts, same idiom duplicated rather than shared). */
+/**
+ * Fetches each pending attachment's actual bytes via the content script already on this thread's tab
+ * (content.js#downloadLinkedInAttachment — this backend has no LinkedIn session of its own) and uploads
+ * them, mirroring background.js's own downloadAndUploadLinkedinAttachments (same idiom duplicated rather
+ * than shared, see postLinkedinChatHistory's own doc below). Best-effort: no tab found or a download
+ * failure just leaves that attachment un-fetched, no retry.
+ */
+async function downloadAndUploadLinkedinAttachments(threadId, pendingAttachments) {
+  if (!pendingAttachments || !pendingAttachments.length) return;
+  const tab = await findLinkedinMessagingTabByThreadId(threadId);
+  if (!tab) return;
+  for (const pending of pendingAttachments) {
+    try {
+      const downloaded = await chrome.tabs.sendMessage(tab.id, { type: 'DOWNLOAD_LINKEDIN_ATTACHMENT', url: pending.url });
+      if (!downloaded?.ok) continue;
+      await fetch(`${API_BASE}/api/extension/linkedin-chat/attachment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          threadId,
+          chatMessageId: pending.chatMessageId,
+          name: pending.name,
+          url: pending.url,
+          contentType: downloaded.contentType,
+          dataBase64: downloaded.dataBase64
+        })
+      });
+    } catch (e) {
+      // best-effort, see function doc
+    }
+  }
+}
+
+/** Fire-and-forget — appends whatever's new in this scrape to the webapp's durable per-thread transcript (LinkedinChatMessage), mirroring background.js's own postLinkedinChatHistory (separate, unbundled scripts, same idiom duplicated rather than shared). Any attachment on a newly-appended message is then downloaded and uploaded too. */
 function postLinkedinChatHistory(threadId, messages) {
   fetch(`${API_BASE}/api/extension/linkedin-chat/history`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ threadId, messages })
-  }).catch(() => {});
+  })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((body) => downloadAndUploadLinkedinAttachments(threadId, body?.pendingAttachments))
+    .catch(() => {});
 }
 
 /** First Start click for a contact — adds it to the webapp's managed list (LinkedinManagedContact) so background.js's checkManagedContinuation keeps drafting/sending for this thread from now on without the button being clicked again, and hides the button immediately rather than waiting for the next tab-change check. */
@@ -1023,6 +1154,11 @@ async function draftLinkedinReply(messages, candidateAnswer, name, threadUrl, so
       body: JSON.stringify({
         messages, candidateAnswer: candidateAnswer || undefined, name: name || undefined,
         threadId: threadUrl ? linkedinThreadId(threadUrl) : undefined, threadUrl: threadUrl || undefined,
+        // The side panel calling this is, by definition, open right now and about to render a
+        // confident=false result live via applyLinkedinDraft's own proposed-answer box below — tells the
+        // backend not to also persist a durable question row for it (see
+        // LinkedinChatReplyService#enqueue's `liveAnswerBox` param).
+        liveAnswerBox: true,
         source: source || 'chrome-extension:sidepanel.js#draftLinkedinReply (unspecified caller)'
       })
     });

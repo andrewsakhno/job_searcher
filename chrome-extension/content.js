@@ -156,6 +156,59 @@
   }
 
   /** Every visible message in the open conversation from the last CHAT_HISTORY_DAYS days, oldest first, as `{sender: 'me'|'them', text}`. LinkedIn's own markup (`msg-s-event-listitem`/`msg-s-message-group--own`) is tried first; a generic fallback covers minor markup changes. Walks in document order alongside LinkedIn's day-divider headings (`msg-s-message-list__time-heading`) to date each section; a section whose heading can't be parsed is kept rather than dropped (see parseLinkedInDateHeading). */
+  /**
+   * Shared files/documents/images LinkedIn renders inside a message bubble — markup for this is even
+   * less stable than the plain-text bubbles above (LinkedIn has shipped several different attachment
+   * card layouts over time), so this casts a wide net: any element matching a known attachment-card
+   * class, plus a generic `[class*="attachment"]` fallback, plus any anchor whose href points at
+   * LinkedIn's document/media CDN (`/dms/document/` or `/dms/prfile/`) even outside a recognized card
+   * wrapper. Dedups by href since a card can nest more than one element matching these selectors for
+   * the same file (e.g. a thumbnail link and a filename link both pointing at the same URL).
+   */
+  function findLinkedInMessageAttachments(el) {
+    const parent = el.closest('.msg-s-message-list__event, [class*="message-list__event"]') || el;
+    const nodes = parent.querySelectorAll(
+      '.msg-s-event-listitem__attachment-item, [class*="attachment-item"], [class*="attachment-card"], [class*="attachment"], [class*="msg-s-event-listitem__attachment"], a[href*="/dms/"], a[href*="licdn.com"], a[href*="document"], a[download]'
+    );
+    const attachments = [];
+    const seen = new Set();
+    nodes.forEach((node) => {
+      const link = node.matches('a[href]') ? node : node.querySelector('a[href]');
+      if (!link || !link.href || seen.has(link.href)) return;
+      if (link.href.includes('/messaging/thread/') || link.href.includes('/in/') || link.href.includes('linkedin.com/in/')) return;
+      seen.add(link.href);
+      const nameEl = node.querySelector('[class*="file-name"], [class*="attachment-name"], [class*="document-title"], [class*="title"]');
+      const name = ((nameEl || link).textContent || '').trim().split('\n')[0].trim() || 'attachment';
+      attachments.push({ name, url: link.href });
+    });
+    return attachments;
+  }
+
+  /**
+   * Fetches one attachment's actual bytes from LinkedIn's own CDN, from inside the page's own origin so
+   * the request rides the candidate's existing session cookies — the webapp backend has no LinkedIn
+   * session of its own and can't fetch these URLs directly, which is why the extension does it here and
+   * uploads the result rather than just handing the backend the URL. Returns base64 (not an ArrayBuffer/
+   * Blob) since this crosses a `chrome.runtime` message boundary, which only carries JSON-serializable
+   * data.
+   */
+  async function downloadLinkedInAttachment(url) {
+    try {
+      const res = await fetch(url, { credentials: 'include' });
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const blob = await res.blob();
+      const dataBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result).split(',')[1] || '');
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+      return { ok: true, contentType: blob.type || 'application/octet-stream', size: blob.size, dataBase64 };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  }
+
   function scrapeLinkedInChat() {
     const items = queryLinkedInNodes('.msg-s-event-listitem', '[class*="event-listitem"]');
     const headings = queryLinkedInNodes('.msg-s-message-list__time-heading', '[class*="time-heading"]');
@@ -179,7 +232,8 @@
       if (currentSectionDate && currentSectionDate < cutoff) return;
       const bodyEl = el.querySelector('.msg-s-event-listitem__body, [class*="event-listitem__body"]') || el;
       const text = (bodyEl.textContent || '').trim();
-      if (!text) return;
+      const attachments = findLinkedInMessageAttachments(el);
+      if (!text && attachments.length === 0) return;
       // LinkedIn currently marks the other party's messages with a `--other` modifier directly on the
       // event-listitem itself — confirmed live via linkedin_debug_scrape's ancestor dump, which showed
       // no `.msg-s-message-group` ancestor exists any more at all (own vs. other used to be a modifier
@@ -189,7 +243,9 @@
       // markup variant still has one) for resilience, but the item's own class is the confirmed signal.
       const group = el.closest('.msg-s-message-group, [class*="message-group"]');
       const isOther = /--other\b/.test(el.className) || !!(group && /--other\b/.test(group.className));
-      messages.push({ sender: isOther ? 'them' : 'me', text });
+      const message = { sender: isOther ? 'them' : 'me', text };
+      if (attachments.length) message.attachments = attachments;
+      messages.push(message);
     });
     return messages;
   }
@@ -209,32 +265,19 @@
     const headingsReal = document.querySelectorAll('.msg-s-message-list__time-heading');
     const headingsFallback = document.querySelectorAll('[class*="time-heading"]');
     const items = itemsReal.length ? itemsReal : itemsFallback;
-    const sampleItems = [...items].slice(0, 5).map((el) => {
-      const bodyEl = el.querySelector('.msg-s-event-listitem__body, [class*="event-listitem__body"]');
-      const group = el.closest('.msg-s-message-group, [class*="message-group"]');
-      const ancestors = [];
-      let node = el;
-      for (let i = 0; i < 6 && node; i++) {
-        ancestors.push({ tag: node.tagName, className: node.className || null, ariaLabel: node.getAttribute?.('aria-label') || null });
-        node = node.parentElement;
-      }
-      return {
-        className: el.className,
-        textPreview: (el.textContent || '').trim().slice(0, 120),
-        hasBodyEl: !!bodyEl,
-        bodyTextPreview: bodyEl ? (bodyEl.textContent || '').trim().slice(0, 120) : null,
-        groupClassName: group ? group.className : null,
-        ancestors
-      };
-    });
+    const allLinks = Array.from(document.querySelectorAll('.msg-s-message-list a[href], .msg-thread a[href], [class*="message-list"] a[href]')).map(a => ({
+      href: a.href,
+      text: (a.textContent || '').trim().slice(0, 100),
+      className: a.className
+    }));
+    const lastItem = items.length ? items[items.length - 1] : null;
+    const lastItemHtml = lastItem ? lastItem.outerHTML.slice(0, 3000) : null;
     return {
       url: location.href,
       isLinkedinConversationUrl: /\/messaging\//.test(location.pathname),
-      itemsRealSelectorCount: itemsReal.length,
-      itemsFallbackSelectorCount: itemsFallback.length,
-      headingsRealSelectorCount: headingsReal.length,
-      headingsFallbackSelectorCount: headingsFallback.length,
-      sampleItems,
+      itemCount: items.length,
+      allLinks,
+      lastItemHtml,
       scrapeLinkedInChatResult: scrapeLinkedInChat()
     };
   }
@@ -268,15 +311,20 @@
   }
 
   /**
-   * Every conversation in the messaging inbox's left-hand list currently marked unread, tagged with
-   * whichever folder is active when called ('focused' or 'requests' — see switchLinkedInFolder).
+   * Every conversation in the messaging inbox's left-hand list, tagged with whichever folder is active
+   * when called ('focused' or 'requests' — see switchLinkedInFolder). `unreadOnly` (default true, the
+   * original behavior backing the periodic auto-check alarm) filters to just unread rows; passing false
+   * is the discovery path for an external MCP client that needs to find a conversation the candidate has
+   * already read (and so was never unread) but that never got Start-clicked into the managed list — e.g.
+   * a thread the candidate opened and read in the LinkedIn app itself, which this extension's own
+   * unread-only scan would never surface.
    */
-  function scrapeUnreadLinkedInConversations(folder = 'focused') {
+  function scrapeUnreadLinkedInConversations(folder = 'focused', unreadOnly = true) {
     const conversations = [];
     findLinkedInConversationRows().forEach((row) => {
       const info = linkedInConversationRowInfo(row);
-      if (!info.isUnread || !info.snippet) return;
-      conversations.push({ id: info.id, name: info.name, snippet: info.snippet, folder });
+      if ((unreadOnly && !info.isUnread) || !info.snippet) return;
+      conversations.push({ id: info.id, name: info.name, snippet: info.snippet, folder, isUnread: info.isUnread });
     });
     return conversations;
   }
@@ -335,9 +383,21 @@
    * next step (openLinkedInConversationAndScrape) is about to click into a conversation there anyway.
    */
   async function scrapeAllUnreadLinkedInConversations() {
-    const focused = scrapeUnreadLinkedInConversations('focused');
+    const focused = scrapeUnreadLinkedInConversations('focused', true);
     const switchedToRequests = await switchLinkedInFolder(REQUESTS_FOLDER_KEYWORDS);
-    const requests = switchedToRequests ? scrapeUnreadLinkedInConversations('requests') : [];
+    const requests = switchedToRequests ? scrapeUnreadLinkedInConversations('requests', true) : [];
+    return [...focused, ...requests];
+  }
+
+  /**
+   * Discovery step for an external MCP client (linkedin_list_conversations): every conversation in the
+   * inbox, read or unread, across both folders — the read-or-not-yet-managed case the periodic
+   * unread-only auto-check above can never find (see scrapeUnreadLinkedInConversations's own doc).
+   */
+  async function scrapeAllLinkedInConversations() {
+    const focused = scrapeUnreadLinkedInConversations('focused', false);
+    const switchedToRequests = await switchLinkedInFolder(REQUESTS_FOLDER_KEYWORDS);
+    const requests = switchedToRequests ? scrapeUnreadLinkedInConversations('requests', false) : [];
     return [...focused, ...requests];
   }
 
@@ -495,33 +555,96 @@
     };
   }
 
+  /** Every `<input type="file">` LinkedIn's own compose toolbar wires up (attach-a-file, add-a-photo — LinkedIn ships them as separate hidden inputs with different `accept` attributes), scoped to the compose form the same way findLinkedInSendButton scopes its own button lookup so a same-typed input elsewhere on the page (e.g. the CV-upload widget on a job posting behind this tab) is never picked by mistake. */
+  function findLinkedInComposeFileInputs() {
+    const box = document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]');
+    const scope = (box && box.closest('form, .msg-form')) || document;
+    return [...scope.querySelectorAll('input[type="file"]')];
+  }
+
+  /** Picks whichever of findLinkedInComposeFileInputs' inputs best matches this file's type — LinkedIn's photo input typically declares `accept="image/*"` and rejects anything else, so an image must go there when a separate one exists; everything else goes to the remaining (document/general) input. */
+  function pickLinkedInFileInput(inputs, contentType) {
+    if (!inputs.length) return null;
+    const isImage = (contentType || '').startsWith('image/');
+    const imageInput = inputs.find((i) => (i.accept || '').includes('image'));
+    const genericInput = inputs.find((i) => i !== imageInput) || inputs[0];
+    return isImage ? (imageInput || genericInput) : genericInput;
+  }
+
   /**
-   * Inserts the reply into the open conversation's compose box and, once LinkedIn's own Send button
-   * enables itself (it starts disabled until the box has content — the input event insertLinkedInReply
-   * fires drives that, but its own React state update lands a beat later), clicks it. This is the one
-   * place in the extension that actually sends a LinkedIn message rather than leaving it for the
-   * candidate to send — only wired to the manual "LinkedIn Assistant" panel's explicit "Approve & Send"
-   * button, never to the unattended Auto-Check draft list or the goal-directed browser agent.
+   * Same base64→File→DataTransfer idiom as insertFile (used for job-application autofill above), applied
+   * to whichever of LinkedIn's own hidden file inputs matches this attachment's type instead of an xpath
+   * a caller supplies. Waits for LinkedIn's own pending-attachment chip to render before returning so a
+   * caller attaching several files in a row doesn't race LinkedIn's own async upload handling by hitting
+   * Send (or attaching the next file into a not-yet-settled form) too soon.
    */
-  async function insertAndSendLinkedInReply(text) {
-    if (!insertLinkedInReply(text)) return { inserted: false, sent: false };
+  async function attachFileToLinkedInCompose(dataBase64, fileName, contentType) {
+    const input = pickLinkedInFileInput(findLinkedInComposeFileInputs(), contentType);
+    if (!input) return { ok: false, error: 'no file input found in the LinkedIn compose form' };
+    try {
+      const binary = atob(dataBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const file = new File([bytes], fileName || 'attachment', { type: contentType || 'application/octet-stream' });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const rendered = await waitUntil(() =>
+        document.querySelector('[class*="attachment-item"], [class*="attachment-card"], [class*="file-upload-preview"], [class*="msg-form__attachment"]'),
+        4000, 150);
+      return rendered ? { ok: true } : { ok: false, error: 'file input accepted the file but no attachment preview appeared' };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  }
+
+  /** Attaches each of `attachments` ({name, contentType, dataBase64}) one at a time (LinkedIn's own upload handling is async per-file, see attachFileToLinkedInCompose) and reports per-file success so a caller knows exactly which ones actually landed before it decides whether to still hit Send. */
+  async function attachFilesToLinkedInCompose(attachments) {
+    const results = [];
+    for (const a of attachments || []) {
+      const res = await attachFileToLinkedInCompose(a.dataBase64, a.name || a.fileName, a.contentType);
+      results.push({ name: a.name || a.fileName, ok: res.ok, error: res.error });
+    }
+    return results;
+  }
+
+  /**
+   * Inserts the reply into the open conversation's compose box, attaches any `attachments` ({name,
+   * contentType, dataBase64}) via attachFilesToLinkedInCompose, and once LinkedIn's own Send button
+   * enables itself (it starts disabled until the box has content or an attachment — the input event
+   * insertLinkedInReply fires, or LinkedIn's own attachment handling, drives that, but its own React
+   * state update lands a beat later), clicks it. This is the one place in the extension that actually
+   * sends a LinkedIn message rather than leaving it for the candidate to send — only wired to the manual
+   * "LinkedIn Assistant" panel's explicit "Approve & Send" button and chat_send_message, never to the
+   * unattended Auto-Check draft list or the goal-directed browser agent.
+   */
+  async function insertAndSendLinkedInReply(text, attachments) {
+    const attachmentResults = attachments && attachments.length ? await attachFilesToLinkedInCompose(attachments) : [];
+    if (text && !insertLinkedInReply(text) && !attachmentResults.some((r) => r.ok)) {
+      return { inserted: false, sent: false, attachmentResults };
+    }
     const btn = await waitUntil(() => {
       const candidate = findLinkedInSendButton();
       return candidate && !candidate.disabled ? candidate : null;
-    }, 2000, 100);
-    if (!btn) return { inserted: true, sent: false };
+    }, 4000, 100);
+    if (!btn) return { inserted: true, sent: false, attachmentResults };
     btn.click();
     // A successful click() doesn't guarantee LinkedIn actually posted the message (e.g. a stale/wrong
     // compose box, or the click landing before the form's own submit handler was ready) — confirm it
-    // really landed by waiting for the transcript's own last message to become this exact text as 'me',
-    // same exact-match idiom as clearLinkedInComposeBoxIfMatches/sendLinkedInReply above, instead of
-    // trusting the click alone and letting the MCP caller record a send that never happened.
+    // really landed by waiting for the transcript's own last message to become this exact text as 'me'
+    // (or, for an attachment-only send with no text, to simply carry an attachment as 'me'), same
+    // exact-match idiom as clearLinkedInComposeBoxIfMatches/sendLinkedInReply above, instead of trusting
+    // the click alone and letting the MCP caller record a send that never happened.
     const confirmed = await waitUntil(() => {
       const messages = scrapeLinkedInChat();
       const last = messages[messages.length - 1];
-      return last && last.sender === 'me' && last.text.trim() === text.trim() ? true : null;
-    }, 3000, 200);
-    return { inserted: true, sent: !!confirmed };
+      if (!last || last.sender !== 'me') return null;
+      if (text) return last.text.trim() === text.trim() ? true : null;
+      return last.attachments && last.attachments.length ? true : null;
+    }, 4000, 200);
+    return { inserted: true, sent: !!confirmed, attachmentResults };
   }
 
   /**
@@ -971,9 +1094,30 @@
       sendResponse({ ok });
       return;
     }
+    if (msg.type === 'CLICK_DOWNLOAD_ATTACHMENT') {
+      const btn = document.querySelector('.msg-s-event-listitem__download-attachment-button, [class*="download-attachment-button"]');
+      if (btn) {
+        btn.click();
+        sendResponse({ ok: true, text: btn.textContent.trim() });
+      } else {
+        sendResponse({ ok: false, error: 'no download button found' });
+      }
+      return;
+    }
+    if (msg.type === 'INSPECT_ATTACHMENT_DOM') {
+      const links = Array.from(document.querySelectorAll('a[href]')).map(a => ({ href: a.href, text: a.textContent.trim().slice(0, 100), cls: a.className }));
+      const svgs = Array.from(document.querySelectorAll('[data-test-icon], [data-view-name]')).map(el => ({ tag: el.tagName, attr: el.getAttribute('data-test-icon') || el.getAttribute('data-view-name'), text: el.textContent.trim().slice(0, 80) }));
+      const docs = Array.from(document.querySelectorAll('[class*="doc"], [class*="file"], [class*="attachment"], [class*="media"], [class*="download"]')).map(el => ({ tag: el.tagName, cls: el.className, text: el.textContent.trim().slice(0, 100) }));
+      sendResponse({ links: links.slice(0, 50), svgs: svgs.slice(0, 30), docs: docs.slice(0, 50) });
+      return;
+    }
     if (msg.type === 'SCRAPE_LINKEDIN_CHAT') {
       sendResponse({ messages: scrapeLinkedInChat(), name: activeLinkedInConversationName() });
       return;
+    }
+    if (msg.type === 'DOWNLOAD_LINKEDIN_ATTACHMENT') {
+      downloadLinkedInAttachment(msg.url).then(sendResponse);
+      return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'DEBUG_SCRAPE_LINKEDIN_CHAT') {
       sendResponse(debugScrapeLinkedInChat());
@@ -1004,11 +1148,15 @@
       return;
     }
     if (msg.type === 'INSERT_AND_SEND_LINKEDIN_REPLY') {
-      insertAndSendLinkedInReply(msg.text).then(sendResponse);
+      insertAndSendLinkedInReply(msg.text, msg.attachments).then(sendResponse);
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'CHECK_LINKEDIN_MESSAGES') {
       scrapeAllUnreadLinkedInConversations().then((conversations) => sendResponse({ conversations }));
+      return true; // async — keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'LIST_ALL_LINKEDIN_CONVERSATIONS') {
+      scrapeAllLinkedInConversations().then((conversations) => sendResponse({ conversations }));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'OPEN_LINKEDIN_CONVERSATION') {

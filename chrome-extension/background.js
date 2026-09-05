@@ -281,6 +281,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     agentMode = msg.mode || 'manual';
     return;
   }
+  // Sent by the side panel right after it persists a new externalAutoMode flag — see the flag's own
+  // declaration below for what this gates.
+  if (msg.type === 'EXTERNAL_AUTO_MODE_UPDATED') {
+    externalAutoMode = !!msg.enabled;
+    return;
+  }
   // Sent by content.js's MutationObserver when a new message lands in an already-open, already-active
   // LinkedIn thread — the managed-continuation/current-user watches below only otherwise fire from a
   // real tab-focus/navigation event (chrome.tabs.onActivated/onUpdated), so a message that arrives while
@@ -426,6 +432,18 @@ const AGENT_MODE_STORAGE_KEY = 'agentMode';
 let agentMode = 'manual';
 storageGet(AGENT_MODE_STORAGE_KEY, 'manual').then((mode) => { agentMode = mode; });
 
+// Persistent, global override set exclusively by the MCP 'linkedin_set_auto_mode' tool (via
+// sidepanel.js's chat-control 'SET_MODE' command) — distinct from isLinkedinThreadExternal's per-thread,
+// 15-minute TTL below. While true, every internal-LLM drafting call site in this file (runLinkedinCheck's
+// managed branch, checkManagedContinuation, checkCurrentUserConversation) is skipped unconditionally, for
+// every thread, so an external MCP client driving "Auto mode" never races this app's own LLM for the same
+// unanswered message — chat history keeps posting either way (see postLinkedinChatHistory call sites),
+// only the draft/reply request itself is suppressed. No UI control flips this; the candidate only ever
+// sees it as sidepanel.html's read-only linkedinExternalAutoModeBanner.
+const EXTERNAL_AUTO_MODE_STORAGE_KEY = 'linkedinExternalAutoMode';
+let externalAutoMode = false;
+storageGet(EXTERNAL_AUTO_MODE_STORAGE_KEY, false).then((enabled) => { externalAutoMode = !!enabled; });
+
 // Which browser windows currently have their side panel document open — sidepanel.js opens a
 // long-lived port on load and announces its own windowId right after (chrome.windows.getCurrent(),
 // read inside the panel's own window context), and Chrome fires onDisconnect the moment that document
@@ -518,6 +536,11 @@ async function runLinkedinCheck() {
       const openedTab = await chrome.tabs.get(tab.id).catch(() => null);
       const threadUrl = openedTab?.url || '';
       const threadId = linkedinThreadIdFromUrl(threadUrl);
+      // Logged unconditionally, same as checkManagedContinuation/checkCurrentUserConversation below —
+      // an external MCP client discovering this thread via the LIST_UNREAD/OPEN_CONVERSATION chat-control
+      // commands needs its transcript in the durable history table even if it's never been managed before,
+      // and this scan is the only mechanism that ever visits an unmanaged thread's real messages at all.
+      postLinkedinChatHistory(threadId, messages);
       // Shares checkManagedContinuation's own inFlightManagedThreads/LINKEDIN_MANAGED_SEEN_KEY dedup
       // guard, checked synchronously here — before isLinkedinThreadManaged below, which is itself a
       // network call — for the same reason checkManagedContinuation's guard was moved before its own
@@ -531,6 +554,11 @@ async function runLinkedinCheck() {
       inFlightManagedThreads.add(threadId);
       notifyLlmRequestPending(true); // paired 1:1 with the finally below, regardless of which path out of this try is taken
       try {
+        // MCP-controlled Auto mode: an external client is expected to draft/send every reply itself
+        // (chat_send_message) — this app's own LLM must never also draft for ANY thread while this is on,
+        // not just ones the external client happens to have touched recently (unlike isLinkedinThreadExternal
+        // below, this has no staleness TTL). History was already logged above regardless.
+        if (externalAutoMode) continue;
         // 'auto' mode must never draft/reply to someone the candidate hasn't explicitly Started —
         // only contacts already on the managed list (linkedin_managed_contacts) are fair game here;
         // everyone else in the inbox is silently skipped instead of getting an unsolicited auto-reply.
@@ -546,11 +574,10 @@ async function runLinkedinCheck() {
           body: JSON.stringify({
             messages, name: conv.name,
             threadId, threadUrl, folder: conv.folder,
-            // Nobody's expected at the laptop to resolve a low-confidence result in the side panel's own
-            // proposed-answer box for this path (unlike Start/current-user/managed-continuation) — tells
-            // the backend to surface it as a question on the Android LinkedIn Notifications tab instead of
-            // silently dropping it. See LinkedinChatReplyService#enqueue's `unattended` param.
-            unattended: true,
+            // No `liveAnswerBox` flag — nobody's expected at the laptop to resolve a low-confidence result
+            // live in this path (unlike Start/current-user/managed-continuation, which at least have an open
+            // tab), so the backend surfaces it as a question on the Android LinkedIn Notifications tab
+            // instead of silently dropping it. See LinkedinChatReplyService#enqueue's `liveAnswerBox` param.
             source: 'chrome-extension:background.js#runLinkedinCheck (Auto-Check inbox scan, unattended)'
           })
         });
@@ -702,7 +729,15 @@ async function pollPendingManualLinkedinDrafts() {
       const res = await fetch(`${API_BASE}/api/extension/linkedin-chat/reply/poll/${encodeURIComponent(id)}`);
       if (!res.ok) continue;
       const data = await res.json();
-      if (data.status === 'DONE') {
+      if (data.status === 'DONE' && !data.confident) {
+        // Low-confidence with nobody watching this specific request live (see
+        // LinkedinChatReplyService#enqueue's `liveAnswerBox` — none of this poller's callers set it) —
+        // the backend already persisted a LinkedinReadyDraft question and pushed to Android instead of a
+        // sendable reply. Inserting `data.reply` (blank in this case) into the compose box would just
+        // leave an empty draft with nothing for the candidate to act on here.
+        delete pending[id];
+        changed = true;
+      } else if (data.status === 'DONE') {
         const reply = data.reply || '';
         const inserted = await tryInsertManualLinkedinReply(pending[id], reply);
         ready.push({
@@ -1100,13 +1135,56 @@ async function releaseSeenKeyIfStale(threadId, messageKey) {
   }
 }
 
-/** Fire-and-forget — appends whatever's new in this scrape to the webapp's durable per-thread transcript (LinkedinChatMessage), independent of whether this particular scrape also triggers a new draft below. */
+/** Same "already-open tab matched by its own URL" idiom every other per-thread action in this file uses — needed here to actually fetch an attachment's bytes, since only a content script running on the real LinkedIn origin can do that (see downloadAndUploadLinkedinAttachments below). */
+async function findLinkedinTabForThread(threadId) {
+  const tabs = await chrome.tabs.query({ url: LINKEDIN_MESSAGING_URL_GLOB });
+  return tabs.find((t) => linkedinThreadIdFromUrl(t.url) === threadId) || null;
+}
+
+/**
+ * Fetches each pending attachment's actual bytes (via the content script already on this thread's tab,
+ * the only place that can — see content.js#downloadLinkedInAttachment) and uploads them to the webapp.
+ * Best-effort: a thread whose tab has since navigated away simply leaves that attachment un-downloaded
+ * for now — the next scrape that finds the same still-new row (it won't, since appendNew already
+ * inserted it) can't retry it either, so a failure here is a quiet, permanent miss rather than a retry
+ * loop; acceptable since the far more common case is the tab is still sitting right there.
+ */
+async function downloadAndUploadLinkedinAttachments(threadId, pendingAttachments) {
+  if (!pendingAttachments || !pendingAttachments.length) return;
+  const tab = await findLinkedinTabForThread(threadId);
+  if (!tab) return;
+  for (const pending of pendingAttachments) {
+    try {
+      const downloaded = await chrome.tabs.sendMessage(tab.id, { type: 'DOWNLOAD_LINKEDIN_ATTACHMENT', url: pending.url });
+      if (!downloaded?.ok) continue;
+      await fetch(`${API_BASE}/api/extension/linkedin-chat/attachment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          threadId,
+          chatMessageId: pending.chatMessageId,
+          name: pending.name,
+          url: pending.url,
+          contentType: downloaded.contentType,
+          dataBase64: downloaded.dataBase64
+        })
+      });
+    } catch (e) {
+      // best-effort, see function doc
+    }
+  }
+}
+
+/** Fire-and-forget — appends whatever's new in this scrape to the webapp's durable per-thread transcript (LinkedinChatMessage), independent of whether this particular scrape also triggers a new draft below. Any attachment on a newly-appended message is then downloaded and uploaded too (see downloadAndUploadLinkedinAttachments). */
 function postLinkedinChatHistory(threadId, messages) {
   fetch(`${API_BASE}/api/extension/linkedin-chat/history`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ threadId, messages })
-  }).catch(() => {});
+  })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((body) => downloadAndUploadLinkedinAttachments(threadId, body?.pendingAttachments))
+    .catch(() => {});
 }
 
 /** Shared fetch behind isLinkedinThreadManaged/isLinkedinThreadExternal below — one round-trip for whichever caller needs both fields (checkManagedContinuation). */
@@ -1164,6 +1242,10 @@ async function checkManagedContinuation(tab) {
     if (!messages.length) return;
     postLinkedinChatHistory(threadId, messages);
     if (messages[messages.length - 1].sender !== 'them') return;
+
+    // MCP-controlled Auto mode — see its declaration above: this app's own LLM never drafts for any
+    // thread while it's on, unconditionally, regardless of this thread's own isExternal staleness.
+    if (externalAutoMode) return;
 
     // An external MCP client is actively driving this thread — keep logging (above), but never let this
     // app's own LLM draft/auto-send race whatever the external agent is about to do on the same message.
@@ -1274,6 +1356,9 @@ async function checkCurrentUserConversation(tab) {
     if (!messages.length) return;
     postLinkedinChatHistory(threadId, messages);
     if (messages[messages.length - 1].sender !== 'them') return;
+
+    // See checkManagedContinuation's identical guard.
+    if (externalAutoMode) return;
 
     // See checkManagedContinuation's identical guard — an external MCP client already driving this
     // thread means this app's own LLM must not also draft a reply for the same message.

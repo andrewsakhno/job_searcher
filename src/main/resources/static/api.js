@@ -50,11 +50,11 @@ let lastRowContext = typeof window._columnVisibility !== 'undefined'
         preferredHighlightSet: new Set(window._preferredHighlightJobIds  || []),
         preferredTitleJobIds:  new Set(window._preferredTitleMatchJobIds || []),
         preferredNames: {
-            companies:        new Set((window._preferredNames || {}).companies        || []),
-            locations:        new Set((window._preferredNames || {}).locations        || []),
+            companies:        new Set(((window._preferredNames || {}).companies        || []).map(v => v.toLowerCase())),
+            locations:        new Set(((window._preferredNames || {}).locations        || []).map(v => v.toLowerCase())),
             skills:           new Set((window._preferredNames || {}).skills           || []),
-            excludedLocations: new Set((window._preferredNames || {}).excludedLocations || []),
-            subSources:       new Set((window._preferredNames || {}).subSources       || [])
+            excludedLocations: new Set(((window._preferredNames || {}).excludedLocations || []).map(v => v.toLowerCase())),
+            subSources:       new Set(((window._preferredNames || {}).subSources       || []).map(v => v.toLowerCase()))
         },
         preferredTitleNames: window._preferredTitleNames || [],
         refreshableSources:  new Set(window._refreshableSources || []),
@@ -957,6 +957,17 @@ export async function getLinkedinChatHistory(threadId) {
     return resp.json();
 }
 
+/** Sends a message (text and/or attachments) into a LinkedIn thread via the extension's side panel — the web-side counterpart to the chat_send_message MCP tool. attachments: [{fileName, contentType, dataBase64}]. Requires the side panel to be open in Chrome with this thread's messaging tab open. */
+export async function sendLinkedinChatMessage(threadId, text, attachments) {
+    const resp = await apiFetch('/api/extension/linkedin-chat/send', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({threadId, text, attachments})
+    });
+    if (!resp.ok) return {sent: false, error: 'Request rejected (status ' + resp.status + ')'};
+    return resp.json();
+}
+
 /** Candidate marks (or un-marks) a still-unsent draft "don't send this" — the chrome-extension excludes it from every send path once cancelled=true. */
 export async function setLinkedinDraftCancelled(readyDraftId, cancelled) {
     return apiFetch('/api/extension/linkedin-chat/ready-drafts/' + encodeURIComponent(readyDraftId) + '/cancel', {
@@ -1019,6 +1030,14 @@ export async function getLinkedinContactSummaryStatus(threadId) {
     const resp = await apiFetch('/api/extension/linkedin-chat/summary?threadId=' + encodeURIComponent(threadId));
     if (!resp.ok) throw new Error('Status ' + resp.status);
     return resp.json();
+}
+
+/** Task-registry poll for the summarize widget above — endpoint's done-marker is {@code queued: false}, not the shared {@code status} shape, hence the custom isDone. */
+export async function pollLinkedinContactSummary(threadId, {intervalMs = 2000} = {}) {
+    return pollUntilDone('/api/extension/linkedin-chat/summary?threadId=' + encodeURIComponent(threadId), {
+        intervalMs,
+        isDone: d => !d.queued
+    });
 }
 
 export async function saveLinkedinContactSummary(threadId, summary) {
@@ -1123,11 +1142,11 @@ function extractRowContextSets(data) {
         preferredHighlightSet: new Set(data.preferredHighlightJobIds || []),
         preferredTitleJobIds:  new Set(data.preferredTitleJobIds     || []),
         preferredNames: {
-            companies:        new Set(data.preferredCompanyNames   || []),
-            locations:        new Set(data.preferredLocationNames  || []),
+            companies:        new Set((data.preferredCompanyNames   || []).map(v => v.toLowerCase())),
+            locations:        new Set((data.preferredLocationNames  || []).map(v => v.toLowerCase())),
             skills:           new Set(data.preferredSkillNames     || []),
-            excludedLocations: new Set(data.excludedLocationNames  || []),
-            subSources:       new Set(data.preferredSubSourceNames || [])
+            excludedLocations: new Set((data.excludedLocationNames  || []).map(v => v.toLowerCase())),
+            subSources:       new Set((data.preferredSubSourceNames || []).map(v => v.toLowerCase()))
         },
         preferredTitleNames: data.preferredTitleNames || [],
         columnVisibility: data.columnVisibility,

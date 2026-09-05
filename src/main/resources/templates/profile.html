@@ -80,6 +80,39 @@
         .la-msg-status-draft { background: rgba(255, 193, 7, 0.9); color: #664d03; }
         .la-msg-status-send { background: rgba(255, 255, 255, 0.25); color: #fff; }
         .la-msg-status-cancelled { background: rgba(220, 53, 69, 0.9); color: #fff; }
+        /* File downloaded from a LinkedIn chat message (see LinkedinChatAttachment) — profile.js#selectLinkedinContact. */
+        .la-msg-attachment {
+            display: flex;
+            align-items: center;
+            gap: 0.3rem;
+            margin-top: 0.4rem;
+            padding: 0.3rem 0.5rem;
+            border-radius: 0.5rem;
+            background: rgba(0, 0, 0, 0.05);
+            font-size: 0.82rem;
+            text-decoration: none;
+        }
+        .la-msg-me .la-msg-attachment { background: rgba(255, 255, 255, 0.15); color: #fff; }
+        .la-msg-them .la-msg-attachment { color: #212529; }
+        .la-msg-attachment:hover { background: rgba(0, 0, 0, 0.1); }
+        .la-msg-me .la-msg-attachment:hover { background: rgba(255, 255, 255, 0.25); }
+        /* Selected-but-not-yet-sent file in the composer footer — see profile.js#pickLinkedinComposerFile. */
+        #linkedinComposerAttachmentPreview {
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+            background: rgba(0, 0, 0, 0.05);
+            border-radius: 0.5rem;
+            padding: 0.25rem 0.5rem;
+            width: fit-content;
+        }
+        #linkedinComposerAttachmentPreview .la-composer-remove-attachment {
+            border: none;
+            background: none;
+            color: #dc3545;
+            cursor: pointer;
+            line-height: 1;
+        }
         /* Cancel/Uncancel toggle beside a still-DRAFT bubble (la-msg-row is a flex row) — see profile.js#toggleLinkedinDraftCancelled. */
         .la-msg-row .la-msg-cancel-toggle {
             align-self: flex-end;
@@ -93,6 +126,18 @@
             line-height: 1.5;
         }
         .la-msg-row .la-msg-cancel-toggle[data-cancelled="1"] { border-color: #6c757d; color: #6c757d; }
+        /* "Add/edit classification tags" toggle beside one of the persona's own bubbles — see profile.js#toggleContactTagsPanel. */
+        .la-msg-row .la-msg-tag-toggle {
+            align-self: flex-end;
+            margin: 0 4px 0.5rem;
+            padding: 0 4px;
+            border: none;
+            background: none;
+            color: #6c757d;
+            line-height: 1.5;
+        }
+        .la-msg-row .la-msg-tag-toggle:hover { color: #0b5ed7; }
+        .la-msg-tags-panel { padding: 0.5rem 0.75rem; }
     </style>
 </head>
 <body>
@@ -379,6 +424,18 @@
                     <div class="col-8 d-flex flex-column la-chat-messages">
                         <div id="linkedinChatHeader" class="border-bottom p-2 small text-muted bg-white">Select a contact</div>
                         <div id="linkedinChatMessages" class="flex-grow-1 p-3 la-chat-log d-flex flex-column"></div>
+                        <div id="linkedinChatComposer" class="border-top p-2 bg-white d-none">
+                            <div id="linkedinComposerAttachmentPreview" class="small mb-1 d-none"></div>
+                            <div class="d-flex align-items-center gap-2">
+                                <input type="file" id="linkedinComposerFileInput" class="d-none" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.csv">
+                                <button type="button" id="linkedinComposerAttachBtn" class="btn btn-outline-secondary btn-sm" title="Attach an image or document">
+                                    <i class="bi bi-paperclip"></i>
+                                </button>
+                                <input type="text" id="linkedinComposerTextInput" class="form-control form-control-sm" placeholder="Type a message... (optional if attaching a file)">
+                                <button type="button" id="linkedinComposerSendBtn" class="btn btn-primary btn-sm">Send</button>
+                            </div>
+                            <div id="linkedinComposerStatus" class="small mt-1"></div>
+                        </div>
                     </div>
                 </div>
             </div>

@@ -13,7 +13,8 @@ import java.time.LocalDateTime;
 /**
  * One manually-entered {@code key: value} fact about a {@link LinkedinManagedContact} — e.g. "cv_requested:
  * yes" or "job_description: ...". Candidate-curated (set from the Profile page's LinkedIn Agent "Recent
- * activity" pill, see {@code ExtensionApiController#saveClassification}), unlike everything else on this
+ * activity" chat pane, via a tag toggle on each of the persona's own message bubbles — see {@code
+ * ExtensionApiController#saveClassification}), unlike everything else on this
  * thread which is written by the extension/LLM pipeline. Intended as a small hand-built RAG/context store
  * for the LinkedIn chat-reply drafting flow, replacing the disabled automatic per-message classifier
  * ({@link com.jobsearcher.service.LinkedinCvIntentClassifierService#ENABLED}) — still an early/raw idea.

@@ -95,9 +95,11 @@ public class LinkedinReadyDraft {
 
     /**
      * True while this row is a question awaiting the candidate's own input, not yet a sendable
-     * draft — created by {@link com.jobsearcher.service.LinkedinChatReplyService} when an
-     * <em>unattended</em> request (the Chrome extension's Auto-Check inbox scan, run while nobody's
-     * expected to be at the laptop to answer live in the side panel) comes back {@code confident=false}.
+     * draft — created by {@link com.jobsearcher.service.LinkedinChatReplyService} when a request with
+     * no live side panel watching for this specific result (the Chrome extension's Auto-Check inbox
+     * scan, or a background watch like managed-contact/current-user continuation firing off a merely
+     * open/focused tab — see {@code LinkedinChatReplyService#enqueue}'s {@code liveAnswerBox} param)
+     * comes back {@code confident=false}.
      * {@link #replyText} is blank and unused while this is true; {@link #interpretation} is what the
      * Android LinkedIn Notifications tab shows instead, with a free-text answer box in place of the
      * normal edit-the-draft box. Once the candidate answers ({@code .../ready-drafts/{id}/answer}),

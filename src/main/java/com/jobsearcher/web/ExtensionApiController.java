@@ -6,6 +6,7 @@ import com.jobsearcher.manager.ExtensionSiteManager;
 import com.jobsearcher.manager.FacebookPostManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.LinkedinBotLogManager;
+import com.jobsearcher.manager.LinkedinChatAttachmentManager;
 import com.jobsearcher.manager.LinkedinChatMessageManager;
 import com.jobsearcher.manager.LinkedinContactClassificationManager;
 import com.jobsearcher.manager.LinkedinManagedContactManager;
@@ -18,6 +19,7 @@ import com.jobsearcher.model.ExtensionSite;
 import com.jobsearcher.model.FacebookPost;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.model.LinkedinBotLog;
+import com.jobsearcher.model.LinkedinChatAttachment;
 import com.jobsearcher.model.LinkedinChatMessage;
 import com.jobsearcher.model.LinkedinContactClassification;
 import com.jobsearcher.model.LinkedinManagedContact;
@@ -33,9 +35,12 @@ import com.jobsearcher.service.FacebookPostRelevanceService;
 import com.jobsearcher.service.FacebookPostSummaryService;
 import com.jobsearcher.service.LinkedinAgentStatusService;
 import com.jobsearcher.service.LinkedinChatReplyService;
+import com.jobsearcher.service.LinkedinChatSendService;
 import com.jobsearcher.service.LinkedinContactSummaryService;
 import com.jobsearcher.service.LinkedinCvIntentClassifierService;
 import com.jobsearcher.service.RateLimiterService;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -51,6 +56,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +85,7 @@ public class ExtensionApiController {
     private final LinkedinBotLogManager botLogManager;
     private final LinkedinManagedContactManager managedContactManager;
     private final LinkedinChatMessageManager chatMessageManager;
+    private final LinkedinChatAttachmentManager chatAttachmentManager;
     private final LinkedinContactClassificationManager classificationManager;
     private final LinkedinCvIntentClassifierService cvIntentClassifierService;
     private final LinkedinContactSummaryService contactSummaryService;
@@ -89,6 +96,7 @@ public class ExtensionApiController {
     private final JsPropertyManager jsPropertyManager;
     private final ExtensionDebugCommandService debugCommandService;
     private final ChatControlBridgeService chatControlBridgeService;
+    private final LinkedinChatSendService chatSendService;
     private final FacebookPostManager facebookPostManager;
     private final FacebookPostRelevanceService facebookPostRelevanceService;
     private final FacebookPostSummaryService facebookPostSummaryService;
@@ -103,6 +111,7 @@ public class ExtensionApiController {
                                    LinkedinBotLogManager botLogManager,
                                    LinkedinManagedContactManager managedContactManager,
                                    LinkedinChatMessageManager chatMessageManager,
+                                   LinkedinChatAttachmentManager chatAttachmentManager,
                                    LinkedinContactClassificationManager classificationManager,
                                    LinkedinCvIntentClassifierService cvIntentClassifierService,
                                    LinkedinContactSummaryService contactSummaryService,
@@ -113,6 +122,7 @@ public class ExtensionApiController {
                                    JsPropertyManager jsPropertyManager,
                                    ExtensionDebugCommandService debugCommandService,
                                    ChatControlBridgeService chatControlBridgeService,
+                                   LinkedinChatSendService chatSendService,
                                    FacebookPostManager facebookPostManager,
                                    FacebookPostRelevanceService facebookPostRelevanceService,
                                    FacebookPostSummaryService facebookPostSummaryService) {
@@ -125,6 +135,7 @@ public class ExtensionApiController {
         this.botLogManager = botLogManager;
         this.managedContactManager = managedContactManager;
         this.chatMessageManager = chatMessageManager;
+        this.chatAttachmentManager = chatAttachmentManager;
         this.classificationManager = classificationManager;
         this.cvIntentClassifierService = cvIntentClassifierService;
         this.contactSummaryService = contactSummaryService;
@@ -135,6 +146,7 @@ public class ExtensionApiController {
         this.jsPropertyManager = jsPropertyManager;
         this.debugCommandService = debugCommandService;
         this.chatControlBridgeService = chatControlBridgeService;
+        this.chatSendService = chatSendService;
         this.facebookPostManager = facebookPostManager;
         this.facebookPostRelevanceService = facebookPostRelevanceService;
         this.facebookPostSummaryService = facebookPostSummaryService;
@@ -250,12 +262,17 @@ public class ExtensionApiController {
         String threadId = body.get("threadId") == null ? null : String.valueOf(body.get("threadId"));
         String threadUrl = body.get("threadUrl") == null ? null : String.valueOf(body.get("threadUrl"));
         String folder = body.get("folder") == null ? null : String.valueOf(body.get("folder"));
-        boolean unattended = Boolean.TRUE.equals(body.get("unattended"));
+        // True only from sidepanel.js#draftLinkedinReply — the side panel is open and already renders a
+        // confident=false result live via its own proposed-answer box. Every background watch
+        // (checkManagedContinuation/checkCurrentUserConversation/runLinkedinCheck) leaves this false/absent
+        // so a low-confidence result gets durably persisted instead — see LinkedinChatReplyService#enqueue's
+        // `liveAnswerBox` param.
+        boolean liveAnswerBox = Boolean.TRUE.equals(body.get("liveAnswerBox"));
         // Set by the Chrome extension caller (background.js/sidepanel.js) so the server-side diagnostic
         // log (RateLimiterService#enqueuePersisted) can show which watch/button triggered this draft —
         // see e.g. checkManagedContinuation/checkCurrentUserConversation/runLinkedinCheck/draftLinkedinReply.
         String source = body.get("source") == null ? "chrome-extension:unspecified /reply caller" : String.valueOf(body.get("source"));
-        String id = linkedinChatReplyService.enqueue(messages, instructions, candidateAnswer, name, threadId, threadUrl, folder, unattended, null, source);
+        String id = linkedinChatReplyService.enqueue(messages, instructions, candidateAnswer, name, threadId, threadUrl, folder, liveAnswerBox, null, source);
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", id));
     }
 
@@ -316,6 +333,11 @@ public class ExtensionApiController {
             return ResponseEntity.badRequest().build();
         }
         List<Map<String, String>> messages = new ArrayList<>();
+        // Position-aligned with `messages` (see the appendNew loop below) — carries each scraped message's
+        // {name, url} attachment metadata, if any, straight from content.js#findLinkedInMessageAttachments.
+        // Kept as a side list rather than folded into `messages` itself since appendNew's own dedup/matching
+        // logic only ever compares sender+text.
+        List<List<Map<String, Object>>> attachmentsByIndex = new ArrayList<>();
         for (Object o : rawList) {
             if (!(o instanceof Map<?, ?> m)) continue;
             Object sender = m.get("sender");
@@ -323,6 +345,17 @@ public class ExtensionApiController {
             messages.add(Map.of(
                     "sender", sender == null ? "" : String.valueOf(sender),
                     "text", text == null ? "" : String.valueOf(text)));
+            List<Map<String, Object>> attachments = new ArrayList<>();
+            if (m.get("attachments") instanceof List<?> rawAttachments) {
+                for (Object a : rawAttachments) {
+                    if (!(a instanceof Map<?, ?> am)) continue;
+                    Object name = am.get("name");
+                    Object url = am.get("url");
+                    if (url == null || String.valueOf(url).isBlank()) continue;
+                    attachments.add(Map.of("name", name == null ? "attachment" : String.valueOf(name), "url", String.valueOf(url)));
+                }
+            }
+            attachmentsByIndex.add(attachments);
         }
         List<LinkedinChatMessage> newRows = chatMessageManager.appendNew(threadId, messages);
         // A genuinely new message (either side) is fresh engagement — resets the staleness clock that
@@ -340,14 +373,124 @@ public class ExtensionApiController {
                 cvIntentClassifierService.enqueue(threadId, row.getPosition(), messages.subList(0, row.getPosition() + 1));
             }
         }
-        return ResponseEntity.ok(Map.of("appended", newRows.size()));
+        // Tells the extension which just-appended rows still need their attachment bytes fetched and
+        // uploaded (see downloadLinkedInAttachment + POST .../attachment below) — the backend can't fetch
+        // these URLs itself, it has no LinkedIn session. Only genuinely new rows are reported: a row this
+        // call merely promoted from DRAFT (the candidate's own sent reply) never carries attachments.
+        List<Map<String, Object>> pendingAttachments = new ArrayList<>();
+        for (LinkedinChatMessage row : newRows) {
+            List<Map<String, Object>> attachments = row.getPosition() < attachmentsByIndex.size()
+                    ? attachmentsByIndex.get(row.getPosition()) : List.of();
+            for (Map<String, Object> attachment : attachments) {
+                Map<String, Object> pending = new HashMap<>(attachment);
+                pending.put("chatMessageId", row.getId());
+                pendingAttachments.add(pending);
+            }
+        }
+        Map<String, Object> result = new HashMap<>();
+        result.put("appended", newRows.size());
+        result.put("pendingAttachments", pendingAttachments);
+        return ResponseEntity.ok(result);
+    }
+
+    /**
+     * The extension calls this once per {@code pendingAttachments} entry from the response above, after
+     * fetching the file's actual bytes in the page's own origin ({@code
+     * content.js#downloadLinkedInAttachment}) — this backend has no LinkedIn session of its own and could
+     * never fetch {@code sourceUrl} directly. {@code chatMessageId} pins the file to the exact transcript
+     * row it belongs to (see {@link LinkedinChatAttachment}).
+     */
+    @PostMapping("/api/extension/linkedin-chat/attachment")
+    public ResponseEntity<Map<String, Object>> uploadLinkedinChatAttachment(@RequestBody Map<String, Object> body) {
+        String threadId = body.get("threadId") == null ? null : String.valueOf(body.get("threadId"));
+        Object chatMessageIdObj = body.get("chatMessageId");
+        Object dataBase64Obj = body.get("dataBase64");
+        if (threadId == null || threadId.isBlank() || !(chatMessageIdObj instanceof Number)
+                || !(dataBase64Obj instanceof String dataBase64) || dataBase64.isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
+        byte[] data;
+        try {
+            data = Base64.getDecoder().decode(dataBase64);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().build();
+        }
+        Long chatMessageId = ((Number) chatMessageIdObj).longValue();
+        String fileName = body.get("name") == null ? "attachment" : String.valueOf(body.get("name"));
+        String contentType = body.get("contentType") == null ? null : String.valueOf(body.get("contentType"));
+        String sourceUrl = body.get("url") == null ? null : String.valueOf(body.get("url"));
+        LinkedinChatAttachment saved = chatAttachmentManager.save(threadId, chatMessageId, sourceUrl, fileName, contentType, data);
+        return ResponseEntity.ok(Map.of("id", saved.getId()));
+    }
+
+    /** Streams one attachment's raw bytes for the Profile page's "Recent activity" chat pane (and anyone else with the id, e.g. an MCP client using chat_download_attachment's returned downloadUrl). */
+    @GetMapping("/api/extension/linkedin-chat/attachment/{id}/download")
+    public ResponseEntity<byte[]> downloadLinkedinChatAttachment(@PathVariable Long id) {
+        Optional<LinkedinChatAttachment> attachment = chatAttachmentManager.findById(id);
+        if (attachment.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        LinkedinChatAttachment a = attachment.get();
+        MediaType mediaType = a.getContentType() != null ? MediaType.parseMediaType(a.getContentType()) : MediaType.APPLICATION_OCTET_STREAM;
+        return ResponseEntity.ok()
+                .contentType(mediaType)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(a.getFileName()).build().toString())
+                .body(a.getData());
+    }
+
+    /**
+     * The Profile page's own composer (the web-side counterpart to the {@code chat_send_message} MCP
+     * tool) — lets the candidate type a message and/or pick an image or document straight from the
+     * webapp and have the extension's side panel actually send it into LinkedIn, without touching the
+     * side panel UI at all. Body {@code {threadId, text?, attachments?: [{fileName, contentType,
+     * dataBase64}]}}; delegates every bit of the actual work (dispatch, external-control marking,
+     * transcript/attachment persistence) to {@link LinkedinChatSendService} so this path and the MCP tool
+     * can never drift apart.
+     */
+    @PostMapping("/api/extension/linkedin-chat/send")
+    public ResponseEntity<Map<String, Object>> sendLinkedinChatMessage(@RequestBody Map<String, Object> body) {
+        String threadId = body.get("threadId") == null ? null : String.valueOf(body.get("threadId"));
+        if (threadId == null || threadId.isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
+        String text = body.get("text") == null ? "" : String.valueOf(body.get("text"));
+        List<LinkedinChatSendService.AttachmentInput> attachments = new ArrayList<>();
+        Object attachmentsObj = body.get("attachments");
+        if (attachmentsObj instanceof List<?> rawList) {
+            for (Object o : rawList) {
+                if (!(o instanceof Map<?, ?> m)) continue;
+                Object fileName = m.get("fileName");
+                Object dataBase64 = m.get("dataBase64");
+                if (!(fileName instanceof String) || !(dataBase64 instanceof String)) {
+                    return ResponseEntity.badRequest().build();
+                }
+                Object contentType = m.get("contentType");
+                attachments.add(new LinkedinChatSendService.AttachmentInput(
+                        (String) fileName, contentType instanceof String ct ? ct : null, (String) dataBase64));
+            }
+        }
+        LinkedinChatSendService.SendOutcome outcome = chatSendService.send(threadId, text, attachments);
+        Map<String, Object> result = new HashMap<>();
+        result.put("sent", outcome.sent());
+        result.put("attachmentResults", outcome.attachmentResults());
+        if (outcome.error() != null) {
+            result.put("error", outcome.error());
+        }
+        return ResponseEntity.ok(result);
+    }
+
+    public record AttachmentView(Long id, String fileName, String contentType, long fileSize) {
+        static AttachmentView of(LinkedinChatAttachment a) {
+            return new AttachmentView(a.getId(), a.getFileName(), a.getContentType(), a.getFileSize());
+        }
     }
 
     public record ChatMessageView(String sender, String text, String createdAt, String status,
-                                   Long readyDraftId, boolean cancelled) {
-        static ChatMessageView of(LinkedinChatMessage m, boolean cancelled) {
+                                   Long readyDraftId, boolean cancelled, List<AttachmentView> attachments) {
+        static ChatMessageView of(LinkedinChatMessage m, boolean cancelled, List<LinkedinChatAttachment> attachments) {
             return new ChatMessageView(m.getSender(), m.getText(), m.getCreatedAt() == null ? null : m.getCreatedAt().toString(),
-                    m.getStatus() == null ? null : m.getStatus().name(), m.getReadyDraftId(), cancelled);
+                    m.getStatus() == null ? null : m.getStatus().name(), m.getReadyDraftId(), cancelled,
+                    attachments.stream().map(AttachmentView::of).toList());
         }
     }
 
@@ -362,7 +505,8 @@ public class ExtensionApiController {
     public ResponseEntity<List<ChatMessageView>> linkedinChatHistory(@RequestParam String threadId) {
         return ResponseEntity.ok(chatMessageManager.findHistory(threadId).stream()
                 .map(m -> ChatMessageView.of(m, m.getReadyDraftId() != null
-                        && readyDraftManager.findById(m.getReadyDraftId()).map(LinkedinReadyDraft::isCancelled).orElse(false)))
+                                && readyDraftManager.findById(m.getReadyDraftId()).map(LinkedinReadyDraft::isCancelled).orElse(false),
+                        chatAttachmentManager.findByChatMessageId(m.getId())))
                 .toList());
     }
 
@@ -440,6 +584,7 @@ public class ExtensionApiController {
     @DeleteMapping("/api/extension/linkedin-chat/managed-contacts/{threadId}")
     public ResponseEntity<Void> deleteManagedContact(@PathVariable String threadId) {
         chatMessageManager.deleteHistory(threadId);
+        chatAttachmentManager.deleteByThreadId(threadId);
         classificationManager.deleteAll(threadId);
         managedContactManager.delete(threadId);
         return ResponseEntity.noContent().build();

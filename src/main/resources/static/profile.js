@@ -5,8 +5,8 @@ import { apiFetch, upsertKnowledgeBankEntry, previewCombineKnowledgeBankEntries,
     getMarkups, updateMarkup, deleteMarkup, getMarkupMacros,
     getLinkedinManagedContacts, getLinkedinChatHistory, deleteLinkedinManagedContact,
     getLinkedinContactClassifications, saveLinkedinContactClassification, deleteLinkedinContactClassification,
-    requestLinkedinContactSummary, getLinkedinContactSummaryStatus, saveLinkedinContactSummary, clearLinkedinContactSummary,
-    getLinkedinAutoSendSettings, saveLinkedinManagedAutoSendDelay, setLinkedinDraftCancelled } from './api.js';
+    requestLinkedinContactSummary, getLinkedinContactSummaryStatus, pollLinkedinContactSummary, saveLinkedinContactSummary, clearLinkedinContactSummary,
+    getLinkedinAutoSendSettings, saveLinkedinManagedAutoSendDelay, setLinkedinDraftCancelled, sendLinkedinChatMessage } from './api.js';
 import { escapeAttr } from './utils.js';
 import { openKnowledgeBankInterviewDialog } from './knowledge-bank-dialog.js';
 
@@ -14,6 +14,12 @@ function escapeHtml(str) {
     const div = document.createElement('div');
     div.textContent = str;
     return div.innerHTML;
+}
+
+function formatAttachmentSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 // --- Tabs ---
@@ -1183,6 +1189,7 @@ function renderLinkedinAgentStatus(event) {
 }
 
 let linkedinSelectedThreadId = null;
+let linkedinComposerSelectedFile = null; // {name, contentType, dataBase64} — set by pickLinkedinComposerFile, cleared on send/remove/contact switch
 
 async function loadLinkedinAutoSendDelay() {
     const input = document.getElementById('linkedinAutoSendDelayInput');
@@ -1238,15 +1245,11 @@ async function loadLinkedinContacts() {
                     </div>
                     <div class="d-flex align-items-start ms-2">
                         ${contactSummaryWidgetHtml(c)}
-                        <button type="button" class="btn btn-sm btn-link la-contact-tag p-0 me-1" data-thread-id="${escapeAttr(c.threadId)}" title="Add/edit classification tags">
-                            <i class="bi bi-tag"></i>
-                        </button>
                         <button type="button" class="btn btn-sm btn-link text-danger la-contact-delete p-0" data-thread-id="${escapeAttr(c.threadId)}" title="Delete contact and chat history">
                             <i class="bi bi-trash"></i>
                         </button>
                     </div>
                 </div>
-                <div class="la-contact-tags-panel small mt-2" data-thread-id="${escapeAttr(c.threadId)}" style="display:none;"></div>
                 <div class="la-contact-summary-panel small mt-2" data-thread-id="${escapeAttr(c.threadId)}" style="display:none;"></div>
             </div>`;
         }).join('');
@@ -1257,13 +1260,6 @@ async function loadLinkedinContacts() {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 deleteLinkedinContact(btn.dataset.threadId);
-            });
-        });
-        list.querySelectorAll('.la-contact-tag').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const panel = list.querySelector('.la-contact-tags-panel[data-thread-id="' + CSS.escape(btn.dataset.threadId) + '"]');
-                toggleContactTagsPanel(btn.dataset.threadId, panel);
             });
         });
         list.querySelectorAll('.la-contact-summarize').forEach(btn => {
@@ -1296,13 +1292,16 @@ async function selectLinkedinContact(threadId) {
     const messages = document.getElementById('linkedinChatMessages');
     header.textContent = threadId;
     messages.innerHTML = '<div class="text-muted small">Loading...</div>';
+    linkedinTagsOpenPanel = null;
+    resetLinkedinComposer();
+    document.getElementById('linkedinChatComposer').classList.remove('d-none');
     try {
         const history = await getLinkedinChatHistory(threadId);
         if (history.length === 0) {
             messages.innerHTML = '<div class="text-muted small">No messages yet.</div>';
             return;
         }
-        messages.innerHTML = history.map(m => {
+        messages.innerHTML = history.map((m, idx) => {
             const mine = m.sender === 'me';
             // status (LinkedinMessageStatus: DRAFT/SEND) only means anything for the candidate's own
             // messages — "them" rows only ever land here already-sent, via a scrape. A still-DRAFT row
@@ -1317,18 +1316,135 @@ async function selectLinkedinContact(threadId) {
             const cancelToggle = draft && m.readyDraftId
                 ? `<button type="button" class="la-msg-cancel-toggle" data-ready-draft-id="${m.readyDraftId}" data-cancelled="${m.cancelled ? '1' : '0'}" title="${m.cancelled ? 'Un-cancel — allow this draft to be sent' : 'Cancel — the extension will never send this draft'}">${m.cancelled ? 'Uncancel' : 'Cancel'}</button>`
                 : '';
+            // Classification is thread-scoped, not per-message (see LinkedinContactClassification), but the
+            // affordance to add/edit it lives on each of the persona's own posts rather than on the persona/
+            // contact row — any of "their" bubbles opens the same underlying thread-level tag panel.
+            const tagToggle = !mine
+                ? `<button type="button" class="la-msg-tag-toggle" data-msg-idx="${idx}" title="Add/edit classification tags"><i class="bi bi-tag"></i></button>`
+                : '';
+            // Files the extension downloaded off this message (chrome-extension/content.js#downloadLinkedInAttachment) and
+            // uploaded to LinkedinChatAttachment — each one links straight at the download endpoint, no JS fetch needed.
+            const attachmentsHtml = (m.attachments || []).map(a => `
+                <a class="la-msg-attachment" href="/api/extension/linkedin-chat/attachment/${a.id}/download" download="${escapeHtml(a.fileName)}">
+                    <i class="bi bi-paperclip"></i> ${escapeHtml(a.fileName)}${a.fileSize ? ` <span class="text-muted small">(${formatAttachmentSize(a.fileSize)})</span>` : ''}
+                </a>`).join('');
             return `<div class="la-msg-row${mine ? ' la-msg-row-me' : ''}">
-                <div class="la-msg-bubble ${mine ? 'la-msg-me' : 'la-msg-them'}">${escapeHtml(m.text || '')}${statusPill}</div>
-                ${cancelToggle}
-            </div>`;
+                <div class="la-msg-bubble ${mine ? 'la-msg-me' : 'la-msg-them'}">${escapeHtml(m.text || '')}${statusPill}${attachmentsHtml}</div>
+                ${cancelToggle}${tagToggle}
+            </div>
+            ${!mine ? `<div class="la-msg-tags-panel small mb-2" data-msg-idx="${idx}" style="display:none;"></div>` : ''}`;
         }).join('');
         messages.scrollTop = messages.scrollHeight;
         messages.querySelectorAll('.la-msg-cancel-toggle').forEach(btn => {
             btn.addEventListener('click', () => toggleLinkedinDraftCancelled(btn.dataset.readyDraftId, btn.dataset.cancelled !== '1'));
         });
+        messages.querySelectorAll('.la-msg-tag-toggle').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panel = messages.querySelector('.la-msg-tags-panel[data-msg-idx="' + btn.dataset.msgIdx + '"]');
+                toggleContactTagsPanel(threadId, panel);
+            });
+        });
     } catch (err) {
         messages.innerHTML = '<div class="text-danger small">Failed to load: ' + escapeHtml(err.message) + '</div>';
     }
+}
+
+/** Clears the composer's text/file/status back to empty — called on every contact switch so a file picked for one thread never accidentally gets sent into another. */
+function resetLinkedinComposer() {
+    linkedinComposerSelectedFile = null;
+    const textInput = document.getElementById('linkedinComposerTextInput');
+    if (textInput) textInput.value = '';
+    const fileInput = document.getElementById('linkedinComposerFileInput');
+    if (fileInput) fileInput.value = '';
+    const status = document.getElementById('linkedinComposerStatus');
+    if (status) { status.textContent = ''; status.className = 'small mt-1'; }
+    renderLinkedinComposerAttachmentPreview();
+}
+
+function renderLinkedinComposerAttachmentPreview() {
+    const preview = document.getElementById('linkedinComposerAttachmentPreview');
+    if (!linkedinComposerSelectedFile) {
+        preview.classList.add('d-none');
+        preview.innerHTML = '';
+        return;
+    }
+    preview.classList.remove('d-none');
+    preview.innerHTML = `<i class="bi bi-paperclip"></i> <span class="text-truncate">${escapeHtml(linkedinComposerSelectedFile.name)}</span>
+        <button type="button" class="la-composer-remove-attachment" title="Remove attachment">&times;</button>`;
+    preview.querySelector('.la-composer-remove-attachment').addEventListener('click', () => {
+        linkedinComposerSelectedFile = null;
+        document.getElementById('linkedinComposerFileInput').value = '';
+        renderLinkedinComposerAttachmentPreview();
+    });
+}
+
+/** Max attachment size the backend/extension will accept — see LinkedinChatSendService.MAX_ATTACHMENT_BYTES. */
+const LINKEDIN_COMPOSER_MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+
+/** Reads the file picked from linkedinComposerFileInput into base64 and stages it for send — mirrors how the MCP chat_send_message tool's caller is expected to supply attachments, just sourced from a local file picker instead. */
+function pickLinkedinComposerFile(file) {
+    if (!file) return;
+    if (file.size > LINKEDIN_COMPOSER_MAX_ATTACHMENT_BYTES) {
+        const status = document.getElementById('linkedinComposerStatus');
+        status.textContent = 'File exceeds the 15MB attachment limit.';
+        status.className = 'small mt-1 text-danger';
+        return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+        linkedinComposerSelectedFile = {
+            name: file.name,
+            contentType: file.type || 'application/octet-stream',
+            dataBase64: String(reader.result).split(',')[1] || ''
+        };
+        renderLinkedinComposerAttachmentPreview();
+    };
+    reader.readAsDataURL(file);
+}
+
+/** Sends whatever text/attachment is currently staged in the composer via sendLinkedinChatMessage (the web-side counterpart to chat_send_message), then reloads the thread so the new message/attachment shows up immediately. */
+async function sendFromLinkedinComposer() {
+    if (!linkedinSelectedThreadId) return;
+    const textInput = document.getElementById('linkedinComposerTextInput');
+    const sendBtn = document.getElementById('linkedinComposerSendBtn');
+    const status = document.getElementById('linkedinComposerStatus');
+    const text = textInput.value.trim();
+    const attachments = linkedinComposerSelectedFile ? [linkedinComposerSelectedFile] : [];
+    if (!text && attachments.length === 0) return;
+    sendBtn.disabled = true;
+    status.textContent = 'Sending...';
+    status.className = 'small mt-1 text-muted';
+    try {
+        const result = await sendLinkedinChatMessage(linkedinSelectedThreadId, text, attachments);
+        if (result.sent) {
+            resetLinkedinComposer();
+            await selectLinkedinContact(linkedinSelectedThreadId);
+        } else {
+            status.textContent = 'Not sent: ' + (result.error || 'unknown error');
+            status.className = 'small mt-1 text-danger';
+        }
+    } catch (err) {
+        status.textContent = 'Failed: ' + err.message;
+        status.className = 'small mt-1 text-danger';
+    } finally {
+        sendBtn.disabled = false;
+    }
+}
+
+/** Wires the composer footer's controls once at page load — selectLinkedinContact only shows/resets the footer, it never re-attaches these listeners. */
+function initLinkedinComposer() {
+    const attachBtn = document.getElementById('linkedinComposerAttachBtn');
+    const fileInput = document.getElementById('linkedinComposerFileInput');
+    const sendBtn = document.getElementById('linkedinComposerSendBtn');
+    const textInput = document.getElementById('linkedinComposerTextInput');
+    if (!attachBtn || !fileInput || !sendBtn || !textInput) return;
+    attachBtn.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', () => pickLinkedinComposerFile(fileInput.files[0]));
+    sendBtn.addEventListener('click', sendFromLinkedinComposer);
+    textInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') sendFromLinkedinComposer();
+    });
 }
 
 /** "Cancel"/"Uncancel" toggle on a still-DRAFT message bubble in the Recent-activity chat pane — see setLinkedinDraftCancelled. Reloads the thread on success so the pill/toggle reflect the new state. */
@@ -1351,6 +1467,8 @@ async function deleteLinkedinContact(threadId) {
             linkedinSelectedThreadId = null;
             document.getElementById('linkedinChatHeader').textContent = 'Select a contact';
             document.getElementById('linkedinChatMessages').innerHTML = '';
+            resetLinkedinComposer();
+            document.getElementById('linkedinChatComposer').classList.add('d-none');
         }
         await loadLinkedinContacts();
     } catch (err) {
@@ -1358,17 +1476,24 @@ async function deleteLinkedinContact(threadId) {
     }
 }
 
-let linkedinTagsOpenThreadId = null;
+let linkedinTagsOpenPanel = null;
 
-/** Toggles the manually-curated key:value classification panel open/closed for one contact's pill. */
+/** Toggles the manually-curated key:value classification panel open/closed for one of the persona's message
+ * bubbles. Classification is thread-scoped (see LinkedinContactClassification), so every one of "their"
+ * bubbles edits the same underlying data — tracked by panel element (not threadId) since several bubbles
+ * from the same thread can each carry their own toggle. */
 async function toggleContactTagsPanel(threadId, panelEl) {
-    if (linkedinTagsOpenThreadId === threadId) {
-        linkedinTagsOpenThreadId = null;
+    if (linkedinTagsOpenPanel === panelEl) {
+        linkedinTagsOpenPanel = null;
         panelEl.style.display = 'none';
         panelEl.innerHTML = '';
         return;
     }
-    linkedinTagsOpenThreadId = threadId;
+    if (linkedinTagsOpenPanel) {
+        linkedinTagsOpenPanel.style.display = 'none';
+        linkedinTagsOpenPanel.innerHTML = '';
+    }
+    linkedinTagsOpenPanel = panelEl;
     panelEl.style.display = '';
     panelEl.innerHTML = '<div class="text-muted">Loading...</div>';
     await renderContactTagsPanel(threadId, panelEl);
@@ -1446,19 +1571,14 @@ async function startContactSummarize(threadId) {
     await loadLinkedinContacts();
 }
 
-/** Polls until the summarize job finishes (or fails), then reloads the pill list so the widget shows its final state. */
+/** Polls until the summarize job finishes (or fails), then reloads the pill list so the widget shows its final state. Uses the shared task-registry poller (api.js's pollUntilDone, via pollLinkedinContactSummary). */
 async function pollContactSummary(threadId) {
     try {
-        const data = await getLinkedinContactSummaryStatus(threadId);
-        if (data.queued) {
-            setTimeout(() => pollContactSummary(threadId), 2000);
-            return;
-        }
-        await loadLinkedinContacts();
+        await pollLinkedinContactSummary(threadId);
     } catch (err) {
         console.error('[profile] linkedin contact summary poll failed', err);
-        setTimeout(() => pollContactSummary(threadId), 2000);
     }
+    await loadLinkedinContacts();
 }
 
 /** Toggles the editable summary panel open/closed for one contact's pill — same open/close idiom as toggleContactTagsPanel. */
@@ -1550,3 +1670,4 @@ function subscribeLinkedinAgentStream() {
 loadLinkedinContacts();
 subscribeLinkedinAgentStream();
 initLinkedinAutoSendDelay();
+initLinkedinComposer();

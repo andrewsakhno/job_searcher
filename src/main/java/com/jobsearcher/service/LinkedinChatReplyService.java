@@ -203,14 +203,20 @@ public class LinkedinChatReplyService {
     /**
      * Same as {@link #enqueue(List, String, String, String, String, String, String)}, plus two flags
      * only the backend itself sets (never the extension's own {@code /reply} body beyond {@code
-     * unattended}):
+     * liveAnswerBox}):
      * <ul>
-     * <li>{@code unattended} — true only for the Chrome extension's Auto-Check inbox scan
-     * ({@code background.js#runLinkedinCheck}), run while the candidate isn't expected to be at the
-     * laptop to resolve a low-confidence result live in the side panel's proposed-answer box. When
-     * this comes back {@code confident=false}, {@link #doRunGenerate} records a {@link LinkedinReadyDraft}
-     * question (see {@link LinkedinReadyDraft#isNeedsAnswer()}) and pushes to Android instead of just
-     * dropping the result, which is what happens for every other, attended, caller.</li>
+     * <li>{@code liveAnswerBox} — true only for the Chrome extension's manual Start/Suggest-reply and
+     * proposed-answer-submit calls ({@code sidepanel.js#draftLinkedinReply}), where the side panel is
+     * known to be open and already renders a {@code confident=false} result live via its own proposed-
+     * answer box. Every other caller — the managed-continuation and current-user background watches
+     * ({@code background.js#checkManagedContinuation}/{@code checkCurrentUserConversation}), which fire
+     * whenever a tracked tab is merely open/focused with no guarantee anyone is actually looking at the
+     * side panel, and the Auto-Check inbox scan, which runs with nobody expected at the laptop at all —
+     * has no live UI watching for this specific result. When a {@code liveAnswerBox=false} (or absent)
+     * call comes back {@code confident=false}, {@link #doRunGenerate} records a {@link LinkedinReadyDraft}
+     * question (see {@link LinkedinReadyDraft#isNeedsAnswer()}) and pushes to Android instead of relying
+     * solely on {@link LinkedinAgentStatusService}'s SSE broadcast, which drops silently if nobody's
+     * subscribed at that exact moment.</li>
      * <li>{@code resolvesDraftId} — set only by the Android/webapp "answer a question" endpoint
      * (see {@link com.jobsearcher.web.ExtensionApiController}), re-drafting with the candidate's own
      * answer as {@code candidateAnswer} (always confident). Tells {@link #recordReadyDraftAndNotify}
@@ -223,7 +229,7 @@ public class LinkedinChatReplyService {
      * is busy, never used for drafting.
      */
     public String enqueue(List<Map<String, String>> messages, String instructions, String candidateAnswer, String name,
-                           String threadId, String threadUrl, String folder, boolean unattended, Long resolvesDraftId,
+                           String threadId, String threadUrl, String folder, boolean liveAnswerBox, Long resolvesDraftId,
                            String source) {
         Map<String, String> payload = new HashMap<>();
         try {
@@ -250,8 +256,8 @@ public class LinkedinChatReplyService {
         if (folder != null && !folder.isBlank()) {
             payload.put("folder", folder);
         }
-        if (unattended) {
-            payload.put("unattended", "true");
+        if (liveAnswerBox) {
+            payload.put("liveAnswerBox", "true");
         }
         if (resolvesDraftId != null) {
             payload.put("resolvesDraftId", String.valueOf(resolvesDraftId));
@@ -355,7 +361,7 @@ public class LinkedinChatReplyService {
         boolean confident = Boolean.TRUE.equals(parsed.get("confident"));
         agentStatusService.publish(confident ? "drafted" : "needs-input", payload.get("threadId"), payload.get("contactName"),
                 confident ? String.valueOf(parsed.getOrDefault("reply", "")) : String.valueOf(parsed.getOrDefault("interpretation", "")));
-        if (!confident && "true".equals(payload.get("unattended"))) {
+        if (!confident && !"true".equals(payload.get("liveAnswerBox"))) {
             recordPendingQuestion(payload, parsed, botLog.getId());
         } else {
             recordReadyDraftAndNotify(payload, parsed, botLog.getId());
@@ -426,11 +432,12 @@ public class LinkedinChatReplyService {
     }
 
     /**
-     * The unattended (Auto-Check) path came back {@code confident=false} — rather than silently
-     * dropping the result (every other, attended, caller relies on the side panel's own live
-     * proposed-answer box instead), persist a {@link LinkedinReadyDraft} question and push it to
-     * Android so the candidate can answer from their phone. A blank {@code interpretation} means the
-     * model gave nothing actionable to show, so there's nothing worth surfacing.
+     * A caller with no live side panel watching for this specific result (background watches, Auto-
+     * Check) came back {@code confident=false} — rather than relying solely on {@link
+     * LinkedinAgentStatusService}'s SSE broadcast, which drops silently if nobody's subscribed at that
+     * exact moment, persist a {@link LinkedinReadyDraft} question and push it to Android so the
+     * candidate can answer from their phone. A blank {@code interpretation} means the model gave
+     * nothing actionable to show, so there's nothing worth surfacing.
      */
     private void recordPendingQuestion(Map<String, String> payload, Map<String, Object> parsed, Long botLogId) {
         Object interpretationObj = parsed.get("interpretation");
