@@ -134,7 +134,9 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
 
             translated = false;
             if (post.text != null && !post.text.isEmpty()) {
-                flHeader.addView(makeTranslatePill(ctx, post.id, post.text));
+                ImageView translateIcon = makeTranslatePill(ctx, post.id, post.text);
+                flHeader.addView(translateIcon);
+                restoreCachedTranslation(ctx, translateIcon, post.id);
             }
 
             tvText.setText(post.text);
@@ -235,6 +237,30 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
 
             iv.setOnClickListener(v -> toggleTranslate(ctx, iv, postId, text));
             return iv;
+        }
+
+        /** Re-applies a previously saved translation on rebind (list refresh/scroll recycling), so a
+         *  pill the user already translated doesn't silently revert to the original text. */
+        private void restoreCachedTranslation(Context ctx, ImageView iv, long postId) {
+            String targetTag = TranslateLanguage.fromLanguageTag(Locale.getDefault().getLanguage());
+            if (targetTag == null) {
+                targetTag = TranslateLanguage.ENGLISH;
+            }
+            final String target = targetTag;
+            executor.execute(() -> {
+                FacebookPostTranslationEntity cached = translationDao.find(postId);
+                boolean hit = cached != null && target.equals(cached.targetLang);
+                if (!hit) return;
+                iv.post(() -> {
+                    int position = getBindingAdapterPosition();
+                    if (position == RecyclerView.NO_POSITION) return;
+                    FacebookPostEntity current = getItem(position);
+                    if (current == null || current.id != postId) return;
+                    tvText.setText(cached.translatedText);
+                    translated = true;
+                    setPillActive(iv, true);
+                });
+            });
         }
 
         /** Toggles the pill body between the original text and a translation, swapped in place. */

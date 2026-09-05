@@ -21,15 +21,17 @@
         android:orientation="horizontal"
         android:gravity="center_vertical">
 
-        <CheckBox
-            android:id="@+id/cb_hide_applied_deleted"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/hide_applied_deleted"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp"/>
+        <ImageView
+            android:id="@+id/iv_hide_applied_deleted"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginStart="8dp"
+            android:padding="3dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:src="@drawable/ic_visibility_off"
+            android:contentDescription="@string/hide_applied_deleted"
+            android:clickable="true"
+            android:focusable="true"/>
 
         <TextView
             android:id="@+id/tv_vacancy_count"
@@ -39,6 +41,51 @@
             android:gravity="end"
             android:paddingEnd="12dp"
             android:textColor="?attr/colorOnSurfaceVariant"/>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/vector_score_min_label"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:paddingEnd="4dp"/>
+
+        <TextView
+            android:id="@+id/btn_vector_score_min_minus"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/vector_score_min_decrease"
+            android:text="@string/vector_score_min_minus_symbol"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textSize="18sp"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"/>
+
+        <EditText
+            android:id="@+id/et_vector_score_min"
+            android:layout_width="48dp"
+            android:layout_height="wrap_content"
+            android:inputType="number"
+            android:maxLength="3"
+            android:gravity="center"
+            android:hint="@string/vector_score_min_off"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"/>
+
+        <TextView
+            android:id="@+id/btn_vector_score_min_plus"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginEnd="8dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/vector_score_min_increase"
+            android:text="@string/vector_score_min_plus_symbol"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textSize="18sp"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"/>
 
     </LinearLayout>
 

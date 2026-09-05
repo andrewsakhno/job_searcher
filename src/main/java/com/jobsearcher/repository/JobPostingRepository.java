@@ -310,4 +310,20 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
             ORDER BY j.cvMatchVectorComputedAt ASC NULLS FIRST
             """)
     List<JobPosting> findStaleVectorMatchScores(@Param("version") int version, Pageable pageable);
+
+    /**
+     * Batch for {@code VectorMatchBackfillScheduler}: jobs never vector-matched, or whose last attempt
+     * ended in {@code VectorMatchService.NotComputable} (score still null but {@code
+     * cv_match_vector_computed_at} stamped) longer ago than {@code retryBefore} — so a permanently
+     * uncomputable job (no skills, no candidate profile, ...) isn't retried every sweep, but a
+     * transient failure (e.g. a config fixed later) eventually gets another attempt. Never-attempted
+     * rows (computed_at IS NULL) sort first, then most recently discovered.
+     */
+    @Query("""
+            SELECT j FROM JobPosting j
+            WHERE j.cvMatchVectorScore IS NULL
+              AND (j.cvMatchVectorComputedAt IS NULL OR j.cvMatchVectorComputedAt < :retryBefore)
+            ORDER BY j.cvMatchVectorComputedAt ASC NULLS FIRST, j.discoveredAt DESC
+            """)
+    List<JobPosting> findUnscoredForVectorMatch(@Param("retryBefore") LocalDateTime retryBefore, Pageable pageable);
 }

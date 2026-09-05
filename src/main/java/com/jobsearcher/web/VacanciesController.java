@@ -14,6 +14,7 @@ import com.jobsearcher.service.CvMatchService;
 import com.jobsearcher.service.PreferredMatchService;
 import com.jobsearcher.service.RateLimiterService;
 import com.jobsearcher.service.VacancyDeviationService;
+import com.jobsearcher.service.VacancyFacetCacheService;
 import com.jobsearcher.service.VacancySpecService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -46,11 +47,13 @@ public class VacanciesController {
 
     private static final String PROP_ACTIVE_FILTER = "active_vacancies_filter";
     private static final String PROP_HIDE_APPLIED_DELETED = "hide_applied_deleted";
+    private static final String PROP_MIN_VECTOR_SCORE = "vector_score_min_filter";
 
     private final JobPostingManager jobPostingManager;
     private final AppliedVacancyManager appliedVacancyManager;
     private final JsPropertyManager jsPropertyManager;
     private final VacancySpecService specService;
+    private final VacancyFacetCacheService facetCacheService;
     private final FilterStateManager filterStateManager;
     private final VacanciesColumnsConfig columnsConfig;
     private final CvMatchService cvMatchService;
@@ -66,6 +69,7 @@ public class VacanciesController {
                                AppliedVacancyManager appliedVacancyManager,
                                JsPropertyManager jsPropertyManager,
                                VacancySpecService specService,
+                               VacancyFacetCacheService facetCacheService,
                                FilterStateManager filterStateManager,
                                VacanciesColumnsConfig columnsConfig,
                                CvMatchService cvMatchService,
@@ -79,6 +83,7 @@ public class VacanciesController {
         this.appliedVacancyManager = appliedVacancyManager;
         this.jsPropertyManager = jsPropertyManager;
         this.specService = specService;
+        this.facetCacheService = facetCacheService;
         this.filterStateManager = filterStateManager;
         this.columnsConfig = columnsConfig;
         this.cvMatchService = cvMatchService;
@@ -109,6 +114,24 @@ public class VacanciesController {
 
     private Specification<JobPosting> applyHideAppliedDeleted(Specification<JobPosting> spec, boolean hideAppliedDeleted) {
         return hideAppliedDeleted ? spec.and(specService.hideAppliedAndDismissed()) : spec;
+    }
+
+    /**
+     * The "Showing N of M vacancies" min vector-score filter — a single global threshold (not a
+     * per-column filter, so it lives as a {@code JsProperty} like {@link #PROP_HIDE_APPLIED_DELETED}
+     * rather than in {@code FilterStateManager}) persisted from the numeric stepper next to the
+     * vacancy count. Blank/unparseable stored values mean "no filter".
+     */
+    private Integer getMinVectorScoreFilter() {
+        return jsPropertyManager.findById(PROP_MIN_VECTOR_SCORE)
+                .map(JsProperty::getValue)
+                .filter(v -> v != null && !v.isBlank())
+                .map(v -> { try { return Integer.parseInt(v.trim()); } catch (NumberFormatException e) { return null; } })
+                .orElse(null);
+    }
+
+    private Specification<JobPosting> applyMinVectorScore(Specification<JobPosting> spec, Integer minVectorScore) {
+        return minVectorScore != null ? spec.and(specService.minVectorScore(minVectorScore)) : spec;
     }
 
     private record CvMatchQueueInfo(Set<String> queuedJobIds, Map<String, String> tooltips) {}
@@ -297,24 +320,26 @@ public class VacanciesController {
                 selectedTitleFilters, selectedSkills, selectedSources, selectedSubSources, selectedActions, all);
 
         boolean hideAppliedDeleted = isHideAppliedDeletedEnabled();
+        Integer minVectorScore = getMinVectorScoreFilter();
+        Specification<JobPosting> spec = applyMinVectorScore(applyHideAppliedDeleted(rs.spec(), hideAppliedDeleted), minVectorScore);
         Pageable pageable = PageRequest.of(page, 20, rs.sort());
-        var jobPage = jobPostingManager.findAll(applyHideAppliedDeleted(rs.spec(), hideAppliedDeleted), pageable);
+        var jobPage = jobPostingManager.findAll(spec, pageable);
 
         log.debug("[vacancies] repo: page={}/{}", jobPage.getNumberOfElements(), jobPage.getTotalElements());
 
-        List<String> allLocations = jobPostingManager.findDistinctLocations(keyword).stream()
+        List<String> allLocations = facetCacheService.distinctLocations(keyword).stream()
                 .sorted(String.CASE_INSENSITIVE_ORDER).toList();
-        List<String> allCompanies = jobPostingManager.findDistinctCompanies(keyword).stream()
+        List<String> allCompanies = facetCacheService.distinctCompanies(keyword).stream()
                 .sorted(String.CASE_INSENSITIVE_ORDER).toList();
         List<String> allSources = Stream.concat(
-                        jobPostingManager.findDistinctSources(keyword).stream(),
+                        facetCacheService.distinctSources(keyword).stream(),
                         allScraperNames.stream())
                 .distinct()
                 .sorted(String.CASE_INSENSITIVE_ORDER).toList();
 
-        List<String> allSkillsSorted = jobPostingManager.findDistinctSkills(keyword).stream()
+        List<String> allSkillsSorted = facetCacheService.distinctSkills(keyword).stream()
                 .sorted(String.CASE_INSENSITIVE_ORDER).toList();
-        List<String> allSubSources = jobPostingManager.findDistinctSubSources(keyword).stream()
+        List<String> allSubSources = facetCacheService.distinctSubSources(keyword).stream()
                 .sorted(String.CASE_INSENSITIVE_ORDER).toList();
 
         model.addAttribute("jobs", jobPage);
@@ -378,6 +403,7 @@ public class VacanciesController {
                 .map(v -> { try { int i = Integer.parseInt(v); return i > 0 ? i : 10; } catch (Exception e) { return 10; } })
                 .orElse(10);
         model.addAttribute("compactDays", compactDays);
+        model.addAttribute("minVectorScoreFilter", minVectorScore);
 
         return "vacancies";
     }
@@ -412,11 +438,14 @@ public class VacanciesController {
         }
 
         boolean hideAppliedDeleted = isHideAppliedDeletedEnabled();
+        Integer minVectorScore = getMinVectorScoreFilter();
         Page<JobPosting> jobPage;
         ResolvedSpec rs = null;
         if (noFilters) {
             Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
-            jobPage = jobPostingManager.findAll(applyHideAppliedDeleted(specService.build(keyword), hideAppliedDeleted), pageable);
+            Specification<JobPosting> spec = applyMinVectorScore(
+                    applyHideAppliedDeleted(specService.build(keyword), hideAppliedDeleted), minVectorScore);
+            jobPage = jobPostingManager.findAll(spec, pageable);
         } else {
             FilterStateManager.AllFilterStates all = filterStateManager.loadAll();
             List<String> selectedLocations    = resolveFilter(locations, all.locationsValues());
@@ -432,7 +461,9 @@ public class VacanciesController {
             rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
                     selectedTitleFilters, selectedSkills, selectedSources, selectedSubSources, selectedActions, all);
             Pageable pageable = PageRequest.of(page, 20, rs.sort());
-            jobPage = jobPostingManager.findAll(applyHideAppliedDeleted(rs.spec(), hideAppliedDeleted), pageable);
+            Specification<JobPosting> spec = applyMinVectorScore(
+                    applyHideAppliedDeleted(rs.spec(), hideAppliedDeleted), minVectorScore);
+            jobPage = jobPostingManager.findAll(spec, pageable);
         }
 
         Set<String> preferredHighlightJobIds = (rs != null)

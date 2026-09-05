@@ -3,11 +3,20 @@ package com.jobsearcher.android.db.entity;
 import androidx.annotation.NonNull;
 import androidx.room.ColumnInfo;
 import androidx.room.Entity;
+import androidx.room.Index;
 import androidx.room.PrimaryKey;
 
 import java.util.Objects;
 
-@Entity(tableName = "vacancies")
+// Indices back the Vacancies-tab hot paths: discovered_at for the list's ORDER BY (first
+// activity's default sort), applied_at/dismissed for findAppliedCompaniesLower()/action filtering
+// (run on every apply/dismiss/mark), company for the "already applied to this company" pill lookup.
+@Entity(tableName = "vacancies", indices = {
+    @Index("discovered_at"),
+    @Index("applied_at"),
+    @Index("dismissed"),
+    @Index("company")
+})
 public class VacancyEntity {
 
     @PrimaryKey
@@ -69,6 +78,17 @@ public class VacancyEntity {
     @ColumnInfo(name = "cv_match_computed_at")
     public String cvMatchComputedAt;
 
+    /** VectorMatchService's free, LLM-generation-free % match — structural sibling of the cv_match_*
+     *  columns above (see VectorMatchController/VectorMatchService on the webapp). */
+    @ColumnInfo(name = "cv_match_vector_score")
+    public Integer cvMatchVectorScore;
+
+    @ColumnInfo(name = "cv_match_vector_missing_skills")
+    public String cvMatchVectorMissingSkills;   // newline-separated
+
+    @ColumnInfo(name = "cv_match_vector_computed_at")
+    public String cvMatchVectorComputedAt;
+
     public Boolean marked;
 
     @ColumnInfo(name = "marked_at")
@@ -81,11 +101,13 @@ public class VacancyEntity {
     @ColumnInfo(name = "has_generated_cv")
     public Boolean hasGeneratedCv;
 
-    /** Locally-cached bytes of the tailored-CV PDF, fetched on demand so a re-download needs no
-     *  network. Deliberately excluded from equals()/hashCode() below: it is a local-only cache and
-     *  must never trigger a VacancyAdapter DiffUtil row re-render. */
-    @ColumnInfo(name = "pdf_bytes")
-    public byte[] pdfBytes;
+    /** Set by a sync when the webapp no longer has this job_id (compacted or pruned from
+     *  activeJobIds) — the row is kept locally and shown with a "no longer available" styling
+     *  instead of being deleted outright, so a pill the user was just looking at doesn't vanish
+     *  mid-session. Cleared automatically if the same job_id ever reappears in a later sync
+     *  (upsertAll REPLACEs the row with a fresh entity that has this null). */
+    @ColumnInfo(name = "removed_remotely")
+    public Boolean removedRemotely;
 
     /** Full field-value equality — lets VacancyAdapter's DiffUtil tell a genuinely changed row
      *  apart from an unchanged one it just needs to reposition (see VacancyAdapter.setItems). */
@@ -117,10 +139,14 @@ public class VacancyEntity {
             && Objects.equals(cvMatchMatches, that.cvMatchMatches)
             && Objects.equals(cvMatchDifferences, that.cvMatchDifferences)
             && Objects.equals(cvMatchComputedAt, that.cvMatchComputedAt)
+            && Objects.equals(cvMatchVectorScore, that.cvMatchVectorScore)
+            && Objects.equals(cvMatchVectorMissingSkills, that.cvMatchVectorMissingSkills)
+            && Objects.equals(cvMatchVectorComputedAt, that.cvMatchVectorComputedAt)
             && Objects.equals(marked, that.marked)
             && Objects.equals(markedAt, that.markedAt)
             && Objects.equals(pendingMarkedAt, that.pendingMarkedAt)
-            && Objects.equals(hasGeneratedCv, that.hasGeneratedCv);
+            && Objects.equals(hasGeneratedCv, that.hasGeneratedCv)
+            && Objects.equals(removedRemotely, that.removedRemotely);
     }
 
     @Override
@@ -128,7 +154,8 @@ public class VacancyEntity {
         return Objects.hash(jobId, title, company, locations, url, source, subSource, salary, skills,
             discoveredAt, appliedAt, dismissed, recruiter, lastModifiedAt, duplicateOf,
             postedAtLabel, pendingAppliedAt, pendingDismiss, pendingRecruiter, cvMatchScore,
-            cvMatchMatches, cvMatchDifferences, cvMatchComputedAt, marked, markedAt,
-            pendingMarkedAt, hasGeneratedCv);
+            cvMatchMatches, cvMatchDifferences, cvMatchComputedAt, cvMatchVectorScore,
+            cvMatchVectorMissingSkills, cvMatchVectorComputedAt, marked, markedAt,
+            pendingMarkedAt, hasGeneratedCv, removedRemotely);
     }
 }

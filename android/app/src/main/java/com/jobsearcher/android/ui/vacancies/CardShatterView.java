@@ -23,7 +23,7 @@ class CardShatterView extends View {
 
     private static final int COLS = 6;
     private static final int ROWS = 5;
-    private static final long DURATION_MS = 700;
+    static final long DURATION_MS = 700;
 
     private final Bitmap bitmap;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);

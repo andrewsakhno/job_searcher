@@ -529,6 +529,9 @@ public class SyncService {
         dto.setCvMatchMatches(j.getCvMatchMatches());
         dto.setCvMatchDifferences(j.getCvMatchDifferences());
         dto.setCvMatchComputedAt(j.getCvMatchComputedAt() != null ? formatDateTime(j.getCvMatchComputedAt()) : null);
+        dto.setCvMatchVectorScore(j.getCvMatchVectorScore());
+        dto.setCvMatchVectorMissingSkills(j.getCvMatchVectorMissingSkills());
+        dto.setCvMatchVectorComputedAt(j.getCvMatchVectorComputedAt() != null ? formatDateTime(j.getCvMatchVectorComputedAt()) : null);
         dto.setMarked(j.isMarked());
         dto.setMarkedAt(j.getMarkedAt() != null ? formatDateTime(j.getMarkedAt()) : null);
         return dto;

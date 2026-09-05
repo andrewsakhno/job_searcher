@@ -1,6 +1,6 @@
 // Filters logic — DB-backed, no URL params for companies/locations/titles/skills
 
-import { getFilterState, addFilterValue, removeFilterValue, clearFilterState, apiFetch, lookupSkill, markSkillNotSkill } from './api.js';
+import { getFilterState, addFilterValue, removeFilterValue, clearFilterState, apiFetch, markSkillNotSkill } from './api.js';
 
 // ---- Shared helpers ----
 
@@ -85,14 +85,22 @@ export function initSkillsFilter() {
     });
 
     document.addEventListener('click', (e) => {
-        if (e.target.classList.contains('clickable-skill')) {
-            const skill = e.target.dataset.skill;
-            const sl = skill.toLowerCase();
-            const displaySkill = sl.endsWith(':nth') ? skill.slice(0, -4) : skill;
-            showCellModal('skill', displaySkill,
-                () => addAndRefresh('skills', skill, true,  'skillsFilterPopup', 'skillsFilterPills'),
-                () => addAndRefresh('skills', skill, false, 'skillsFilterPopup', 'skillsFilterPills')
-            );
+        const includeBtn = e.target.closest('.skill-include-btn');
+        if (includeBtn) {
+            const skill = includeBtn.dataset.skill;
+            if (skill?.trim()) addAndRefresh('skills', skill, true, 'skillsFilterPopup', 'skillsFilterPills');
+            return;
+        }
+        const excludeBtn = e.target.closest('.skill-exclude-btn');
+        if (excludeBtn) {
+            const skill = excludeBtn.dataset.skill;
+            if (skill?.trim()) addAndRefresh('skills', skill, false, 'skillsFilterPopup', 'skillsFilterPills');
+            return;
+        }
+        const notSkillBtn = e.target.closest('.skill-notskill-btn');
+        if (notSkillBtn) {
+            const skill = notSkillBtn.dataset.skill;
+            if (skill?.trim()) markSkillNotSkill(skill);
         }
     });
 }
@@ -103,15 +111,17 @@ export function initCompaniesFilter() {
     loadFilterPills('companies', 'companiesFilterPopup', 'companiesFilterPills');
 
     document.addEventListener('click', (e) => {
-        if (e.target.closest('.deviation-btn')) return;
-        const td = e.target.closest('.clickable-company');
-        if (!td) return;
-        const company = td.dataset.company;
-        if (!company?.trim()) return;
-        showCellModal('company', company,
-            () => addAndRefresh('companies', company, true,  'companiesFilterPopup', 'companiesFilterPills'),
-            () => addAndRefresh('companies', company, false, 'companiesFilterPopup', 'companiesFilterPills')
-        );
+        const includeBtn = e.target.closest('.company-include-btn');
+        if (includeBtn) {
+            const company = includeBtn.dataset.company;
+            if (company?.trim()) addAndRefresh('companies', company, true, 'companiesFilterPopup', 'companiesFilterPills');
+            return;
+        }
+        const excludeBtn = e.target.closest('.company-exclude-btn');
+        if (excludeBtn) {
+            const company = excludeBtn.dataset.company;
+            if (company?.trim()) addAndRefresh('companies', company, false, 'companiesFilterPopup', 'companiesFilterPills');
+        }
     });
 
     document.getElementById('clearCompaniesFilterBtn')?.addEventListener('click', () => {
@@ -125,14 +135,17 @@ export function initLocationsFilter() {
     loadFilterPills('locations', 'locationsFilterPopup', 'locationsFilterPills');
 
     document.addEventListener('click', (e) => {
-        const td = e.target.closest('.clickable-location');
-        if (!td) return;
-        const location = td.dataset.location;
-        if (!location?.trim()) return;
-        showCellModal('location', location,
-            () => addAndRefresh('locations', location, true,  'locationsFilterPopup', 'locationsFilterPills'),
-            () => addAndRefresh('locations', location, false, 'locationsFilterPopup', 'locationsFilterPills')
-        );
+        const includeBtn = e.target.closest('.location-include-btn');
+        if (includeBtn) {
+            const location = includeBtn.dataset.location;
+            if (location?.trim()) addAndRefresh('locations', location, true, 'locationsFilterPopup', 'locationsFilterPills');
+            return;
+        }
+        const excludeBtn = e.target.closest('.location-exclude-btn');
+        if (excludeBtn) {
+            const location = excludeBtn.dataset.location;
+            if (location?.trim()) addAndRefresh('locations', location, false, 'locationsFilterPopup', 'locationsFilterPills');
+        }
     });
 
     document.getElementById('clearLocationsFilterBtn')?.addEventListener('click', () => {
@@ -146,14 +159,17 @@ export function initTitlesFilter() {
     loadFilterPills('titles', 'titlesFilterPopup', 'titlesFilterPills');
 
     document.addEventListener('click', (e) => {
-        const btn = e.target.closest('.title-filter-btn');
-        if (!btn) return;
-        const title = btn.dataset.title;
-        if (!title) return;
-        showCellModal('title', title,
-            () => addAndRefresh('titles', title, true,  'titlesFilterPopup', 'titlesFilterPills'),
-            () => addAndRefresh('titles', title, false, 'titlesFilterPopup', 'titlesFilterPills')
-        );
+        const includeBtn = e.target.closest('.title-include-btn');
+        if (includeBtn) {
+            const title = includeBtn.dataset.title;
+            if (title?.trim()) addAndRefresh('titles', title, true, 'titlesFilterPopup', 'titlesFilterPills');
+            return;
+        }
+        const excludeBtn = e.target.closest('.title-exclude-btn');
+        if (excludeBtn) {
+            const title = excludeBtn.dataset.title;
+            if (title?.trim()) addAndRefresh('titles', title, false, 'titlesFilterPopup', 'titlesFilterPills');
+        }
     });
 
     document.getElementById('clearTitlesFilterBtn')?.addEventListener('click', () => {
@@ -402,7 +418,7 @@ export function initColumnFilters() {
     });
 }
 
-// ---- Cell modal (shared by skills, company, location) ----
+// ---- Cell modal (used by sub-source) ----
 
 export function showCellModal(type, value, onInclude, onExclude) {
     document.getElementById('skillModalHeader').textContent = type + ': ' + value;
@@ -423,25 +439,7 @@ export function showCellModal(type, value, onInclude, onExclude) {
     const notSkillBtn = document.getElementById('skillModalNotSkill');
     const newNotSkillBtn = notSkillBtn.cloneNode(true);
     notSkillBtn.replaceWith(newNotSkillBtn);
-    if (type === 'skill') {
-        newNotSkillBtn.style.display = '';
-        newNotSkillBtn.disabled = true;
-        newNotSkillBtn.textContent = 'Not a skill';
-        lookupSkill(value).then(({exists, notSkill}) => {
-            if (exists && !notSkill) {
-                newNotSkillBtn.disabled = false;
-            } else if (notSkill) {
-                newNotSkillBtn.textContent = 'Already marked';
-            }
-        });
-        newNotSkillBtn.addEventListener('click', async () => {
-            newNotSkillBtn.disabled = true;
-            await markSkillNotSkill(value);
-            closeSkillModal();
-        });
-    } else {
-        newNotSkillBtn.style.display = 'none';
-    }
+    newNotSkillBtn.style.display = 'none';
 
     const backdrop = document.getElementById('skillModalBackdrop');
     const newBackdrop = backdrop.cloneNode(true);

@@ -9,10 +9,12 @@ import com.jobsearcher.manager.StagingJobManager;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.scraper.JobScraper;
-import com.jobsearcher.service.CvMatchService;
 import com.jobsearcher.service.JobSearchAgentService;
 import com.jobsearcher.service.PreferredMatchService;
 import com.jobsearcher.service.VacancySpecService;
+import com.jobsearcher.service.VectorMatchService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -31,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RequestMapping("/api/jobs")
 public class JobApiController {
 
+    private static final Logger log = LoggerFactory.getLogger(JobApiController.class);
     private static final DateTimeFormatter LAST_RUN_FMT = DateTimeFormatter.ofPattern("dd/MM-HH:mm");
     private static final String PARSE_SCORE_KEY = "parse_score_enabled";
 
@@ -43,7 +46,7 @@ public class JobApiController {
     private final JsPropertyManager jsPropertyManager;
     private final FilterStateManager filterStateManager;
     private final PreferredMatchService preferredMatchService;
-    private final CvMatchService cvMatchService;
+    private final VectorMatchService vectorMatchService;
     private final List<JobScraper> scrapers;
     private final AtomicBoolean searchInProgress = new AtomicBoolean(false);
 
@@ -56,7 +59,7 @@ public class JobApiController {
                             JsPropertyManager jsPropertyManager,
                             FilterStateManager filterStateManager,
                             PreferredMatchService preferredMatchService,
-                            CvMatchService cvMatchService,
+                            VectorMatchService vectorMatchService,
                             List<JobScraper> scrapers) {
         this.agentService = agentService;
         this.jobPostingManager = jobPostingManager;
@@ -67,7 +70,7 @@ public class JobApiController {
         this.jsPropertyManager = jsPropertyManager;
         this.filterStateManager = filterStateManager;
         this.preferredMatchService = preferredMatchService;
-        this.cvMatchService = cvMatchService;
+        this.vectorMatchService = vectorMatchService;
         this.scrapers = scrapers;
     }
 
@@ -97,14 +100,19 @@ public class JobApiController {
         return Map.of("running", searchInProgress.get());
     }
 
-    // If "parse score" is enabled, auto-queue CV-match scoring for every newly discovered
-    // vacancy that matches at least one preferred (Include) filter value.
+    // If "parse score" is enabled, auto-score every newly discovered vacancy that matches at least
+    // one preferred (Include) filter value via VectorMatchService's free, LLM-generation-free vector
+    // match (synchronous, cached embeddings only) instead of queuing CvMatchService's LLM-based match.
     private void autoEnqueueMatchingScore(List<JobPosting> newlySavedJobs) {
         if (newlySavedJobs.isEmpty() || !isParseScoreEnabled()) return;
         FilterStateManager.AllFilterStates preferredFilters = filterStateManager.loadAll();
         for (JobPosting job : newlySavedJobs) {
             if (preferredMatchService.matchesAnyPreferred(job, preferredFilters)) {
-                cvMatchService.enqueue(job.getJobId(), "webapp:JobApiController#autoEnqueueMatchingScore (new scraped vacancy matched a preferred filter, \"parse score\" auto-scoring)");
+                try {
+                    vectorMatchService.scoreJob(job.getJobId());
+                } catch (VectorMatchService.NotComputable e) {
+                    log.debug("autoEnqueueMatchingScore: skipping vector match for job {} ({})", job.getJobId(), e.getMessage());
+                }
             }
         }
     }

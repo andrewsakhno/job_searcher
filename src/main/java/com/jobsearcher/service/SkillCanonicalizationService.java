@@ -2,6 +2,7 @@ package com.jobsearcher.service;
 
 import com.jobsearcher.model.Skill;
 import com.jobsearcher.repository.SkillRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -51,6 +52,12 @@ public class SkillCanonicalizationService {
      * same never-seen-before skill converge on one DB row instead of racing duplicate inserts against
      * the {@code skills.name} unique constraint. Duplicate names within the same CSV collapse to one
      * entry.
+     *
+     * <p>{@code cache} only dedupes within one caller's batch: the scheduled search cycle and a
+     * manually triggered one each load their own snapshot and can still race each other inserting the
+     * same brand-new name. On that race the losing insert's {@link DataIntegrityViolationException} is
+     * swallowed and the row re-fetched by name, instead of propagating out and failing the whole
+     * caller's batch (was causing manual "Search Vacancies" to 500 after several minutes of work).
      */
     public List<Skill> resolveSkills(String csv, Map<String, Skill> cache) {
         if (csv == null || csv.isBlank()) return List.of();
@@ -62,12 +69,21 @@ public class SkillCanonicalizationService {
             String key = t.toLowerCase();
             Skill skill = cache.get(key);
             if (skill == null) {
-                skill = skillRepository.save(new Skill(t));
+                skill = insertOrFetch(t);
                 cache.put(key, skill);
             }
             if (seen.add(skill.getId())) out.add(skill);
         }
         return out;
+    }
+
+    private Skill insertOrFetch(String name) {
+        try {
+            return skillRepository.save(new Skill(name));
+        } catch (DataIntegrityViolationException e) {
+            return skillRepository.findByNameIgnoreCase(name)
+                    .orElseThrow(() -> e);
+        }
     }
 
     /**

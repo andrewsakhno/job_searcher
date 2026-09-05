@@ -24,6 +24,9 @@ public class VacancyDto {
     @SerializedName("cvMatchMatches")     public List<String> cvMatchMatches;
     @SerializedName("cvMatchDifferences") public List<String> cvMatchDifferences;
     @SerializedName("cvMatchComputedAt")  public String cvMatchComputedAt;
+    @SerializedName("cvMatchVectorScore")         public Integer cvMatchVectorScore;
+    @SerializedName("cvMatchVectorMissingSkills") public List<String> cvMatchVectorMissingSkills;
+    @SerializedName("cvMatchVectorComputedAt")    public String cvMatchVectorComputedAt;
     @SerializedName("marked")   public Boolean marked;
     @SerializedName("markedAt") public String markedAt;
 }

@@ -20,6 +20,8 @@ public interface VacancyDao {
     @Update
     void update(VacancyEntity vacancy);
 
+    // pdf_bytes lives in its own table now (VacancyPdfEntity/VacancyPdfDao) — SELECT * here no
+    // longer risks pulling a possibly-large cached-CV BLOB into every list/search load.
     @Query("SELECT * FROM vacancies WHERE " +
            "(:keyword = '' OR LOWER(title) LIKE '%' || LOWER(:keyword) || '%' " +
            "OR LOWER(company) LIKE '%' || LOWER(:keyword) || '%') " +
@@ -75,18 +77,22 @@ public interface VacancyDao {
     @Query("UPDATE vacancies SET has_generated_cv = 1 WHERE job_id IN (:jobIds)")
     void markGeneratedCv(List<String> jobIds);
 
-    @Query("SELECT pdf_bytes FROM vacancies WHERE job_id = :jobId")
-    byte[] getPdfBytes(String jobId);
-
-    @Query("UPDATE vacancies SET pdf_bytes = :bytes WHERE job_id = :jobId")
-    void updatePdfBytes(String jobId, byte[] bytes);
-
     @Query("SELECT job_id FROM vacancies")
     List<String> getAllJobIds();
 
     @Query("DELETE FROM vacancies")
     void deleteAll();
 
+    // Soft-delete: the webapp no longer has these job_ids, but the row stays so an already-shown
+    // pill doesn't just vanish — see VacancyEntity#removedRemotely and VacancyAdapter's styling.
+    @Query("UPDATE vacancies SET removed_remotely = 1 WHERE job_id IN (:jobIds)")
+    void markRemovedRemotely(List<String> jobIds);
+
+    @Query("SELECT job_id FROM vacancies WHERE removed_remotely = 1")
+    List<String> getRemovedRemotelyJobIds();
+
+    // Second-stage hard-delete: only called for job_ids already soft-deleted (removed_remotely = 1)
+    // by a previous sync that are still absent this sync too — see SyncManager#applyResponse.
     @Query("DELETE FROM vacancies WHERE job_id IN (:jobIds)")
     void deleteByJobIds(List<String> jobIds);
 }

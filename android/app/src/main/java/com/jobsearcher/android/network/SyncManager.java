@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import retrofit2.Response;
 import retrofit2.Retrofit;
@@ -66,6 +67,21 @@ public class SyncManager {
     private final SubnetScanner scanner;
     private final Executor executor = Executors.newSingleThreadExecutor();
     private SyncListener listener;
+
+    // MainActivity, SyncWorker's periodic tick, FcmService (on push), and each of the
+    // Fragments below all construct their own SyncManager with its own private executor — so
+    // nothing stops, say, a push-triggered sync and the periodic WorkManager tick from running
+    // syncNow() truly concurrently. Each full sync's applyResponse() commits its own
+    // filter_entries/vacancies transaction, and each commit fires a separate Room LiveData
+    // invalidation, forcing VacanciesFragment to redo its (synchronous, main-thread) filter+sort
+    // recompute() and adapter.setFilters()'s full notifyItemRangeChanged for every overlapping
+    // sync — observed as several seconds of dropped frames right after sync completes. A plain
+    // lock would only stop the *racing*, not the pile-up: queued callers would still each run a
+    // full sync back-to-back, so recompute() would still fire once per queued sync. This flag
+    // instead makes every SyncManager instance app-wide skip syncNow() outright while another is
+    // already in flight — that in-flight sync will pick up whatever the skipped caller wanted
+    // anyway, so nothing is lost, just coalesced into one recompute().
+    private static final AtomicBoolean SYNC_IN_PROGRESS = new AtomicBoolean(false);
 
     // Local row ids of the pending_kb_interviews sent in the request currently in flight — set by
     // buildRequest() and consumed right after a successful sync to delete exactly those rows (not a
@@ -95,6 +111,18 @@ public class SyncManager {
      * {@link SyncWorker} to drive the adaptive backoff.
      */
     public boolean syncNow() {
+        if (!SYNC_IN_PROGRESS.compareAndSet(false, true)) {
+            Log.d(TAG, "Sync already in progress on another SyncManager instance — skipping");
+            return true;
+        }
+        try {
+            return doSyncNow();
+        } finally {
+            SYNC_IN_PROGRESS.set(false);
+        }
+    }
+
+    private boolean doSyncNow() {
         notifyStatus(SyncStatus.SCANNING, localized().getString(R.string.sync_status_searching));
 
         String host = resolveHost();
@@ -151,12 +179,16 @@ public class SyncManager {
      * not be called on the main thread. Returns {@code true} only if the round-trip succeeded.
      */
     public boolean syncFacebookPostsOnly() {
+        notifyStatus(SyncStatus.SCANNING, localized().getString(R.string.sync_status_searching));
+
         String host = resolveHost();
         if (host == null) {
             prefs.setWebappHost(null);
+            notifyStatus(SyncStatus.ERROR_NO_WEBAPP, localized().getString(R.string.sync_status_not_found));
             return false;
         }
         prefs.setWebappHost(host);
+        notifyStatus(SyncStatus.SYNCING, localized().getString(R.string.sync_status_syncing_with, host));
 
         try {
             AppDatabase db = AppDatabase.get(context);
@@ -166,11 +198,19 @@ public class SyncManager {
             request.useful = db.facebookPostDao().findPendingUsefulIds();
             SyncApiService api = buildApi(host);
             Response<List<FacebookPostDto>> response = api.syncFacebookPosts(request).execute();
-            if (!response.isSuccessful() || response.body() == null) return false;
+            if (!response.isSuccessful() || response.body() == null) {
+                notifyStatus(SyncStatus.ERROR_SYNC_FAILED,
+                        localized().getString(R.string.sync_status_sync_failed_http, response.code()));
+                return false;
+            }
             applyFacebookPosts(db, response.body());
+            notifyStatus(SyncStatus.SUCCESS,
+                    localized().getString(R.string.sync_status_synced_at, formatSyncedAt(
+                            LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME))));
             return true;
         } catch (Exception e) {
             Log.e(TAG, "FB posts sync error", e);
+            notifyStatus(SyncStatus.ERROR_SYNC_FAILED, localized().getString(R.string.sync_status_sync_error, e.getMessage()));
             return false;
         }
     }
@@ -282,6 +322,9 @@ public class SyncManager {
             existing.cvMatchMatches = dto.cvMatchMatches != null ? String.join("\n", dto.cvMatchMatches) : null;
             existing.cvMatchDifferences = dto.cvMatchDifferences != null ? String.join("\n", dto.cvMatchDifferences) : null;
             existing.cvMatchComputedAt = dto.cvMatchComputedAt;
+            existing.cvMatchVectorScore = dto.cvMatchVectorScore;
+            existing.cvMatchVectorMissingSkills = dto.cvMatchVectorMissingSkills != null ? String.join("\n", dto.cvMatchVectorMissingSkills) : null;
+            existing.cvMatchVectorComputedAt = dto.cvMatchVectorComputedAt;
             existing.marked = dto.marked;
             existing.markedAt = dto.markedAt;
 
@@ -453,6 +496,9 @@ public class SyncManager {
                 e.cvMatchMatches = dto.cvMatchMatches != null ? String.join("\n", dto.cvMatchMatches) : null;
                 e.cvMatchDifferences = dto.cvMatchDifferences != null ? String.join("\n", dto.cvMatchDifferences) : null;
                 e.cvMatchComputedAt = dto.cvMatchComputedAt;
+                e.cvMatchVectorScore = dto.cvMatchVectorScore;
+                e.cvMatchVectorMissingSkills = dto.cvMatchVectorMissingSkills != null ? String.join("\n", dto.cvMatchVectorMissingSkills) : null;
+                e.cvMatchVectorComputedAt = dto.cvMatchVectorComputedAt;
                 e.marked = dto.marked;
                 e.markedAt = dto.markedAt;
                 entities.add(e);
@@ -471,38 +517,47 @@ public class SyncManager {
                 // (excluded companies/locations/titles/skills, source include-list, hide
                 // applied/deleted) — matches what VacanciesFragment renders, not the raw delta.
                 newVacanciesCount = VacancyFilter.countVisible(
-                    newEntities, filterEntities, prefs.isHideAppliedDeleted());
+                    newEntities, filterEntities, prefs.isHideAppliedDeleted(), prefs.getVectorScoreMinFilter());
             }
 
-            // Capture any locally-cached PDF bytes for the incoming jobIds before the REPLACE upsert
-            // wipes them to NULL (same class of bug already fixed for has_generated_cv below); this
-            // pass restores them right after, so a re-download of an already-fetched CV stays offline.
-            java.util.Map<String, byte[]> cachedPdfs = new java.util.HashMap<>();
-            for (VacancyEntity e : entities) {
-                byte[] bytes = db.vacancyDao().getPdfBytes(e.jobId);
-                if (bytes != null) cachedPdfs.put(e.jobId, bytes);
-            }
-
+            // pdf_bytes lives in its own vacancy_pdfs table (VacancyPdfEntity), untouched by this
+            // REPLACE upsert of `vacancies` — no more capture/restore dance needed to keep a
+            // locally-cached CV download surviving a sync.
             db.vacancyDao().upsertAll(entities);
-
-            for (java.util.Map.Entry<String, byte[]> entry : cachedPdfs.entrySet()) {
-                db.vacancyDao().updatePdfBytes(entry.getKey(), entry.getValue());
-            }
         }
 
-        // Vacancies compacted on the webapp ("Compact Vacancies") since last sync — prune locally too.
+        // Vacancies compacted on the webapp ("Compact Vacancies") since last sync — soft-delete
+        // locally too (kept as a row, styled "no longer available", rather than removed outright —
+        // see VacancyEntity#removedRemotely).
         if (resp.removedJobIds != null && !resp.removedJobIds.isEmpty()) {
-            db.vacancyDao().deleteByJobIds(resp.removedJobIds);
+            db.vacancyDao().markRemovedRemotely(resp.removedJobIds);
         }
 
         // Full-reconciliation safety net: the webapp is authoritative, so activeJobIds is the complete
-        // current snapshot of every job_id it still has (not a delta like removedJobIds above). Delete
-        // any local row whose job_id is absent from it — covers every deletion path robustly.
+        // current snapshot of every job_id it still has (not a delta like removedJobIds above). Any
+        // local row whose job_id is absent from it is stale.
+        //
+        // Two-stage removal, not an immediate hard delete: a row missing for the first time is only
+        // soft-deleted (removedRemotely, red pill — still visible, smart filters still apply, see
+        // VacancyFilter#isExcluded), so a vacancy the user is mid-read on doesn't vanish out from under
+        // them from a single sync blip. Only a row that was ALREADY red from a previous sync and is
+        // STILL missing this sync — i.e. confirmed gone across two consecutive syncs — gets hard-deleted.
         if (resp.activeJobIds != null) {
             Set<String> stale = new HashSet<>(db.vacancyDao().getAllJobIds());
             stale.removeAll(resp.activeJobIds);
             if (!stale.isEmpty()) {
-                db.vacancyDao().deleteByJobIds(new ArrayList<>(stale));
+                Set<String> alreadyRemovedRemotely = new HashSet<>(db.vacancyDao().getRemovedRemotelyJobIds());
+                List<String> toHardDelete = new ArrayList<>();
+                List<String> toSoftDelete = new ArrayList<>();
+                for (String jobId : stale) {
+                    if (alreadyRemovedRemotely.contains(jobId)) {
+                        toHardDelete.add(jobId);
+                    } else {
+                        toSoftDelete.add(jobId);
+                    }
+                }
+                if (!toSoftDelete.isEmpty()) db.vacancyDao().markRemovedRemotely(toSoftDelete);
+                if (!toHardDelete.isEmpty()) db.vacancyDao().deleteByJobIds(toHardDelete);
             }
         }
 

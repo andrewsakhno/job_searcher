@@ -493,23 +493,27 @@ function renderPostRow(post) {
             <div class="text-nowrap" title="Facebook post id">${escapeHtml(post.externalPostId ?? '')}</div>
         </td>
         <td class="fbgroup-author-cell">
-            <div class="clickable-fbgroup" data-group="${escapeAttr(post.groupName ?? '')}">
-                <span class="${groupBadgeCls}">${escapeHtml(post.groupName ?? '')}</span>
-                ${post.groupUrl ? `<a href="${escapeAttr(post.groupUrl)}" target="_blank" rel="noopener" class="ms-1 text-decoration-none" title="Open group"><i class="bi bi-box-arrow-up-right"></i></a>` : ''}
-            </div>
-            <div class="clickable-fbauthor" data-author="${escapeAttr(post.author ?? '')}">
-                <span class="${authorBadgeCls}">${escapeHtml(post.author ?? '')}</span>
-                ${post.authorUrl ? `<a href="${escapeAttr(post.authorUrl)}" target="_blank" rel="noopener" class="ms-1 text-decoration-none" title="Open author"><i class="bi bi-box-arrow-up-right"></i></a>` : ''}
+            <div class="fbgroup-author-cell-inner">
+                <div class="clickable-fbgroup" data-group="${escapeAttr(post.groupName ?? '')}">
+                    <span class="${groupBadgeCls}">${escapeHtml(post.groupName ?? '')}</span>
+                    ${post.groupUrl ? `<a href="${escapeAttr(post.groupUrl)}" target="_blank" rel="noopener" class="ms-1 text-decoration-none" title="Open group"><i class="bi bi-box-arrow-up-right"></i></a>` : ''}
+                </div>
+                <div class="clickable-fbauthor" data-author="${escapeAttr(post.author ?? '')}">
+                    <span class="${authorBadgeCls}">${escapeHtml(post.author ?? '')}</span>
+                    ${post.authorUrl ? `<a href="${escapeAttr(post.authorUrl)}" target="_blank" rel="noopener" class="ms-1 text-decoration-none" title="Open author"><i class="bi bi-box-arrow-up-right"></i></a>` : ''}
+                </div>
             </div>
         </td>
         <td class="fbpost-text-cell" style="max-width: 420px; white-space: pre-wrap;" data-id="${post.id}"${pending ? ` data-task-id="${escapeAttr(post.translateTaskId)}"` : ''}>
             <button type="button" class="btn btn-sm btn-link p-0 me-1 fbpost-translate-btn" title="Перевести на русский"${pending ? ' disabled' : ''}><i class="${pending ? 'spinner-border spinner-border-sm' : 'bi bi-translate'}"></i></button>${deleteBtn}<span class="fbpost-text">${escapeHtml((post.translatedText ?? post.text) ?? '')}</span>
         </td>
         <td class="fbpost-summary-cell" data-id="${post.id}">
-            <span class="small text-muted">${escapeHtml(post.postedAtText ?? '—')}</span>
-            <div class="fbpost-widgets-row">
-                ${summaryWidgetHtml({summaryText: post.summaryText, summaryQueued: post.summaryQueued, summaryError: post.summaryError, postText: post.translatedText ?? post.text})}
-                ${relevanceWidgetHtml({relevanceScore: post.relevanceScore, relevanceReason: post.relevanceReason, relevanceQueued: post.relevanceQueued, relevanceError: post.relevanceError})}
+            <div class="fbpost-summary-cell-inner">
+                <span class="small text-muted">${escapeHtml(post.postedAtText ?? '—')}</span>
+                <div class="fbpost-widgets-row">
+                    ${summaryWidgetHtml({summaryText: post.summaryText, summaryQueued: post.summaryQueued, summaryError: post.summaryError, postText: post.translatedText ?? post.text})}
+                    ${relevanceWidgetHtml({relevanceScore: post.relevanceScore, relevanceReason: post.relevanceReason, relevanceQueued: post.relevanceQueued, relevanceError: post.relevanceError})}
+                </div>
             </div>
         </td>
         <td class="small text-muted">${escapeHtml(post.scrapedAt ?? '')}</td>

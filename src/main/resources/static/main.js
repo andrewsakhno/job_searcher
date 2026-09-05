@@ -258,6 +258,48 @@ function initHideAppliedDeletedToggle() {
     });
 }
 
+const VECTOR_SCORE_MIN_KEY = 'vector_score_min_filter';
+const VECTOR_SCORE_MIN_SAVE_DELAY_MS = 5000;
+
+// Numeric "V >=" stepper next to the vacancy count. Unlike the other kv-backed toggles above, this
+// one debounces: persisting (and re-filtering the whole table) on every +/- click or keystroke would
+// be wasteful, so a save/refresh only fires 5s after the value settles — matches the requested UX of
+// "type/click, wait, then it applies." The current value is already server-rendered into the input
+// via th:value (VacanciesController#getMinVectorScoreFilter), so no extra fetch is needed on load —
+// the filter is already active in the very first page render.
+function initVectorScoreFilter() {
+    const input    = document.getElementById('vectorScoreMinInput');
+    const minusBtn = document.getElementById('vectorScoreMinMinus');
+    const plusBtn  = document.getElementById('vectorScoreMinPlus');
+    if (!input) return;
+
+    let saveTimer = null;
+    const scheduleSave = () => {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(async () => {
+            const raw = input.value.trim();
+            await apiFetch('/api/properties/kv/' + VECTOR_SCORE_MIN_KEY, {
+                method: 'PUT',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({value: raw})
+            }).catch(() => {});
+            document.dispatchEvent(new CustomEvent('filterChanged'));
+        }, VECTOR_SCORE_MIN_SAVE_DELAY_MS);
+    };
+
+    minusBtn?.addEventListener('click', () => {
+        const v = parseInt(input.value, 10);
+        input.value = isNaN(v) ? '' : String(Math.max(0, v - 5));
+        scheduleSave();
+    });
+    plusBtn?.addEventListener('click', () => {
+        const v = parseInt(input.value, 10);
+        input.value = String(Math.min(100, isNaN(v) ? 5 : v + 5));
+        scheduleSave();
+    });
+    input.addEventListener('input', scheduleSave);
+}
+
 function initKeywordInput() {
     const input = document.querySelector('#keywordForm input[name="keyword"]');
     const form = document.getElementById('keywordForm');
@@ -300,10 +342,11 @@ function initRefreshButtons() {
                     const prefTitles = ctx.preferredTitleNames || [];
                     const titleLower = (job.title || '').toLowerCase();
                     const locTokens  = job.locations || [];
+                    const locTokensLower = locTokens.map(l => l.toLowerCase());
                     const skillNames = job.skills ? job.skills.split(',').map(s => s.trim().toLowerCase()) : [];
                     const isPreferred =
-                        (ctx.preferredNames.companies.size && ctx.preferredNames.companies.has(job.company)) ||
-                        (ctx.preferredNames.locations.size && locTokens.some(l => ctx.preferredNames.locations.has(l))) ||
+                        (ctx.preferredNames.companies.size && ctx.preferredNames.companies.has((job.company || '').toLowerCase())) ||
+                        (ctx.preferredNames.locations.size && locTokensLower.some(l => ctx.preferredNames.locations.has(l))) ||
                         (prefTitles.length && prefTitles.some(t => titleLower.includes(t.toLowerCase()))) ||
                         (ctx.preferredNames.skills.size && skillNames.some(s => ctx.preferredNames.skills.has(s)));
                     if (isPreferred && ageDays <= 3) ctx.preferredHighlightSet.add(job.jobId);
@@ -428,6 +471,7 @@ document.addEventListener('DOMContentLoaded', function () {
     initKeywordInput();
     initParseScoreToggle();
     initHideAppliedDeletedToggle();
+    initVectorScoreFilter();
 });
 
 // Make triggerSearch globally accessible for inline onclick handler

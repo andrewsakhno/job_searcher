@@ -17,8 +17,15 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.StreamSupport;
 
+/**
+ * The candidate-api offers endpoint has no search/category query param (verified live — every
+ * value tried returns the same global newest-first feed), so unlike NoFluffJobs/BulldogJob/etc.
+ * relevance is applied client-side against each offer's title/requiredSkills, same idiom as
+ * {@link HimalayasScraperService#isRelevant}.
+ */
 @Service
 public class RocketJobsScraperService implements JobScraper {
 
@@ -27,6 +34,8 @@ public class RocketJobsScraperService implements JobScraper {
     private static final String OFFERS_URL = BASE_URL + "/api/candidate-api/offers";
     private static final int    PAGE_SIZE  = 50;
     private static final int    MAX_PAGES  = 10;   // cap at 500 offers per run
+
+    private static final Set<String> RELEVANT_TERMS = Set.of("java", "kotlin", "spring", "backend");
 
     private final JobSearcherProperties properties;
     private final RestTemplate restTemplate;
@@ -88,18 +97,22 @@ public class RocketJobsScraperService implements JobScraper {
             if (!data.isArray() || data.isEmpty()) break;
 
             int batchSize = data.size();
+            int batchRelevant = 0;
             int batchParsed = 0;
             for (JsonNode node : data) {
+                if (!isRelevant(node)) continue;
+                batchRelevant++;
                 JobPosting job = parseOffer(node);
                 if (job != null) {
                     result.add(job);
                     batchParsed++;
                 }
             }
-            if (batchParsed < batchSize) {
-                log.warn("RocketJobs: page {} — parsed {}/{} offers (skipped {})",
-                        page, batchParsed, batchSize, batchSize - batchParsed);
+            if (batchParsed < batchRelevant) {
+                log.warn("RocketJobs: page {} — parsed {}/{} relevant offers (skipped {})",
+                        page, batchParsed, batchRelevant, batchRelevant - batchParsed);
             }
+            log.debug("RocketJobs: page {} — {}/{} offers relevant", page, batchRelevant, batchSize);
 
             // cursor-based pagination: meta.next.cursor is null when last page
             JsonNode nextCursor = body.path("meta").path("next").path("cursor");
@@ -110,6 +123,20 @@ public class RocketJobsScraperService implements JobScraper {
 
         log.info("RocketJobs: fetched {} pages, {} jobs", page + 1, result.size());
         return result;
+    }
+
+    private boolean isRelevant(JsonNode node) {
+        String title = node.path("title").asText("").toLowerCase();
+        for (String term : RELEVANT_TERMS) {
+            if (title.contains(term)) return true;
+        }
+        for (JsonNode skill : node.path("requiredSkills")) {
+            String name = skill.path("name").asText("").toLowerCase();
+            for (String term : RELEVANT_TERMS) {
+                if (name.contains(term)) return true;
+            }
+        }
+        return false;
     }
 
     private String buildUrl(Long cursor) {

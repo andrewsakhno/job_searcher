@@ -112,6 +112,12 @@
     <string name="hide_applied_deleted">Hide applied &amp; deleted</string>
     <string name="vacancy_count_format">Vacancies: %d</string>
     <string name="new_vacancies_banner">New vacancies found! Pull down to refresh.</string>
+    <string name="vector_score_min_label">V ≥</string>
+    <string name="vector_score_min_off">off</string>
+    <string name="vector_score_min_minus_symbol">−</string>
+    <string name="vector_score_min_plus_symbol">+</string>
+    <string name="vector_score_min_decrease">Decrease minimum vector match score</string>
+    <string name="vector_score_min_increase">Increase minimum vector match score</string>
 
     <string name="toast_connecting_webapp">Connecting to webapp…</string>
     <string name="toast_webapp_unreachable">Webapp unreachable — check WiFi or the Tailscale host</string>
@@ -141,10 +147,13 @@
     <string name="toast_reload_failed">Reload failed — try again</string>
     <string name="status_applied">Applied</string>
     <string name="status_dismissed">Dismissed</string>
+    <string name="status_removed_remotely">No longer available</string>
     <string name="applied_company_tooltip">You already applied to a vacancy at this company</string>
     <string name="cv_match_matches_label">Matches</string>
     <string name="cv_match_differences_label">Differences</string>
     <string name="cv_match_dialog_title">CV match: %1$d%%</string>
+    <string name="vector_match_request_message">Request vector-match scoring on the webapp? The score will arrive with the next sync.</string>
+    <string name="vector_match_dialog_title">Vector match: %1$d%%</string>
     <string name="kb_interview_question">Describe your experience with %1$s.</string>
     <string name="kb_interview_project_hint">Project…</string>
     <string name="kb_interview_description_hint">How you actually used it there…</string>

@@ -19,6 +19,7 @@ public class JobSearcherProperties {
     private Sync sync = new Sync();
     private LinkCheck linkCheck = new LinkCheck();
     private VectorMatchRescore vectorMatchRescore = new VectorMatchRescore();
+    private VectorMatchBackfill vectorMatchBackfill = new VectorMatchBackfill();
     private IntegrityCheck integrityCheck = new IntegrityCheck();
     private Map<String, List<String>> locationNormalization = new LinkedHashMap<>();
 
@@ -45,6 +46,9 @@ public class JobSearcherProperties {
 
     public VectorMatchRescore getVectorMatchRescore() { return vectorMatchRescore; }
     public void setVectorMatchRescore(VectorMatchRescore vectorMatchRescore) { this.vectorMatchRescore = vectorMatchRescore; }
+
+    public VectorMatchBackfill getVectorMatchBackfill() { return vectorMatchBackfill; }
+    public void setVectorMatchBackfill(VectorMatchBackfill vectorMatchBackfill) { this.vectorMatchBackfill = vectorMatchBackfill; }
 
     public IntegrityCheck getIntegrityCheck() { return integrityCheck; }
     public void setIntegrityCheck(IntegrityCheck integrityCheck) { this.integrityCheck = integrityCheck; }
@@ -190,6 +194,16 @@ public class JobSearcherProperties {
 
         public ScraperConfig getHimalayas() { return himalayas; }
         public void setHimalayas(ScraperConfig himalayas) { this.himalayas = himalayas; }
+
+        private ScraperConfig pracuj = new ScraperConfig();
+
+        public ScraperConfig getPracuj() { return pracuj; }
+        public void setPracuj(ScraperConfig pracuj) { this.pracuj = pracuj; }
+
+        private ScraperConfig olx = new ScraperConfig();
+
+        public ScraperConfig getOlx() { return olx; }
+        public void setOlx(ScraperConfig olx) { this.olx = olx; }
     }
 
     public static class ScraperConfig {
@@ -277,6 +291,30 @@ public class JobSearcherProperties {
 
         public int getBatchSize() { return batchSize; }
         public void setBatchSize(int batchSize) { this.batchSize = batchSize; }
+    }
+
+    /**
+     * {@code VectorMatchBackfillScheduler}'s idle-priority sweep that scores every vacancy never
+     * vector-matched yet (score still {@code null}) — one job per tick, on a dedicated
+     * {@link Thread#MIN_PRIORITY} thread, so it never contends with request-handling or other LLM/embed
+     * traffic. Also gated at runtime by the {@code parse_score_enabled} JS property (same switch
+     * {@code JobApiController} checks before auto-scoring newly discovered jobs).
+     */
+    public static class VectorMatchBackfill {
+        private boolean enabled = true;
+        /** Delay between scoring one job and picking up the next, in milliseconds (default: 10s — deliberately slow, this is a background trickle, not a burst sweep). */
+        private long interval = 10_000L;
+        /** How long to wait before retrying a job whose last attempt ended in {@code NotComputable} (default: 24h) — avoids busy-looping a permanently uncomputable row (or a global misconfiguration) every tick. */
+        private long retryAfter = 86_400_000L;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+        public long getInterval() { return interval; }
+        public void setInterval(long interval) { this.interval = interval; }
+
+        public long getRetryAfter() { return retryAfter; }
+        public void setRetryAfter(long retryAfter) { this.retryAfter = retryAfter; }
     }
 
     /** {@code DatabaseIntegrityCheckService}'s periodic {@code amcheck} btree-corruption sweep. */

@@ -23,6 +23,9 @@ public class VacancyDto {
     private List<String> cvMatchMatches;
     private List<String> cvMatchDifferences;
     private String cvMatchComputedAt;
+    private Integer cvMatchVectorScore;
+    private List<String> cvMatchVectorMissingSkills;
+    private String cvMatchVectorComputedAt;
     private Boolean marked;
     private String markedAt;
 
@@ -68,6 +71,12 @@ public class VacancyDto {
     public void setCvMatchDifferences(List<String> cvMatchDifferences) { this.cvMatchDifferences = cvMatchDifferences; }
     public String getCvMatchComputedAt() { return cvMatchComputedAt; }
     public void setCvMatchComputedAt(String cvMatchComputedAt) { this.cvMatchComputedAt = cvMatchComputedAt; }
+    public Integer getCvMatchVectorScore() { return cvMatchVectorScore; }
+    public void setCvMatchVectorScore(Integer cvMatchVectorScore) { this.cvMatchVectorScore = cvMatchVectorScore; }
+    public List<String> getCvMatchVectorMissingSkills() { return cvMatchVectorMissingSkills; }
+    public void setCvMatchVectorMissingSkills(List<String> cvMatchVectorMissingSkills) { this.cvMatchVectorMissingSkills = cvMatchVectorMissingSkills; }
+    public String getCvMatchVectorComputedAt() { return cvMatchVectorComputedAt; }
+    public void setCvMatchVectorComputedAt(String cvMatchVectorComputedAt) { this.cvMatchVectorComputedAt = cvMatchVectorComputedAt; }
     public Boolean getMarked() { return marked; }
     public void setMarked(Boolean marked) { this.marked = marked; }
     public String getMarkedAt() { return markedAt; }

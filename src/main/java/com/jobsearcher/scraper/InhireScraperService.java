@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.StreamSupport;
 
 /**
@@ -30,6 +31,10 @@ import java.util.stream.StreamSupport;
  *          "dont_show_offers_without_salary": false}
  * Returns {"result":"ok","response":[...]} with 50 offers per page.
  * An empty "response" array signals the last page.
+ *
+ * The endpoint carries no search/category filter, so — same idiom as
+ * {@link HimalayasScraperService#isRelevant} / {@link RocketJobsScraperService#isRelevant} —
+ * relevance is applied client-side against each offer's title/skills/roles.
  *
  * Config entry (application.yml):
  *   scrapers.inhire.enabled: true
@@ -46,6 +51,8 @@ public class InhireScraperService implements JobScraper {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     private static final int MAX_PAGES = 100;
+
+    private static final Set<String> RELEVANT_TERMS = Set.of("java", "kotlin", "spring", "backend");
 
     private final JobSearcherProperties properties;
     private final RestTemplate restTemplate;
@@ -136,10 +143,25 @@ public class InhireScraperService implements JobScraper {
         for (int page = 1; page <= MAX_PAGES; page++) {
             List<JobPosting> batch = fetchPage(page);
             if (batch.isEmpty()) break;
-            all.addAll(batch);
+            for (JobPosting job : batch) {
+                if (isRelevant(job)) all.add(job);
+            }
         }
-        log.info("InHire: {} jobs", all.size());
+        log.info("InHire: {} relevant jobs", all.size());
         return all;
+    }
+
+    private boolean isRelevant(JobPosting job) {
+        String title = job.getTitle() != null ? job.getTitle().toLowerCase() : "";
+        for (String term : RELEVANT_TERMS) {
+            if (title.contains(term)) return true;
+        }
+        String skills = job.getSkills() != null ? job.getSkills().toLowerCase() : "";
+        String roles = job.getRoles() != null ? job.getRoles().toLowerCase() : "";
+        for (String term : RELEVANT_TERMS) {
+            if (skills.contains(term) || roles.contains(term)) return true;
+        }
+        return false;
     }
 
     private List<JobPosting> fetchPage(int page) {

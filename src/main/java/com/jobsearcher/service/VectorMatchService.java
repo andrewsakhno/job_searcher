@@ -138,40 +138,36 @@ public class VectorMatchService {
     /**
      * Computes and persists (the {@code cv_match_vector_*} columns, parallel to {@code cv_match_score}
      * et al.) the vector-only match for one stored job — vacancy skills come from its
-     * {@link JobPosting#getSkillEntities()} tags, first topped up via {@link VacancyDescriptionRefresher
-     * #ensureDescription} the same lazy single-job-page/origin-site backfill {@link CvMatchService} and
-     * friends already rely on, since the periodic listing scrape often only carries a thin preview
-     * subset (e.g. NoFluffJobs' batch API tiles vs. its full posting-page requirements). Synchronous: no
-     * LLM generation call is involved, only cheap cached embeddings, so this doesn't need the queue
-     * {@link CvMatchService#enqueue} rides.
+     * {@link JobPosting#getSkillEntities()} tags. {@link VacancyDescriptionRefresher#ensureDescription}
+     * (the same lazy single-job-page/origin-site backfill {@link CvMatchService} and friends rely on) is
+     * only invoked when the job has no skill tags yet — it unconditionally re-fetches the posting page
+     * over the network (most scrapers override {@code fetchSingleJob}), so skipping it whenever
+     * {@link JobPosting#getSkillEntities()} is already non-empty avoids a needless live HTTP call on
+     * every score, not just the first. Synchronous: no LLM generation call is involved, only cheap
+     * cached embeddings, so this doesn't need the queue {@link CvMatchService#enqueue} rides.
+     * <p>On {@link NotComputable} the attempt is still stamped ({@code cv_match_vector_computed_at} set,
+     * score left {@code null}) so a caller sweeping unscored jobs (e.g. a background backfill) doesn't
+     * retry the same uncomputable job on every pass — see {@code JobPostingRepository
+     * #findUnscoredForVectorMatch}.
      */
     public VectorMatchResult scoreJob(String jobId) {
         JobPosting job = jobPostingManager.findByJobId(jobId).orElseThrow(() -> new NotComputable("Vacancy not found"));
-        job = descriptionRefresher.ensureDescription(job);
-        List<String> vacancySkills = job.getSkillEntities().stream()
-                .filter(s -> !s.isNotSkill())
-                .map(Skill::getName)
-                .toList();
-        if (vacancySkills.isEmpty()) {
-            throw new NotComputable("This vacancy has no structured skill tags to match against");
+        if (job.getSkillEntities().isEmpty()) {
+            job = descriptionRefresher.ensureDescription(job);
         }
-        List<String> candidateSkills = candidateSkills();
-        if (candidateSkills.isEmpty()) {
-            throw new NotComputable("No candidate skills set on /profile");
+        try {
+            VectorMatchResult result = matchJobSkills(job);
+            job.setCvMatchVectorScore(result.score());
+            job.setCvMatchVectorMissingSkills(result.missingSkills());
+            job.setCvMatchVectorComputedAt(LocalDateTime.now());
+            job.setCvMatchVectorAlgoVersion(ALGO_VERSION);
+            jobPostingManager.save(job);
+            return result;
+        } catch (NotComputable e) {
+            job.setCvMatchVectorComputedAt(LocalDateTime.now());
+            jobPostingManager.save(job);
+            throw e;
         }
-        LLMAbstractEngine engine = rateLimiterService.getEngine();
-        if (!engine.isConfigured()) {
-            throw new NotComputable(engine.getProviderId() + " is not configured on /llm-config");
-        }
-
-        VectorMatchResult result = match(engine, candidateSkills, vacancySkills);
-
-        job.setCvMatchVectorScore(result.score());
-        job.setCvMatchVectorMissingSkills(result.missingSkills());
-        job.setCvMatchVectorComputedAt(LocalDateTime.now());
-        job.setCvMatchVectorAlgoVersion(ALGO_VERSION);
-        jobPostingManager.save(job);
-        return result;
     }
 
     public void clear(String jobId) {
@@ -192,16 +188,44 @@ public class VectorMatchService {
      * {@link #scoreJob} rather than a separate heuristic, so tuning one tunes both.
      */
     public VectorMatchResult scoreManual(String description) {
+        return matchManualSkills(description);
+    }
+
+    /**
+     * Non-persisting analogue of {@link #scoreJob}: the candidate's vector-matched skill names for a
+     * job's structured skill tags, in the vacancy's own exact wording, without writing the
+     * {@code /vacancies} vector-match badge onto the job row. Used by {@code CvGenerationService}'s
+     * optimized patch step to pre-fill guaranteed-exact-keyword {@code skills_additions} ahead of the
+     * LLM call — see {@code ARCHITECTURE_WEBAPP.md} rule 5h.
+     */
+    public VectorMatchResult matchJobSkills(JobPosting job) {
+        List<String> vacancySkills = job.getSkillEntities().stream()
+                .filter(s -> !s.isNotSkill())
+                .map(Skill::getName)
+                .toList();
+        if (vacancySkills.isEmpty()) {
+            throw new NotComputable("This vacancy has no structured skill tags to match against");
+        }
+        return matchAgainstCandidate(vacancySkills);
+    }
+
+    /** Manual-paste analogue of {@link #matchJobSkills} — {@link #scoreManual} is just a thin alias for this. */
+    public VectorMatchResult matchManualSkills(String description) {
         if (description == null || description.isBlank()) {
             throw new NotComputable("Vacancy description text is required");
-        }
-        List<String> candidateSkills = candidateSkills();
-        if (candidateSkills.isEmpty()) {
-            throw new NotComputable("No candidate skills set on /profile");
         }
         List<String> vacancySkills = extractKnownSkillsFromText(description);
         if (vacancySkills.isEmpty()) {
             throw new NotComputable("No known skills recognized in the pasted text");
+        }
+        return matchAgainstCandidate(vacancySkills);
+    }
+
+    /** Shared candidate-skills/engine setup + matching core for {@link #scoreJob}, {@link #scoreManual}, {@link #matchJobSkills} and {@link #matchManualSkills}. */
+    private VectorMatchResult matchAgainstCandidate(List<String> vacancySkills) {
+        List<String> candidateSkills = candidateSkills();
+        if (candidateSkills.isEmpty()) {
+            throw new NotComputable("No candidate skills set on /profile");
         }
         LLMAbstractEngine engine = rateLimiterService.getEngine();
         if (!engine.isConfigured()) {

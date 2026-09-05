@@ -192,14 +192,24 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
             const cls = (prefSkills.has(sl) ? ' preferred-badge' : (excSkills.has(sl) ? ' excluded-skill-badge' : ''))
                 + (isLanguageSkill(s) ? ' language-skill' : '')
                 + (isNth ? ' nice-to-have-skill' : '');
-            return `<span class="badge bg-light text-dark border skill-badge clickable-skill${cls}" data-skill="${escapeAttr(s)}" style="cursor:pointer">${escapeHtml(displayName.toUpperCase())}</span>`;
+            return `<span class="badge bg-light text-dark border skill-badge skill-badge-wrap${cls}" data-skill="${escapeAttr(s)}">${escapeHtml(displayName.toUpperCase())}` +
+                `<span class="skill-badge-actions">` +
+                `<button type="button" class="skill-include-btn mini-filter-btn include" data-skill="${escapeAttr(s)}" title="Include in filter">+</button>` +
+                `<button type="button" class="skill-exclude-btn mini-filter-btn exclude" data-skill="${escapeAttr(s)}" title="Exclude from filter">&minus;</button>` +
+                `<button type="button" class="skill-notskill-btn mini-filter-btn not-skill" data-skill="${escapeAttr(s)}" title="Mark as not a skill">&oslash;</button>` +
+                `</span></span>`;
           })
         : [];
     const roleBadges = job.roles
         ? job.roles.split(',').map(r => r.trim()).filter(Boolean).map(r => {
             const rl = r.toLowerCase();
             const cls = (prefSkills.has(rl) ? ' preferred-badge' : (excSkills.has(rl) ? ' excluded-skill-badge' : '')) + ' role-skill';
-            return `<span class="badge bg-light text-dark border skill-badge clickable-skill${cls}" data-skill="${escapeAttr(r)}" style="cursor:pointer">${escapeHtml(r.toUpperCase())}</span>`;
+            return `<span class="badge bg-light text-dark border skill-badge skill-badge-wrap${cls}" data-skill="${escapeAttr(r)}">${escapeHtml(r.toUpperCase())}` +
+                `<span class="skill-badge-actions">` +
+                `<button type="button" class="skill-include-btn mini-filter-btn include" data-skill="${escapeAttr(r)}" title="Include in filter">+</button>` +
+                `<button type="button" class="skill-exclude-btn mini-filter-btn exclude" data-skill="${escapeAttr(r)}" title="Exclude from filter">&minus;</button>` +
+                `<button type="button" class="skill-notskill-btn mini-filter-btn not-skill" data-skill="${escapeAttr(r)}" title="Mark as not a skill">&oslash;</button>` +
+                `</span></span>`;
           })
         : [];
     const skillsHtml = (skillBadges.length || roleBadges.length)
@@ -218,9 +228,14 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
     tr.innerHTML = `
         <td class="text-muted small${ageClass ? ' ' + ageClass : ''}">${job.id != null ? job.id : ''}</td>
         <td>
-            <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="skill-filter-pill title-pill text-decoration-none${preferredTitleJobIds?.has(job.jobId) ? ' preferred' : (excludedTitleJobIds?.has(job.jobId) ? ' exclude' : '')}">${escapeHtml(job.title || '')}</a>${renderLinkStatusIcon(job)}
+            <span class="skill-filter-pill title-pill title-pill-wrap${preferredTitleJobIds?.has(job.jobId) ? ' preferred' : (excludedTitleJobIds?.has(job.jobId) ? ' exclude' : '')}">
+                <a href="${escapeAttr(job.url || '')}" target="_blank" rel="noopener noreferrer" class="text-decoration-none" style="color:inherit">${escapeHtml(job.title || '')}</a>
+                <span class="title-pill-actions">
+                    <button type="button" class="title-include-btn mini-filter-btn include" data-title="${escapeAttr(job.title || '')}" title="Include in filter">+</button>
+                    <button type="button" class="title-exclude-btn mini-filter-btn exclude" data-title="${escapeAttr(job.title || '')}" title="Exclude from filter">&minus;</button>
+                </span>
+            </span>${renderLinkStatusIcon(job)}
             <div class="mt-1">
-                <button type="button" class="title-filter-btn" data-title="${escapeAttr(job.title || '')}" title="Add to filter">&#9660;</button>
                 ${renderCvMatchButton(job, cvMatchQueuedJobIds, cvMatchQueueTooltips)}
                 ${renderVectorMatchButton(job)}
             </div>
@@ -238,18 +253,29 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
             </div>
             ${job.appliedAtLabel ? `<div class="text-muted small mt-1">${escapeHtml(job.appliedAtLabel)}</div>` : ''}
         </td>
-        <td class="clickable-company" data-company="${escapeAttr(job.company || '')}">
-            <span class="company-badge${prefCompanies.has(job.company || '') ? ' preferred-badge' : ''}${alreadyAppliedCompany ? ' applied-company-badge' : ''}"${alreadyAppliedCompany ? ' title="Вы уже откликались на вакансию этой компании"' : ''}>${escapeHtml(job.company || '')}</span>
+        <td>
+            <span class="company-badge company-badge-wrap${prefCompanies.has((job.company || '').toLowerCase()) ? ' preferred-badge' : ''}${alreadyAppliedCompany ? ' applied-company-badge' : ''}"${alreadyAppliedCompany ? ' title="Вы уже откликались на вакансию этой компании"' : ''}>
+                <span>${escapeHtml(job.company || '')}</span>
+                <span class="company-pill-actions">
+                    <button type="button" class="company-include-btn mini-filter-btn include" data-company="${escapeAttr(job.company || '')}" title="Include in filter">+</button>
+                    <button type="button" class="company-exclude-btn mini-filter-btn exclude" data-company="${escapeAttr(job.company || '')}" title="Exclude from filter">&minus;</button>
+                </span>
+            </span>
             ${renderDeviationButton(job, appliedCompanies, deviationQueuedJobIds)}
         </td>
         <td>${(job.locations || []).map(token => {
-            const cls = prefLocations.has(token) ? ' preferred-badge'
-                      : (excLocations.has(token) ? ' excluded-location-badge' : '');
-            return `<span class="location-badge clickable-location${cls}" data-location="${escapeAttr(token)}">${escapeHtml(token)}</span>`;
+            const tokenLower = token.toLowerCase();
+            const cls = prefLocations.has(tokenLower) ? ' preferred-badge'
+                      : (excLocations.has(tokenLower) ? ' excluded-location-badge' : '');
+            return `<span class="location-badge location-pill-wrap${cls}"><span>${escapeHtml(token)}</span>` +
+                `<span class="location-pill-actions">` +
+                `<button type="button" class="location-include-btn mini-filter-btn include" data-location="${escapeAttr(token)}" title="Include in filter">+</button>` +
+                `<button type="button" class="location-exclude-btn mini-filter-btn exclude" data-location="${escapeAttr(token)}" title="Exclude from filter">&minus;</button>` +
+                `</span></span>`;
         }).join('')}</td>
         <td>
             <span class="badge bg-secondary">${escapeHtml(job.source || '')}</span>
-            ${job.subSource ? `<div class="mt-1"><button type="button" class="btn btn-sm btn-outline-secondary subsource-filter-btn${prefSubSources.has(job.subSource) ? ' preferred-badge' : ''}" data-subsource="${escapeAttr(job.subSource)}" title="Add to sub-source filter">${escapeHtml(job.subSource)}</button></div>` : ''}
+            ${job.subSource ? `<div class="mt-1"><button type="button" class="btn btn-sm btn-outline-secondary subsource-filter-btn${prefSubSources.has(job.subSource.toLowerCase()) ? ' preferred-badge' : ''}" data-subsource="${escapeAttr(job.subSource)}" title="Add to sub-source filter">${escapeHtml(job.subSource)}</button></div>` : ''}
             ${job.postedAtLabel ? `<div class="text-muted small mt-1">${escapeHtml(job.postedAtLabel)}</div>` : ''}
         </td>
         <td class="skills-cell">${skillsHtml}</td>

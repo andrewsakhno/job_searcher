@@ -16,6 +16,8 @@ import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 import com.jobsearcher.android.MainActivity;
 import com.jobsearcher.android.R;
+import com.jobsearcher.android.db.AppDatabase;
+import com.jobsearcher.android.db.entity.LinkedinNotificationEntity;
 import com.jobsearcher.android.network.SyncManager;
 import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.util.LocaleHelper;
@@ -75,7 +77,28 @@ public class FcmService extends FirebaseMessagingService {
         String title = notification != null && notification.getTitle() != null
                 ? notification.getTitle() : localized.getString(R.string.app_name);
         String body = notification != null ? notification.getBody() : null;
-        showNotification(title, body, draftId);
+
+        // The FCM-side TTL/collapse key (see PushNotificationService) cuts down on stale bursts after
+        // a long offline stretch, but a push can still land for a draft the local mirror already knows
+        // is resolved (sent/cancelled/answered elsewhere while this phone was briefly unreachable) — Room
+        // queries can't run on this callback's thread, so the local check + the actual post both move
+        // to a background thread (mirrors onNewToken's pattern above).
+        boolean isQuestion = DATA_TYPE_LINKEDIN_PENDING_QUESTION.equals(type);
+        new Thread(() -> {
+            if (draftId >= 0 && isAlreadyResolved(draftId, isQuestion)) {
+                Log.d(TAG, "Dropping stale push for already-resolved draft " + draftId);
+                return;
+            }
+            showNotification(title, body, draftId);
+        }).start();
+    }
+
+    private boolean isAlreadyResolved(long draftId, boolean isQuestion) {
+        LinkedinNotificationEntity local = AppDatabase.get(getApplicationContext())
+                .linkedinNotificationDao().findById(draftId);
+        if (local == null) return false;
+        if (local.sent || local.cancelled) return true;
+        return isQuestion && !local.needsAnswer;
     }
 
     private long parseDraftId(String raw) {

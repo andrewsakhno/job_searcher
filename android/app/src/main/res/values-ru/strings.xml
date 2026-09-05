@@ -31,10 +31,21 @@
     <string name="notification_send_failed">Не удалось связаться с веб-приложением — попробуйте снова</string>
     <string name="notification_answer">Ответить</string>
     <string name="notification_answer_hint">Введите ваш ответ…</string>
+    <string name="notification_cancel">Отмена</string>
+
+    <string name="linkedin_agent_status_title">Статус агента</string>
+    <string name="linkedin_agent_status_idle">Ожидание</string>
+    <string name="linkedin_agent_status_started">Составление черновика…</string>
+    <string name="linkedin_agent_status_drafted">Черновик готов</string>
+    <string name="linkedin_agent_status_needs_input">Нужен ваш ответ</string>
+    <string name="linkedin_agent_status_sent">Отправлено</string>
+    <string name="linkedin_agent_status_error">Ошибка</string>
+    <string name="linkedin_agent_status_offline">Нет связи с веб-приложением — статус приостановлен</string>
 
     <string name="linkedin_notifications_empty">Пока нет сообщений от LinkedIn-ассистента.</string>
     <string name="linkedin_notification_sent">Отправлено</string>
     <string name="linkedin_notification_pending">Ожидает</string>
+    <string name="linkedin_notification_cancelled">Отменено</string>
 
     <string name="fbgroups_empty">Пока нет постов из FB-групп.</string>
     <string name="fbgroups_unknown_group">Неизвестная группа</string>
@@ -44,6 +55,8 @@
     <string name="fbgroups_translate_failed">Не удалось перевести — попробуйте ещё раз</string>
     <string name="fbgroups_translate_same_language">Уже на вашем языке</string>
     <string name="fbgroups_open_facebook">Перейти на Facebook</string>
+    <string name="fbgroups_relevance_filter_hint">Мин. релевантность</string>
+    <string name="fbgroups_relevance_filter_apply">Применить</string>
     <string name="fbgroups_useful">Полезно</string>
     <string name="fbgroups_useful_marked">Отмечено полезным</string>
     <string name="fbgroups_hide">Скрыть</string>
@@ -96,6 +109,12 @@
     <string name="hide_applied_deleted">Скрыть отклики и удалённые</string>
     <string name="vacancy_count_format">Вакансий: %d</string>
     <string name="new_vacancies_banner">Найдены новые вакансии! Потяните вниз, чтобы обновить.</string>
+    <string name="vector_score_min_label">V ≥</string>
+    <string name="vector_score_min_off">выкл</string>
+    <string name="vector_score_min_minus_symbol">−</string>
+    <string name="vector_score_min_plus_symbol">+</string>
+    <string name="vector_score_min_decrease">Уменьшить минимальный vector-match score</string>
+    <string name="vector_score_min_increase">Увеличить минимальный vector-match score</string>
 
     <string name="toast_connecting_webapp">Подключение к веб-приложению…</string>
     <string name="toast_webapp_unreachable">Веб-приложение недоступно — проверьте Wi-Fi или хост Tailscale</string>
@@ -125,10 +144,13 @@
     <string name="toast_reload_failed">Не удалось обновить — попробуйте снова</string>
     <string name="status_applied">Откликнулись</string>
     <string name="status_dismissed">Удалено</string>
+    <string name="status_removed_remotely">Больше не доступна</string>
     <string name="applied_company_tooltip">Вы уже откликались на вакансию этой компании</string>
     <string name="cv_match_matches_label">Совпадения</string>
     <string name="cv_match_differences_label">Различия</string>
     <string name="cv_match_dialog_title">Соответствие резюме: %1$d%%</string>
+    <string name="vector_match_request_message">Запросить векторную оценку соответствия на веб-приложении? Оценка появится при следующей синхронизации.</string>
+    <string name="vector_match_dialog_title">Векторное соответствие: %1$d%%</string>
     <string name="kb_interview_question">Расскажите о своём опыте с %1$s.</string>
     <string name="kb_interview_project_hint">Проект…</string>
     <string name="kb_interview_description_hint">Как вы это применяли…</string>

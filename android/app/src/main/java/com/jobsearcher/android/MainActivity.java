@@ -2,6 +2,7 @@ package com.jobsearcher.android;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -11,6 +12,7 @@ import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.widget.EditText;
@@ -36,6 +38,7 @@ import androidx.core.view.GravityCompat;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.google.android.material.navigation.NavigationBarView;
 import com.google.android.material.navigation.NavigationView;
+import com.google.android.material.transition.MaterialFadeThrough;
 import com.jobsearcher.android.network.SyncManager;
 import com.jobsearcher.android.network.SyncScheduler;
 import com.jobsearcher.android.notifications.FcmService;
@@ -54,6 +57,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
 
     private SyncManager syncManager;
     private TextView tvSyncStatus;
+    private BottomNavigationView bottomNav;
 
     private final ActivityResultLauncher<String> notificationPermissionLauncher =
         registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {});
@@ -78,7 +82,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
         DrawerLayout drawerLayout = findViewById(R.id.drawer_layout);
         NavigationView navView = findViewById(R.id.nav_view);
 
-        BottomNavigationView bottomNav = findViewById(R.id.bottom_navigation);
+        bottomNav = findViewById(R.id.bottom_navigation);
         bottomNav.setOnItemSelectedListener(item -> {
             Fragment fragment = null;
             int id = item.getItemId();
@@ -87,9 +91,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             else if (id == R.id.nav_linkedin_notifications) fragment = new LinkedinNotificationsFragment();
             else if (id == R.id.nav_fbgroups) fragment = new FacebookPostsFragment();
             if (fragment != null) {
-                getSupportFragmentManager().beginTransaction()
-                    .replace(R.id.fragment_container, fragment)
-                    .commit();
+                switchFragment(fragment);
                 return true;
             }
             return false;
@@ -106,9 +108,8 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             else if (id == R.id.nav_applications) fragment = new ApplicationsFragment();
             else if (id == R.id.nav_settings) fragment = new SettingsFragment();
             if (fragment != null) {
-                getSupportFragmentManager().beginTransaction()
-                    .replace(R.id.fragment_container, fragment)
-                    .commit();
+                switchFragment(fragment);
+                clearBottomNavSelection();
             }
             drawerLayout.closeDrawer(GravityCompat.START);
             return fragment != null;
@@ -163,6 +164,60 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             showTailscaleHostDialog();
             return true;
         });
+    }
+
+    /**
+     * A tap on the FCM notification's PendingIntent (FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TOP)
+     * brings this Activity to the front and delivers the new Intent here instead of {@link #onCreate}
+     * whenever an instance already exists in the task — the common case, since the app is usually
+     * already running in the background when a push arrives. Without this override the deep-link
+     * extra was silently dropped and the tap just resumed whatever tab was last open.
+     */
+    @Override
+    protected void onNewIntent(@NonNull Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        long openLinkedinDraftId = intent.getLongExtra(FcmService.EXTRA_OPEN_LINKEDIN_DRAFT_ID, -1);
+        if (openLinkedinDraftId < 0) return;
+
+        // Marks the tab checked directly rather than bottomNav.setSelectedItemId, which would fire
+        // OnItemSelectedListener and replace fragment_container with a draft-id-less instance first.
+        bottomNav.getMenu().findItem(R.id.nav_linkedin_notifications).setChecked(true);
+        switchFragment(LinkedinNotificationsFragment.newInstance(openLinkedinDraftId));
+    }
+
+    /**
+     * Cross-fades {@code fragment_container}'s content when switching between top-level
+     * destinations (bottom nav tabs, drawer items) — Material's recommended transition for
+     * unrelated, same-level screens, as opposed to a shared-axis transition used for
+     * hierarchical drill-in/out navigation.
+     */
+    /**
+     * BottomNavigationView's menu items are a single-check radio group, so once a drawer item
+     * takes over fragment_container the previously-selected bottom tab stays visually highlighted
+     * (there's no drawer-side counterpart to check instead). Deselecting requires temporarily
+     * disabling the group's exclusive-checking behavior, since BottomNavigationView otherwise
+     * enforces exactly one item checked at all times.
+     */
+    private void clearBottomNavSelection() {
+        Menu menu = bottomNav.getMenu();
+        menu.setGroupCheckable(0, true, false);
+        for (int i = 0; i < menu.size(); i++) {
+            menu.getItem(i).setChecked(false);
+        }
+        menu.setGroupCheckable(0, true, true);
+    }
+
+    private void switchFragment(Fragment fragment) {
+        Fragment current = getSupportFragmentManager().findFragmentById(R.id.fragment_container);
+        if (current != null) {
+            current.setExitTransition(new MaterialFadeThrough());
+        }
+        fragment.setEnterTransition(new MaterialFadeThrough());
+        getSupportFragmentManager().beginTransaction()
+            .setReorderingAllowed(true)
+            .replace(R.id.fragment_container, fragment)
+            .commit();
     }
 
     private void showTailscaleHostDialog() {
@@ -275,6 +330,19 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
     public void requestSync(Runnable onComplete) {
         new Thread(() -> {
             syncManager.syncNow();
+            runOnUiThread(onComplete);
+        }).start();
+    }
+
+    /**
+     * FB Groups tab's pull-to-refresh counterpart to {@link #requestSync(Runnable)} — runs the
+     * scoped {@code SyncManager#syncFacebookPostsOnly()} instead of a full sync, but through this
+     * same listener-wired {@code syncManager} instance so the shared status bar shows the same
+     * "searching → syncing" feedback as the Vacancies tab's pull-to-refresh.
+     */
+    public void requestFacebookPostsSync(Runnable onComplete) {
+        new Thread(() -> {
+            syncManager.syncFacebookPostsOnly();
             runOnUiThread(onComplete);
         }).start();
     }

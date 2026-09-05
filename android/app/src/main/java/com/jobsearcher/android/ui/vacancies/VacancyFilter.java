@@ -2,12 +2,15 @@ package com.jobsearcher.android.ui.vacancies;
 
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
+import com.jobsearcher.android.prefs.SyncPreferences;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Replicates the webapp's vacancy WHERE-filtering and preferred-boost sorting
@@ -45,13 +48,13 @@ public final class VacancyFilter {
      * reflects what the user will actually see, not the raw count of newly-synced rows.
      */
     public static int countVisible(List<VacancyEntity> vacancies, List<FilterEntryEntity> filterEntries,
-                                    boolean hideAppliedDeleted) {
+                                    boolean hideAppliedDeleted, int minVectorScore) {
         VacancyAdapter.FilterContext context = VacancyAdapter.FilterContext.from(filterEntries);
-        return apply(vacancies, context, hideAppliedDeleted).size();
+        return apply(vacancies, context, hideAppliedDeleted, minVectorScore).size();
     }
 
     static List<VacancyEntity> apply(List<VacancyEntity> vacancies, VacancyAdapter.FilterContext f,
-                                     boolean hideAppliedDeleted) {
+                                     boolean hideAppliedDeleted, int minVectorScore) {
         List<VacancyEntity> out = new ArrayList<>();
         if (vacancies == null) return out;
 
@@ -60,7 +63,9 @@ public final class VacancyFilter {
         boolean showDismissed = actions.contains("delete");
 
         for (VacancyEntity v : vacancies) {
-            if (hideAppliedDeleted && (v.appliedAt != null || Boolean.TRUE.equals(v.dismissed))) continue;
+            if (hideAppliedDeleted && (v.appliedAt != null || Boolean.TRUE.equals(v.dismissed)
+                    || Boolean.TRUE.equals(v.removedRemotely))) continue;
+            if (isBelowMinVectorScore(v, minVectorScore)) continue;
             if (isExcluded(v, f, showApplied, showDismissed)) continue;
             out.add(v);
         }
@@ -69,13 +74,21 @@ public final class VacancyFilter {
         boolean hasBoost = anyMarked || !f.prefCompanies.isEmpty() || !f.prefLocations.isEmpty()
                 || !f.prefTitles.isEmpty() || !f.prefSkills.isEmpty() || !f.prefSubSources.isEmpty();
 
+        // Precompute each row's sort key once (O(n)) instead of letting the Comparator re-parse
+        // discoveredAt and, when boosted, re-walk the preferred-match checks on every comparison
+        // the sort makes (O(n log n) calls) — this list can run through recompute() on the main
+        // thread on every keystroke/filter toggle, so redundant per-comparison work is felt as jank.
         LocalDateTime now = LocalDateTime.now();
+        Map<String, LocalDateTime> dateCache = new HashMap<>();
+        for (VacancyEntity v : out) dateCache.put(v.jobId, parseDt(v.discoveredAt));
         Comparator<VacancyEntity> byDateDesc = Comparator.comparing(
-                (VacancyEntity v) -> parseDt(v.discoveredAt),
+                (VacancyEntity v) -> dateCache.get(v.jobId),
                 Comparator.nullsLast(Comparator.reverseOrder()));
 
         if (hasBoost) {
-            out.sort(Comparator.comparingInt((VacancyEntity v) -> sortBlock(v, f, now)).thenComparing(byDateDesc));
+            Map<String, Integer> blockCache = new HashMap<>();
+            for (VacancyEntity v : out) blockCache.put(v.jobId, sortBlock(v, f, now));
+            out.sort(Comparator.<VacancyEntity>comparingInt(v -> blockCache.get(v.jobId)).thenComparing(byDateDesc));
         } else {
             out.sort(byDateDesc);
         }
@@ -84,27 +97,33 @@ public final class VacancyFilter {
 
     private static boolean isExcluded(VacancyEntity v, VacancyAdapter.FilterContext f,
                                       boolean showApplied, boolean showDismissed) {
+        if (isExcludedCheap(v, f, showApplied, showDismissed)) return true;
+
+        // titles (exclude — substring, case-insensitive; see AhoCorasick for why this isn't a
+        // per-pattern String.contains() loop)
+        return v.title != null && !f.excTitles.isEmpty() && f.excTitleMatcher.matchesAny(v.title.toLowerCase());
+    }
+
+    /**
+     * Every exclusion check except the title Aho-Corasick match — all plain O(1) set lookups.
+     * Split out so {@link #applyQuick} can run the same exclusions synchronously on the main
+     * thread for the immediate pre-{@link #apply} paint (see its Javadoc for why).
+     */
+    private static boolean isExcludedCheap(VacancyEntity v, VacancyAdapter.FilterContext f,
+                                           boolean showApplied, boolean showDismissed) {
         // actions
         if (!showApplied && v.appliedAt != null) return true;
         if (!showDismissed && Boolean.TRUE.equals(v.dismissed)) return true;
 
-        // companies (exclude)
-        if (v.company != null && f.excCompanies.contains(v.company)) return true;
+        // companies (exclude — case-insensitive)
+        if (v.company != null && f.excCompanies.contains(v.company.toLowerCase())) return true;
 
         // subSources (exclude — mirrors VacancySpecService: subSource is null for every non-FreeHire
         // row, and a null subSource must never be excluded, only a matching non-null one)
-        if (v.subSource != null && f.excSubSources.contains(v.subSource)) return true;
+        if (v.subSource != null && f.excSubSources.contains(v.subSource.toLowerCase())) return true;
 
-        // sources (include-only)
-        if (!f.includeSources.isEmpty() && (v.source == null || !f.includeSources.contains(v.source))) return true;
-
-        // titles (exclude — substring, case-insensitive)
-        if (v.title != null && !f.excTitles.isEmpty()) {
-            String titleLower = v.title.toLowerCase();
-            for (String t : f.excTitles) {
-                if (!t.isEmpty() && titleLower.contains(t)) return true;
-            }
-        }
+        // sources (include-only, case-insensitive)
+        if (!f.includeSources.isEmpty() && (v.source == null || !f.includeSources.contains(v.source.toLowerCase()))) return true;
 
         // skills (exclude — exact token match, case-insensitive)
         if (!f.excSkills.isEmpty()) {
@@ -119,7 +138,7 @@ public final class VacancyFilter {
             if (!locs.isEmpty()) {
                 boolean allExcluded = true;
                 for (String loc : locs) {
-                    if (!f.excLocations.contains(loc)) { allExcluded = false; break; }
+                    if (!f.excLocations.contains(loc.toLowerCase())) { allExcluded = false; break; }
                 }
                 if (allExcluded) return true;
             }
@@ -127,10 +146,49 @@ public final class VacancyFilter {
         return false;
     }
 
+    /**
+     * Same exclusions as {@link #apply} minus the title Aho-Corasick match and the sort — for the
+     * immediate main-thread paint in {@code VacanciesFragment#reloadWithKeyword}, which shows
+     * {@code rawVacancies} right away rather than leaving the list empty until {@link #apply}'s
+     * pass finishes on a background thread. Without this, every company/location/subSource/skill
+     * exclusion (all cheap set lookups, unlike title matching) would flash into view for however
+     * long that background pass takes — long enough to be mistaken for a persistent filter bug on
+     * a large list, especially right after a sync.
+     */
+    public static List<VacancyEntity> applyQuick(List<VacancyEntity> vacancies, VacancyAdapter.FilterContext f,
+                                                  boolean hideAppliedDeleted, int minVectorScore) {
+        List<VacancyEntity> out = new ArrayList<>();
+        if (vacancies == null) return out;
+        List<String> actions = resolveActions(f.actionValues);
+        boolean showApplied = actions.contains("apply");
+        boolean showDismissed = actions.contains("delete");
+        for (VacancyEntity v : vacancies) {
+            if (hideAppliedDeleted && (v.appliedAt != null || Boolean.TRUE.equals(v.dismissed)
+                    || Boolean.TRUE.equals(v.removedRemotely))) continue;
+            if (isBelowMinVectorScore(v, minVectorScore)) continue;
+            if (isExcludedCheap(v, f, showApplied, showDismissed)) continue;
+            out.add(v);
+        }
+        return out;
+    }
+
+    /**
+     * Mirrors the webapp's {@code VacancySpecService#minVectorScore}: {@link
+     * SyncPreferences#NO_VECTOR_SCORE_MIN_FILTER} means the filter is off, and a vacancy never
+     * vector-matched yet ({@code cvMatchVectorScore == null}) always passes regardless of
+     * threshold, so vacancies pending scoring aren't hidden until a real score is available.
+     */
+    private static boolean isBelowMinVectorScore(VacancyEntity v, int minVectorScore) {
+        if (minVectorScore == SyncPreferences.NO_VECTOR_SCORE_MIN_FILTER) return false;
+        if (v.cvMatchVectorScore == null) return false;
+        return v.cvMatchVectorScore < minVectorScore;
+    }
+
     /** 0=marked, 1=fresh+preferred, 2=fresh, 3=preferred, 4=active, 5=applied/dismissed. */
     private static int sortBlock(VacancyEntity v, VacancyAdapter.FilterContext f, LocalDateTime now) {
         if (Boolean.TRUE.equals(v.marked)) return 0;
-        boolean active = v.appliedAt == null && !Boolean.TRUE.equals(v.dismissed);
+        boolean active = v.appliedAt == null && !Boolean.TRUE.equals(v.dismissed)
+                && !Boolean.TRUE.equals(v.removedRemotely);
         if (!active) return 5;
         LocalDateTime dt = parseDt(v.discoveredAt);
         boolean fresh = dt != null && !dt.isBefore(now.minusDays(FRESH_AGE_DAYS));
@@ -142,18 +200,15 @@ public final class VacancyFilter {
     }
 
     private static boolean isPreferredMatch(VacancyEntity v, VacancyAdapter.FilterContext f) {
-        if (v.company != null && f.prefCompanies.contains(v.company)) return true;
-        if (v.subSource != null && f.prefSubSources.contains(v.subSource)) return true;
+        if (v.company != null && f.prefCompanies.contains(v.company.toLowerCase())) return true;
+        if (v.subSource != null && f.prefSubSources.contains(v.subSource.toLowerCase())) return true;
         if (!f.prefLocations.isEmpty()) {
             for (String loc : tokens(v.locations)) {
-                if (f.prefLocations.contains(loc)) return true;
+                if (f.prefLocations.contains(loc.toLowerCase())) return true;
             }
         }
-        if (v.title != null && !f.prefTitles.isEmpty()) {
-            String titleLower = v.title.toLowerCase();
-            for (String t : f.prefTitles) {
-                if (!t.isEmpty() && titleLower.contains(t)) return true;
-            }
+        if (v.title != null && !f.prefTitles.isEmpty() && f.prefTitleMatcher.matchesAny(v.title.toLowerCase())) {
+            return true;
         }
         if (!f.prefSkills.isEmpty()) {
             for (String s : tokens(v.skills)) {

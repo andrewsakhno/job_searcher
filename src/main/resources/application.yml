@@ -65,9 +65,13 @@ job-searcher:
     solidjobs:
       enabled: true
       urls:
-        # Angular SSR page — ng-state contains all IT offers embedded in the HTML.
-        # Use /offers/{division} for all offers in a division, or /praca/{slug} for category-specific.
-        - "https://solid.jobs/offers/it"
+        # Angular SSR page — ng-state contains offers embedded in the HTML.
+        # /offers/{division} used to list all division offers directly but was restructured
+        # (confirmed live 2026-09-01) into a category-index page with no offers array at all —
+        # the real per-category offers live at /praca/{slug} instead (still the object+"offers"
+        # sub-array layout SolidJobsScraperService already parses). "java-developer" is the only
+        # java/kotlin/spring/backend-relevant slug in the site's canonical-map/it category list.
+        - "https://solid.jobs/praca/java-developer"
 
     remotive:
       enabled: true
@@ -117,6 +121,11 @@ job-searcher:
         # are appended automatically by the scraper. Facets repeat for OR, e.g. countries=PL&countries=DE;
         # add "&skills=java" to narrow further, "_mode=and" / "_exclude" suffix a facet to change its logic.
         - "https://freehire.dev/api/v1/jobs/search?is_tech=tech&countries=PL&sort=posted_at&order=desc"
+        # The general feed above caps at 10000 results (API's offset+limit limit) shared across every
+        # tech role, so on busy days it re-fetches mostly-duplicate postings and Java-tagged ones fall
+        # out of the window before genuinely new ones surface (confirmed live: 4033 java-skilled PL
+        # postings total, well under the 10000 cap) — a dedicated facet URL gives Java its own budget.
+        - "https://freehire.dev/api/v1/jobs/search?is_tech=tech&countries=PL&skills=java&sort=posted_at&order=desc"
 
     avito:
       enabled: false
@@ -156,6 +165,23 @@ job-searcher:
       # Public JSON feed, newest-first, all-remote. limit is hard-capped at 20 server-side and
       # searchTerm/category(ies) don't filter (verified live) — relevance is applied client-side
       # against each job's categories/title (java/kotlin/spring), paginated via offset.
+
+    pracuj:
+      enabled: true
+      urls:
+        # it.pracuj.pl — Grupa Pracuj's IT-only subdomain of pracuj.pl, no auth/cookie needed
+        # (unlike theprotocol.it, no Cloudflare challenge on plain requests). Pagination via
+        # &pn=N is appended automatically. Narrow with the site's own search params if desired.
+        - "https://it.pracuj.pl/praca"
+
+    olx:
+      enabled: true
+      urls:
+        # www.olx.pl's own public REST API (same one the SSR page hydrates from), category_id=4
+        # is the whole "Praca" (jobs) tree — no auth/cookie needed. offset/limit are appended
+        # automatically for pagination; narrow with the site's own filter query params if desired
+        # (e.g. &filter_enum_type=fulltime).
+        - "https://www.olx.pl/api/v1/offers?category_id=4"
 
   location-normalization:
     Remote:

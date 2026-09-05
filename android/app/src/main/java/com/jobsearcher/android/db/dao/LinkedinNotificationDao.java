@@ -33,4 +33,8 @@ public interface LinkedinNotificationDao {
     /** Ids awaiting {@code sent} before this sync's full replace runs — used to detect which ones just resolved, see {@code SyncManager#applyLinkedinNotifications}. */
     @Query("SELECT id FROM linkedin_notifications WHERE sent = 0")
     List<Long> findNotSentIds();
+
+    /** Used by {@code FcmService} to drop a just-arrived push for a draft the local mirror already knows is resolved — see its call site for why this can happen despite the FCM-side TTL/collapse key. */
+    @Query("SELECT * FROM linkedin_notifications WHERE id = :id")
+    LinkedinNotificationEntity findById(long id);
 }

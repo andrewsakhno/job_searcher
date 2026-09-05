@@ -18,6 +18,7 @@ public class PropertyApiController {
 
     private static final Set<String> ALLOWED_FILTER_NAMES =
             Set.of("companies", "locations", "sources", "subSources", "skills", "actions", "titles", "fbGroups", "fbAuthors");
+    private static final int MIN_EXCLUDED_TITLE_LENGTH = 3;
 
     private final FilterTitlesRepository titlesRepo;
     private final FilterSkillsRepository skillsRepo;
@@ -57,7 +58,8 @@ public class PropertyApiController {
 
     private static boolean isAllowedKvKey(String key) {
         return key.startsWith("filter_popup_") || key.equals("search_divider_width")
-                || key.equals("parse_score_enabled") || key.equals("hide_applied_deleted");
+                || key.equals("parse_score_enabled") || key.equals("hide_applied_deleted")
+                || key.equals("vector_score_min_filter");
     }
 
     @GetMapping("/kv/{key}")
@@ -126,6 +128,14 @@ public class PropertyApiController {
         switch (name) {
             case "titles" -> {
                 if (value.isEmpty()) { titlesRepo.deleteAll(); return; }
+                if (!preferred && value.trim().length() < MIN_EXCLUDED_TITLE_LENGTH) {
+                    // Excluded titles are matched as a raw substring against every vacancy title
+                    // (see VacancySpecService.resolveNonExcludedTitleIds / AhoCorasick) — a short
+                    // pattern like a single letter matches nearly every title and silently hides
+                    // the whole vacancy list, so refuse to save one.
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                            "Excluded title must be at least " + MIN_EXCLUDED_TITLE_LENGTH + " characters");
+                }
                 Optional<FilterTitles> ex = titlesRepo.findById(value);
                 if (ex.isPresent() && ex.get().isPreferred() == preferred) return;
                 FilterTitles fs = new FilterTitles(value, LocalDateTime.now());

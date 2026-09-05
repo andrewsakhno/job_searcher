@@ -30,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -144,6 +145,13 @@ public class CvGenerationService {
      */
     public static final String OPTIMIZED_ENABLED_KEY = "cv_generate_optimized_enabled";
 
+    /**
+     * Skill-group category the optimized patch path files vector-matched-but-unstated vacancy skills
+     * under (see {@link #injectVectorMatchedSkills}) — reused verbatim if the base document already
+     * has a group with this name, else created fresh at the end of the skills list.
+     */
+    private static final String VECTOR_SKILLS_CATEGORY = "Key Skills";
+
     private final RateLimiterService rateLimiterService;
     private final JobPostingManager jobPostingManager;
     private final JsPropertyManager jsPropertyManager;
@@ -155,6 +163,7 @@ public class CvGenerationService {
     private final CvRenderService renderService;
     private final DefaultValuesConfig defaultValuesConfig;
     private final VacancyDescriptionRefresher descriptionRefresher;
+    private final VectorMatchService vectorMatchService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /** Result of {@link #buildPatch}: either a normal {@link CvPatch}, or (mutually exclusive) a raised clarifications JSON — same short-circuit shape as the legacy path's {@link #extractClarificationsJson}. */
@@ -176,7 +185,8 @@ public class CvGenerationService {
                                GeneratedCvBaseManager generatedCvBaseManager,
                                CvRenderService renderService,
                                DefaultValuesConfig defaultValuesConfig,
-                               VacancyDescriptionRefresher descriptionRefresher) {
+                               VacancyDescriptionRefresher descriptionRefresher,
+                               VectorMatchService vectorMatchService) {
         this.rateLimiterService = rateLimiterService;
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
@@ -188,6 +198,7 @@ public class CvGenerationService {
         this.renderService = renderService;
         this.defaultValuesConfig = defaultValuesConfig;
         this.descriptionRefresher = descriptionRefresher;
+        this.vectorMatchService = vectorMatchService;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_GENERATE, this::runGenerate);
     }
 
@@ -698,7 +709,8 @@ public class CvGenerationService {
         }
 
         CvDocument base = buildBaseDocument(masterCv, language, engine, model);
-        PatchResult patchResult = buildPatch(base, nullSafe(job.getTitle()), nullSafe(job.getCompany()), description, language, engine, model);
+        List<String> vectorMatchedSkills = tryVectorMatchedSkills(job);
+        PatchResult patchResult = buildPatch(base, nullSafe(job.getTitle()), nullSafe(job.getCompany()), description, vectorMatchedSkills, language, engine, model);
 
         if (patchResult.clarificationsJson() != null) {
             String provider = engine.getProviderId().name();
@@ -711,6 +723,8 @@ public class CvGenerationService {
         }
 
         CvDocument doc = mergeBaseAndPatch(base, patchResult.patch());
+        doc = stripOptionalMarkers(doc);
+        doc = injectVectorMatchedSkills(doc, vectorMatchedSkills);
         doc = maybeReview(doc, masterCv, description, language, "jobId=" + jobId + " (optimized)", engine);
         String normalized = objectMapper.writeValueAsString(doc);
         String provider = engine.getProviderId().name();
@@ -731,7 +745,8 @@ public class CvGenerationService {
         }
 
         CvDocument base = buildBaseDocument(masterCv, language, engine, model);
-        PatchResult patchResult = buildPatch(base, "", "", description, language, engine, model);
+        List<String> vectorMatchedSkills = tryVectorMatchedSkillsManual(description);
+        PatchResult patchResult = buildPatch(base, "", "", description, vectorMatchedSkills, language, engine, model);
 
         if (patchResult.clarificationsJson() != null) {
             log.info("CV generate (manual, optimized): LLM requested clarifications: {}", patchResult.clarificationsJson());
@@ -739,6 +754,8 @@ public class CvGenerationService {
         }
 
         CvDocument doc = mergeBaseAndPatch(base, patchResult.patch());
+        doc = stripOptionalMarkers(doc);
+        doc = injectVectorMatchedSkills(doc, vectorMatchedSkills);
         doc = maybeReview(doc, masterCv, description, language, "manual (optimized)", engine);
         String normalized = objectMapper.writeValueAsString(doc);
         String html = renderService.renderHtml(doc);
@@ -832,7 +849,7 @@ public class CvGenerationService {
      * patch.
      */
     private PatchResult buildPatch(CvDocument base, String vacancyTitleField, String company, String description,
-                                    String language, LLMAbstractEngine engine, String model) throws Exception {
+                                    List<String> vectorMatchedSkills, String language, LLMAbstractEngine engine, String model) throws Exception {
         String patchPrompt = jsPropertyManager.findById(PATCH_PROMPT_KEY).map(JsProperty::getValue)
                 .filter(v -> !v.isBlank()).orElse(defaultValuesConfig.getCvGeneratePatchPrompt());
         String clarificationGuide = jsPropertyManager.findById(CLARIFICATION_PROMPT_KEY).map(JsProperty::getValue)
@@ -842,6 +859,7 @@ public class CvGenerationService {
                 + "\n\n" + clarificationGuide
                 + "\n\nWrite all new text in " + language + "."
                 + "\n\nBASE CV SUMMARY:\n" + buildCondensedBase(base)
+                + vectorMatchedSkillsBlock(vectorMatchedSkills)
                 + "\n\nVACANCY:\nTitle: " + nullSafe(vacancyTitleField)
                 + "\nCompany: " + nullSafe(company)
                 + "\nDescription:\n" + PromptSafety.wrapUntrusted(description);
@@ -860,6 +878,80 @@ public class CvGenerationService {
         } catch (Exception e) {
             throw new IllegalStateException("LLM returned unparseable CV patch JSON: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Best-effort, free local pre-match of vacancy skill tags against the candidate's own skill list
+     * via {@link VectorMatchService#matchJobSkills} (pgvector cosine similarity, no LLM call) — the
+     * result seeds both {@link #vectorMatchedSkillsBlock} (so the patch LLM call doesn't need to spend
+     * output re-deriving what's already known) and {@link #injectVectorMatchedSkills} (a guaranteed,
+     * exact-wording fallback in case the model omits or paraphrases one). Any failure (no structured
+     * skill tags, no candidate skills on {@code /profile}, embedding provider unavailable) degrades to
+     * an empty list — this is a cost/ATS-keyword optimization on top of the optimized path, never a
+     * reason to fail generation.
+     */
+    private List<String> tryVectorMatchedSkills(JobPosting job) {
+        try {
+            return vectorMatchService.matchJobSkills(job).matchedSkills();
+        } catch (Exception e) {
+            log.info("CV generate: vector skill pre-match unavailable for jobId={}: {}", job.getJobId(), e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** Manual-paste analogue of {@link #tryVectorMatchedSkills}. */
+    private List<String> tryVectorMatchedSkillsManual(String description) {
+        try {
+            return vectorMatchService.matchManualSkills(description).matchedSkills();
+        } catch (Exception e) {
+            log.info("CV generate (manual): vector skill pre-match unavailable: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** Prompt block telling the patch LLM which vacancy skills are already confirmed matches — it should focus {@code skills_additions} on genuinely new terms instead of re-deriving the whole list. Empty string (no-op) when the vector pre-match found nothing. */
+    private String vectorMatchedSkillsBlock(List<String> vectorMatchedSkills) {
+        if (vectorMatchedSkills == null || vectorMatchedSkills.isEmpty()) return "";
+        return "\n\nSKILLS ALREADY CONFIRMED AS MATCHING THE CANDIDATE (added automatically in their exact vacancy wording — do NOT restate these in skills_additions, only add genuinely different/missing skills there):\n"
+                + String.join(", ", vectorMatchedSkills);
+    }
+
+    /**
+     * Guaranteed, exact-wording safety net for ATS keyword matching: files every vector-matched
+     * vacancy skill (see {@link #tryVectorMatchedSkills}) that isn't already present anywhere in
+     * {@code doc}'s skills (case-insensitive substring check) under {@link #VECTOR_SKILLS_CATEGORY} —
+     * reusing that category if the base document already has one, else appending a new group. Runs
+     * after {@link #mergeBaseAndPatch} so it complements, rather than depends on, whatever the LLM
+     * patch itself already added. No-op (returns {@code doc} unchanged) when there's nothing left to
+     * add.
+     */
+    private CvDocument injectVectorMatchedSkills(CvDocument doc, List<String> vectorMatchedSkills) {
+        if (vectorMatchedSkills == null || vectorMatchedSkills.isEmpty()) return doc;
+        List<CvDocument.SkillGroup> skills = doc.skills() != null ? new ArrayList<>(doc.skills()) : new ArrayList<>();
+        String existingItemsLower = skills.stream()
+                .map(CvDocument.SkillGroup::items)
+                .filter(Objects::nonNull)
+                .map(s -> s.toLowerCase(Locale.ROOT))
+                .reduce("", (a, b) -> a + ", " + b);
+        List<String> toAdd = vectorMatchedSkills.stream()
+                .filter(s -> s != null && !s.isBlank())
+                .filter(s -> !existingItemsLower.contains(s.toLowerCase(Locale.ROOT)))
+                .distinct()
+                .toList();
+        if (toAdd.isEmpty()) return doc;
+
+        int idx = indexOfCategory(skills, VECTOR_SKILLS_CATEGORY);
+        if (idx >= 0) {
+            CvDocument.SkillGroup existing = skills.get(idx);
+            String merged = nullSafe(existing.items()).isBlank()
+                    ? String.join(", ", toAdd)
+                    : existing.items() + ", " + String.join(", ", toAdd);
+            skills.set(idx, new CvDocument.SkillGroup(existing.category(), merged));
+        } else {
+            skills.add(new CvDocument.SkillGroup(VECTOR_SKILLS_CATEGORY, String.join(", ", toAdd)));
+        }
+        return new CvDocument(doc.name(), doc.title(), doc.contacts(), doc.summary(), doc.experienceAndRoles(),
+                skills, doc.experience(), doc.education(), doc.vacancyTitle());
     }
 
     /** Applies a {@link CvPatch} on top of {@code base}, producing the final {@link CvDocument} — pure Java, no LLM call. */
@@ -917,6 +1009,25 @@ public class CvGenerationService {
 
         return new CvDocument(base.name(), base.title(), base.contacts(), summary, experienceAndRoles,
                 skills, experience, base.education(), vacancyTitle);
+    }
+
+    /**
+     * Removes the base document's {@code **skill**} optional-marker asterisks (deliberately kept
+     * through {@link #buildBaseDocument} and {@link #buildPatch} — see {@code cv_generate_base_prompt}
+     * rule 4 and {@code cv_generate_patch_prompt} rule 8 — so the patch LLM can detect and act on them)
+     * from every experience entry's {@code tools} string. Must run after {@link #mergeBaseAndPatch}:
+     * the patch call only ever reads the markers to decide whether to add a bullet, it never rewrites
+     * {@code tools} itself, so the asterisks are still there on the merged document and would otherwise
+     * leak into the rendered CV verbatim.
+     */
+    private CvDocument stripOptionalMarkers(CvDocument doc) {
+        if (doc.experience() == null) return doc;
+        List<CvDocument.Experience> experience = doc.experience().stream()
+                .map(exp -> new CvDocument.Experience(exp.period(), exp.company(), exp.customer(), exp.role(),
+                        exp.bullets(), exp.tools() == null ? null : exp.tools().replace("**", "")))
+                .toList();
+        return new CvDocument(doc.name(), doc.title(), doc.contacts(), doc.summary(), doc.experienceAndRoles(),
+                doc.skills(), experience, doc.education(), doc.vacancyTitle());
     }
 
     private int indexOfCategory(List<CvDocument.SkillGroup> skills, String category) {

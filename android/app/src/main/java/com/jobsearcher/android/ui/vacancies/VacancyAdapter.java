@@ -18,6 +18,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.AsyncListDiffer;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -52,6 +53,8 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         void onCvPill(VacancyEntity vacancy);
         /** Tap on the score pill of a not-yet-scored vacancy — request webapp-side scoring. */
         void onRequestScore(VacancyEntity vacancy);
+        /** Tap on the vector-match pill of a not-yet-scored vacancy — request webapp-side scoring. */
+        void onRequestVectorMatch(VacancyEntity vacancy);
         /** Long-press menu "Reload" — pulls this vacancy's current data straight from the webapp. */
         void onReload(VacancyEntity vacancy);
     }
@@ -91,20 +94,25 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
 
     /** Preferred/excluded filter values derived from filter_entries (matches webapp logic). */
     static class FilterContext {
-        final Set<String> prefCompanies = new HashSet<>();
-        final Set<String> excCompanies  = new HashSet<>();
-        final Set<String> prefLocations = new HashSet<>();
-        final Set<String> excLocations  = new HashSet<>();
+        final Set<String> prefCompanies = new HashSet<>(); // lowercase
+        final Set<String> excCompanies  = new HashSet<>(); // lowercase
+        final Set<String> prefLocations = new HashSet<>(); // lowercase
+        final Set<String> excLocations  = new HashSet<>(); // lowercase
         final Set<String> prefSkills    = new HashSet<>(); // lowercase
         final Set<String> excSkills     = new HashSet<>(); // lowercase
         final List<String> prefTitles   = new ArrayList<>(); // lowercase patterns
         final List<String> excTitles    = new ArrayList<>(); // lowercase patterns
-        final Set<String> includeSources = new HashSet<>();  // include-only filter
+        // Multi-pattern substring matchers over prefTitles/excTitles (see AhoCorasick) — built once
+        // per FilterContext instead of re-scanning every pattern per vacancy title. Initialized empty
+        // so the default-constructed FilterContext (used before the first setFilters() call) is safe too.
+        AhoCorasick prefTitleMatcher = AhoCorasick.build(prefTitles);
+        AhoCorasick excTitleMatcher = AhoCorasick.build(excTitles);
+        final Set<String> includeSources = new HashSet<>();  // include-only filter, lowercase
         // subSources has no management UI on Android (unlike the other filter types above) — its
         // entries only ever arrive via sync from the webapp's "Sub-sources" filter, but the exclude/
         // preferred-boost logic still applies (mirrors VacancySpecService's subSource handling).
-        final Set<String> prefSubSources = new HashSet<>();
-        final Set<String> excSubSources  = new HashSet<>();
+        final Set<String> prefSubSources = new HashSet<>(); // lowercase
+        final Set<String> excSubSources  = new HashSet<>(); // lowercase
         final List<String> actionValues = new ArrayList<>(); // "apply"/"delete"/"none"
 
         static FilterContext from(List<FilterEntryEntity> entries) {
@@ -116,10 +124,10 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                 String type = e.filterType == null ? "" : e.filterType;
                 switch (type) {
                     case "companies":
-                        (e.preferred ? c.prefCompanies : c.excCompanies).add(e.value);
+                        (e.preferred ? c.prefCompanies : c.excCompanies).add(e.value.toLowerCase());
                         break;
                     case "locations":
-                        (e.preferred ? c.prefLocations : c.excLocations).add(e.value);
+                        (e.preferred ? c.prefLocations : c.excLocations).add(e.value.toLowerCase());
                         break;
                     case "skills":
                         (e.preferred ? c.prefSkills : c.excSkills).add(e.value.toLowerCase());
@@ -128,10 +136,10 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                         (e.preferred ? c.prefTitles : c.excTitles).add(e.value.toLowerCase());
                         break;
                     case "sources":
-                        c.includeSources.add(e.value);
+                        c.includeSources.add(e.value.toLowerCase());
                         break;
                     case "subSources":
-                        (e.preferred ? c.prefSubSources : c.excSubSources).add(e.value);
+                        (e.preferred ? c.prefSubSources : c.excSubSources).add(e.value.toLowerCase());
                         break;
                     case "actions":
                         c.actionValues.add(e.value);
@@ -140,11 +148,29 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                         break;
                 }
             }
+            c.prefTitleMatcher = AhoCorasick.build(c.prefTitles);
+            c.excTitleMatcher = AhoCorasick.build(c.excTitles);
             return c;
         }
     }
 
-    private List<VacancyEntity> items = new ArrayList<>();
+    // VacancyEntity has 25+ fields, so its generated equals() is not cheap; a job list can run into
+    // the thousands, and recompute() fires on every debounced keystroke, filter toggle, and sync, so
+    // computing the diff on the calling (main) thread showed up as jank while typing/filtering.
+    // AsyncListDiffer runs DiffUtil.calculateDiff on a background thread and posts the resulting
+    // notifyItem*() calls back to the main thread itself.
+    private final AsyncListDiffer<VacancyEntity> differ = new AsyncListDiffer<>(this,
+        new DiffUtil.ItemCallback<VacancyEntity>() {
+            @Override
+            public boolean areItemsTheSame(@NonNull VacancyEntity oldItem, @NonNull VacancyEntity newItem) {
+                return oldItem.jobId.equals(newItem.jobId);
+            }
+
+            @Override
+            public boolean areContentsTheSame(@NonNull VacancyEntity oldItem, @NonNull VacancyEntity newItem) {
+                return oldItem.equals(newItem);
+            }
+        });
     private FilterContext filters = new FilterContext();
     // Lowercased companies with at least one applied vacancy elsewhere in the list, set by
     // VacanciesFragment; mirrors the webapp's appliedCompanies-driven dashed company pill.
@@ -154,10 +180,8 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
     // with a yellow background until the score arrives with a later sync (cvMatchScore becomes
     // non-null, at which point the unscored branch below no longer runs for that row).
     private final Set<String> pendingScoreRequests = new HashSet<>();
-    // Pill colors depend on `filters` as well as the entity itself, so a filter change must
-    // force a rebind of every surviving row even though the VacancyEntity content is unchanged —
-    // see setItems().
-    private boolean filtersChangedSinceLastBind = false;
+    // Same idiom as pendingScoreRequests, for the vector-match ("V") pill's POST /api/jobs/cv-match-vector request.
+    private final Set<String> pendingVectorScoreRequests = new HashSet<>();
 
     /**
      * Diffs against the currently shown list instead of resetting everything, so RecyclerView's
@@ -165,44 +189,25 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
      * and slide the rest into the freed space, instead of the list just snapping to its new shape.
      */
     public void setItems(List<VacancyEntity> items) {
-        List<VacancyEntity> newItems = items != null ? items : new ArrayList<>();
-        List<VacancyEntity> oldItems = this.items;
-        boolean forceContentRefresh = filtersChangedSinceLastBind;
-        filtersChangedSinceLastBind = false;
-
-        DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
-            @Override
-            public int getOldListSize() { return oldItems.size(); }
-
-            @Override
-            public int getNewListSize() { return newItems.size(); }
-
-            @Override
-            public boolean areItemsTheSame(int oldPos, int newPos) {
-                return oldItems.get(oldPos).jobId.equals(newItems.get(newPos).jobId);
-            }
-
-            @Override
-            public boolean areContentsTheSame(int oldPos, int newPos) {
-                return !forceContentRefresh && oldItems.get(oldPos).equals(newItems.get(newPos));
-            }
-        });
-        this.items = newItems;
-        diff.dispatchUpdatesTo(this);
+        differ.submitList(items != null ? items : new ArrayList<>());
     }
 
-    /** Stores the new filters; the rebind they force is folded into the next setItems() diff
-     *  pass (always called right after by VacanciesFragment.recompute()) so both the membership
-     *  change and the pill-color refresh animate together in one pass. */
+    /**
+     * Stores the new filters and forces an immediate rebind of every visible row, since pill
+     * colors depend on `filters` as well as the VacancyEntity content — a DiffUtil content-diff
+     * wouldn't see this as a change. Decoupled from setItems()'s diff (always called right after by
+     * VacanciesFragment.recompute()) since that diff now runs asynchronously and can't reliably
+     * pick up a flag flipped from here by the time it actually runs.
+     */
     public void setFilters(List<FilterEntryEntity> entries) {
         this.filters = FilterContext.from(entries);
-        filtersChangedSinceLastBind = true;
+        notifyItemRangeChanged(0, getItemCount());
     }
 
     /** Sets the lowercased "already applied to this company" set; forces a rebind like setFilters(). */
     public void setAppliedCompanies(Set<String> companiesLower) {
         this.appliedCompaniesLower = companiesLower != null ? companiesLower : new HashSet<>();
-        filtersChangedSinceLastBind = true;
+        notifyItemRangeChanged(0, getItemCount());
     }
 
     public void setActionListener(ActionListener listener) {
@@ -211,14 +216,28 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
 
     /** Used by VacanciesFragment's swipe-to-dismiss ItemTouchHelper to inspect a row before allowing the swipe. */
     public VacancyEntity getItem(int position) {
-        return position >= 0 && position < items.size() ? items.get(position) : null;
+        List<VacancyEntity> current = differ.getCurrentList();
+        return position >= 0 && position < current.size() ? current.get(position) : null;
     }
 
     /** Marks a vacancy's "%" pill as request-sent (yellow background) and rebinds its row. */
     public void markScoreRequested(String jobId) {
         pendingScoreRequests.add(jobId);
-        for (int i = 0; i < items.size(); i++) {
-            if (items.get(i).jobId.equals(jobId)) {
+        List<VacancyEntity> current = differ.getCurrentList();
+        for (int i = 0; i < current.size(); i++) {
+            if (current.get(i).jobId.equals(jobId)) {
+                notifyItemChanged(i);
+                break;
+            }
+        }
+    }
+
+    /** Marks a vacancy's "V" pill as request-sent (yellow background) and rebinds its row. */
+    public void markVectorScoreRequested(String jobId) {
+        pendingVectorScoreRequests.add(jobId);
+        List<VacancyEntity> current = differ.getCurrentList();
+        for (int i = 0; i < current.size(); i++) {
+            if (current.get(i).jobId.equals(jobId)) {
                 notifyItemChanged(i);
                 break;
             }
@@ -235,12 +254,12 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
 
     @Override
     public void onBindViewHolder(@NonNull VacancyViewHolder holder, int position) {
-        holder.bind(items.get(position), filters);
+        holder.bind(differ.getCurrentList().get(position), filters);
     }
 
     @Override
     public int getItemCount() {
-        return items.size();
+        return differ.getCurrentList().size();
     }
 
     class VacancyViewHolder extends RecyclerView.ViewHolder {
@@ -266,12 +285,17 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         void bind(VacancyEntity v, FilterContext f) {
             Context ctx = itemView.getContext();
             String titleLower = v.title == null ? "" : v.title.toLowerCase();
+            // Read once per bind (SharedPreferences lookup) instead of once per score pill.
+            SyncPreferences syncPrefs = new SyncPreferences(ctx);
+            int scoreGreen = syncPrefs.getCvMatchThresholdGreen();
+            int scoreYellowLow = syncPrefs.getCvMatchThresholdYellowLow();
+            int scoreYellowHigh = syncPrefs.getCvMatchThresholdYellowHigh();
 
             // Title pill
             flTitle.removeAllViews();
             int titleBg = TITLE_BG, titleText = TITLE_TEXT;
-            if (matchesAny(titleLower, f.prefTitles)) { titleBg = PREF_BG; titleText = Color.BLACK; }
-            else if (matchesAny(titleLower, f.excTitles)) { titleBg = TITLE_EXC_BG; titleText = EXC_TEXT; }
+            if (f.prefTitleMatcher.matchesAny(titleLower)) { titleBg = PREF_BG; titleText = Color.BLACK; }
+            else if (f.excTitleMatcher.matchesAny(titleLower)) { titleBg = TITLE_EXC_BG; titleText = EXC_TEXT; }
             TextView titlePill = makePill(ctx, v.title != null ? v.title : "", titleBg, 0, 0, titleText, 12);
             titlePill.setMaxWidth(cardContentWidthPx(ctx));
             titlePill.setSingleLine(false);
@@ -289,13 +313,9 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             // (the result arrives with a later sync).
             if (v.cvMatchScore != null) {
                 int score = v.cvMatchScore;
-                SyncPreferences syncPrefs = new SyncPreferences(ctx);
-                int green = syncPrefs.getCvMatchThresholdGreen();
-                int yellowLow = syncPrefs.getCvMatchThresholdYellowLow();
-                int yellowHigh = syncPrefs.getCvMatchThresholdYellowHigh();
                 int scoreBg, scoreText;
-                if (score > green) { scoreBg = SCORE_GREEN_BG; scoreText = Color.WHITE; }
-                else if (score > yellowLow && score < yellowHigh) { scoreBg = SCORE_YELLOW_BG; scoreText = SCORE_YELLOW_TEXT; }
+                if (score > scoreGreen) { scoreBg = SCORE_GREEN_BG; scoreText = Color.WHITE; }
+                else if (score > scoreYellowLow && score < scoreYellowHigh) { scoreBg = SCORE_YELLOW_BG; scoreText = SCORE_YELLOW_TEXT; }
                 else { scoreBg = SCORE_RED_BG; scoreText = Color.WHITE; }
                 TextView scorePill = makePill(ctx, score + "%", scoreBg, 0, 0, scoreText, 12);
                 scorePill.setOnClickListener(v2 -> showCvMatchDialog(ctx, v));
@@ -309,6 +329,29 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                     if (actionListener != null) actionListener.onRequestScore(v);
                 });
                 flTitle.addView(scorePill);
+            }
+
+            // Vector-match pill (free, LLM-generation-free % match; VectorMatchService, structural
+            // sibling of the CV-match score pill above) — tap an unscored "V" pill to ask the webapp
+            // to score it, the result arrives with a later sync just like CV-match.
+            if (v.cvMatchVectorScore != null) {
+                int score = v.cvMatchVectorScore;
+                int scoreBg, scoreText;
+                if (score > scoreGreen) { scoreBg = SCORE_GREEN_BG; scoreText = Color.WHITE; }
+                else if (score > scoreYellowLow && score < scoreYellowHigh) { scoreBg = SCORE_YELLOW_BG; scoreText = SCORE_YELLOW_TEXT; }
+                else { scoreBg = SCORE_RED_BG; scoreText = Color.WHITE; }
+                TextView vectorPill = makePill(ctx, "V " + score + "%", scoreBg, 0, 0, scoreText, 12);
+                vectorPill.setOnClickListener(v2 -> showVectorMatchDialog(ctx, v));
+                flTitle.addView(vectorPill);
+            } else {
+                boolean requestSent = pendingVectorScoreRequests.contains(v.jobId);
+                TextView vectorPill = requestSent
+                    ? makePill(ctx, "V", SCORE_YELLOW_BG, 0, 0, SCORE_YELLOW_TEXT, 12)
+                    : makePill(ctx, "V", SKILL_BG, BORDER_DEFAULT, 1, MUTED_TEXT, 12);
+                vectorPill.setOnClickListener(v2 -> {
+                    if (actionListener != null) actionListener.onRequestVectorMatch(v);
+                });
+                flTitle.addView(vectorPill);
             }
 
             // "CV" pill — blue when the webapp has a generated tailored CV (preview/download on
@@ -325,7 +368,7 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             // Company + source pills (same line, wraps together)
             flCompanySource.removeAllViews();
             if (v.company != null && !v.company.isEmpty()) {
-                boolean pref = f.prefCompanies.contains(v.company);
+                boolean pref = f.prefCompanies.contains(v.company.toLowerCase());
                 // "You already applied to this company" — same-company pending vacancy, not this one.
                 boolean alreadyAppliedCompany = v.appliedAt == null
                         && appliedCompaniesLower.contains(v.company.toLowerCase());
@@ -350,8 +393,9 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             flLocation.removeAllViews();
             for (String token : splitTokens(v.locations)) {
                 int bg = NEUTRAL_BG, stroke = BORDER_DEFAULT, text = SKILL_TEXT;
-                if (f.prefLocations.contains(token)) { bg = PREF_BG; stroke = PREF_BORDER; text = PREF_TEXT; }
-                else if (f.excLocations.contains(token)) { bg = EXC_BG; stroke = EXC_BORDER; text = EXC_TEXT; }
+                String tokenLower = token.toLowerCase();
+                if (f.prefLocations.contains(tokenLower)) { bg = PREF_BG; stroke = PREF_BORDER; text = PREF_TEXT; }
+                else if (f.excLocations.contains(tokenLower)) { bg = EXC_BG; stroke = EXC_BORDER; text = EXC_TEXT; }
                 TextView pill = makePill(ctx, token, bg, stroke, 1, text, 12);
                 attachFilterClick(pill, "locations", token);
                 flLocation.addView(pill);
@@ -387,9 +431,14 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             boolean marked = Boolean.TRUE.equals(v.marked);
             boolean applied = v.appliedAt != null;
             boolean dismissed = Boolean.TRUE.equals(v.dismissed);
+            // Webapp no longer has this job_id (compacted or pruned) — kept locally instead of
+            // deleted so an already-visible pill doesn't just disappear; flagged red instead.
+            boolean removedRemotely = Boolean.TRUE.equals(v.removedRemotely);
             MaterialCardView card = (MaterialCardView) itemView;
             if (marked) {
                 card.setCardBackgroundColor(Color.parseColor("#ffe69c"));
+            } else if (removedRemotely) {
+                card.setCardBackgroundColor(Color.parseColor("#f8d7da"));
             } else if (applied) {
                 card.setCardBackgroundColor(Color.parseColor("#cfe2ff"));
             } else if (dismissed) {
@@ -397,7 +446,11 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             } else {
                 card.setCardBackgroundColor(defaultCardBg);
             }
-            if (applied) {
+            if (removedRemotely) {
+                tvStatus.setText(R.string.status_removed_remotely);
+                tvStatus.setVisibility(View.VISIBLE);
+                llActions.setVisibility(View.GONE);
+            } else if (applied) {
                 tvStatus.setText(R.string.status_applied);
                 tvStatus.setVisibility(View.VISIBLE);
                 llActions.setVisibility(View.GONE);
@@ -502,6 +555,42 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
 
             new android.app.AlertDialog.Builder(ctx)
                 .setTitle(ctx.getString(R.string.cv_match_dialog_title, v.cvMatchScore))
+                .setView(scroll)
+                .setPositiveButton(R.string.action_close, null)
+                .show();
+        }
+
+        /**
+         * Vector-match details: just the missing-skills breakdown (no matches list — the webapp
+         * doesn't persist matchedSkills for this scorer, only missingSkills), structural sibling of
+         * {@link #showCvMatchDialog}.
+         */
+        private void showVectorMatchDialog(Context ctx, VacancyEntity v) {
+            LinearLayout root = new LinearLayout(ctx);
+            root.setOrientation(LinearLayout.VERTICAL);
+            int pad = dp(ctx, 16);
+            root.setPadding(pad, pad, pad, pad);
+
+            root.addView(sectionLabel(ctx, ctx.getString(R.string.cv_match_differences_label)));
+            List<String> missing = splitLines(v.cvMatchVectorMissingSkills);
+            if (missing.isEmpty()) {
+                root.addView(makeDash(ctx));
+            } else {
+                FlexboxLayout diffFlex = new FlexboxLayout(ctx);
+                diffFlex.setFlexWrap(FlexWrap.WRAP);
+                for (String d : missing) {
+                    TextView pill = makePill(ctx, d, SKILL_BG, BORDER_DEFAULT, 1, SKILL_TEXT, 4);
+                    pill.setOnClickListener(v2 -> showAddSkillGapDialog(ctx, v.jobId, d));
+                    diffFlex.addView(pill);
+                }
+                root.addView(diffFlex);
+            }
+
+            ScrollView scroll = new ScrollView(ctx);
+            scroll.addView(root);
+
+            new android.app.AlertDialog.Builder(ctx)
+                .setTitle(ctx.getString(R.string.vector_match_dialog_title, v.cvMatchVectorScore))
                 .setView(scroll)
                 .setPositiveButton(R.string.action_close, null)
                 .show();
@@ -689,14 +778,6 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             if (!t.isEmpty()) out.add(t);
         }
         return out;
-    }
-
-    private static boolean matchesAny(String haystackLower, List<String> patternsLower) {
-        if (haystackLower.isEmpty()) return false;
-        for (String p : patternsLower) {
-            if (!p.isEmpty() && haystackLower.contains(p)) return true;
-        }
-        return false;
     }
 
     private static int dp(Context ctx, int dp) {

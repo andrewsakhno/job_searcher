@@ -16,6 +16,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
+import com.jobsearcher.android.MainActivity;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.FacebookPostEntity;
@@ -94,13 +95,21 @@ public class FacebookPostsFragment extends Fragment {
 
         // Pull-down: scoped FB-posts-only sync (pushes swipe-deletions, pulls a fresh snapshot),
         // never a full SyncManager#syncNow() — this tab's refresh must not touch vacancies/notes/etc.
+        // Routed through MainActivity#requestFacebookPostsSync (same pattern as the Vacancies tab's
+        // pull-to-refresh) so the shared status bar shows "searching for webapp" then "syncing with
+        // host" while this runs, instead of just the spinner with no feedback.
         SwipeRefreshLayout swipeRefresh = view.findViewById(R.id.swipe_refresh_facebook_posts);
-        swipeRefresh.setOnRefreshListener(() -> executor.execute(() -> {
-            syncManager.syncFacebookPostsOnly();
-            if (getActivity() != null) {
-                getActivity().runOnUiThread(() -> swipeRefresh.setRefreshing(false));
+        swipeRefresh.setOnRefreshListener(() -> {
+            Runnable finishRefresh = () -> swipeRefresh.setRefreshing(false);
+            if (getActivity() instanceof MainActivity) {
+                ((MainActivity) getActivity()).requestFacebookPostsSync(finishRefresh);
+            } else {
+                executor.execute(() -> {
+                    syncManager.syncFacebookPostsOnly();
+                    finishRefresh.run();
+                });
             }
-        }));
+        });
         swipeRefresh.setOnChildScrollUpCallback((parent, child) -> recyclerView.canScrollVertically(-1));
 
         EditText etRelevanceFilter = view.findViewById(R.id.et_relevance_filter);

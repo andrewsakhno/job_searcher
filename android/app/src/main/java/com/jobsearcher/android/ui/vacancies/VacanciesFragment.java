@@ -11,6 +11,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -19,9 +21,9 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebView;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -36,6 +38,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
+import com.google.android.material.color.MaterialColors;
 import com.jobsearcher.android.MainActivity;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
@@ -64,6 +67,9 @@ import retrofit2.Response;
 public class VacanciesFragment extends Fragment implements VacancyAdapter.ActionListener {
 
     private static final int PULL_TO_REFRESH_TRIGGER_DISTANCE_DP = 150;
+    private static final int SEARCH_DEBOUNCE_MS = 300;
+    private static final int VECTOR_SCORE_MIN_SAVE_DELAY_MS = 5000;
+    private static final int VECTOR_SCORE_MIN_STEP = 5;
     private static final String[] CV_LANGUAGES = {"English", "Polish", "Russian", "Ukrainian"};
 
     /**
@@ -71,7 +77,7 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
      * (fragment replaced) interrupts whatever is still running instead of letting it finish
      * against a dead view. networkExecutor is single-threaded so direct webapp calls (CV pill,
      * score pill) queue up instead of racing; dbExecutor is single-threaded for the same reason
-     * on local Room writes.
+     * on local Room writes, and also runs recompute()'s VacancyFilter.apply() pass (see recompute()).
      */
     private ExecutorService networkExecutor;
     private ExecutorService dbExecutor;
@@ -105,12 +111,32 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     private SyncManager syncManager;
     private EditText etSearch;
     private TextView tvBanner;
-    private CheckBox cbHideAppliedDeleted;
+    private ImageView ivHideAppliedDeleted;
+    private boolean hideAppliedDeleted;
     private TextView tvVacancyCount;
     private FrameLayout shatterOverlay;
+    private EditText etVectorScoreMin;
+
+    // afterTextChanged fires on every keystroke; a fast typist would otherwise hit the DB (LIKE
+    // scan) plus a full recompute()/adapter diff per character. Debouncing collapses that burst
+    // into a single query 300ms after the user stops typing.
+    private final Handler searchDebounceHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingSearchRunnable;
+
+    // Mirrors main.js's initVectorScoreFilter(): persisting (and re-filtering) on every keystroke
+    // or +/- tap would be wasteful, so the "V >=" threshold only saves to prefs 5s after it settles.
+    private final Handler vectorScoreMinDebounceHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingVectorScoreMinRunnable;
 
     private List<VacancyEntity> rawVacancies = new ArrayList<>();
     private List<FilterEntryEntity> filterEntries = new ArrayList<>();
+    // recompute() can fire several times in a quick burst (filter LiveData batch-delivering several
+    // rows, a swipe immediately followed by its own post-DB-write recompute(), etc). dbExecutor runs
+    // them strictly in submission order, so a stale call would otherwise still pay the full
+    // filter+sort cost only to have its result immediately overwritten by the next one. Each
+    // recompute() call stamps its dbExecutor task with the current generation; the task bails out
+    // early if a newer recompute() has already been requested by the time it would run or finish.
+    private final java.util.concurrent.atomic.AtomicLong recomputeGeneration = new java.util.concurrent.atomic.AtomicLong();
     // Lowercased companies with at least one applied vacancy, mirrors the webapp's
     // appliedCompanies set — used to flag "you already applied to this company" on other
     // still-open rows from the same company (see VacancyAdapter's dashed company pill).
@@ -143,12 +169,28 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
 
         tvBanner = view.findViewById(R.id.tv_new_vacancies_banner);
 
-        cbHideAppliedDeleted = view.findViewById(R.id.cb_hide_applied_deleted);
+        ivHideAppliedDeleted = view.findViewById(R.id.iv_hide_applied_deleted);
         tvVacancyCount = view.findViewById(R.id.tv_vacancy_count);
-        cbHideAppliedDeleted.setChecked(prefs.isHideAppliedDeleted());
-        cbHideAppliedDeleted.setOnCheckedChangeListener((btn, checked) -> {
-            prefs.setHideAppliedDeleted(checked);
+        hideAppliedDeleted = prefs.isHideAppliedDeleted();
+        updateHideAppliedDeletedIcon();
+        ivHideAppliedDeleted.setOnClickListener(v -> {
+            hideAppliedDeleted = !hideAppliedDeleted;
+            updateHideAppliedDeletedIcon();
+            prefs.setHideAppliedDeleted(hideAppliedDeleted);
             recompute();
+        });
+
+        etVectorScoreMin = view.findViewById(R.id.et_vector_score_min);
+        int savedMinVectorScore = prefs.getVectorScoreMinFilter();
+        if (savedMinVectorScore != SyncPreferences.NO_VECTOR_SCORE_MIN_FILTER) {
+            etVectorScoreMin.setText(String.valueOf(savedMinVectorScore));
+        }
+        view.findViewById(R.id.btn_vector_score_min_minus).setOnClickListener(b -> stepVectorScoreMin(-VECTOR_SCORE_MIN_STEP));
+        view.findViewById(R.id.btn_vector_score_min_plus).setOnClickListener(b -> stepVectorScoreMin(VECTOR_SCORE_MIN_STEP));
+        etVectorScoreMin.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { scheduleVectorScoreMinSave(); }
         });
 
         // Pull-down: run a real sync against the webapp, then reload from DB + hide banner.
@@ -176,7 +218,13 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         etSearch.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) { reloadWithKeyword(s.toString().trim()); }
+            @Override
+            public void afterTextChanged(Editable s) {
+                String keyword = s.toString().trim();
+                if (pendingSearchRunnable != null) searchDebounceHandler.removeCallbacks(pendingSearchRunnable);
+                pendingSearchRunnable = () -> reloadWithKeyword(keyword);
+                searchDebounceHandler.postDelayed(pendingSearchRunnable, SEARCH_DEBOUNCE_MS);
+            }
         });
 
         // Filter changes immediately re-filter/re-sort the current snapshot.
@@ -187,6 +235,29 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         });
 
         reloadWithKeyword("");
+    }
+
+    private void stepVectorScoreMin(int delta) {
+        Integer current = parseVectorScoreMin(etVectorScoreMin.getText().toString());
+        int base = current != null ? current : 0;
+        int next = Math.max(0, Math.min(100, base + delta));
+        etVectorScoreMin.setText(String.valueOf(next));
+        etVectorScoreMin.setSelection(etVectorScoreMin.getText().length());
+    }
+
+    private void scheduleVectorScoreMinSave() {
+        if (pendingVectorScoreMinRunnable != null) vectorScoreMinDebounceHandler.removeCallbacks(pendingVectorScoreMinRunnable);
+        pendingVectorScoreMinRunnable = () -> {
+            Integer parsed = parseVectorScoreMin(etVectorScoreMin.getText().toString());
+            prefs.setVectorScoreMinFilter(parsed != null ? parsed : SyncPreferences.NO_VECTOR_SCORE_MIN_FILTER);
+            recompute();
+        };
+        vectorScoreMinDebounceHandler.postDelayed(pendingVectorScoreMinRunnable, VECTOR_SCORE_MIN_SAVE_DELAY_MS);
+    }
+
+    private static Integer parseVectorScoreMin(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        try { return Integer.parseInt(raw.trim()); } catch (NumberFormatException e) { return null; }
     }
 
     /**
@@ -201,32 +272,70 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         dbExecutor.execute(() -> {
             List<VacancyEntity> vacancies = db.vacancyDao().searchOnce(keyword);
             Set<String> applied = new HashSet<>(db.vacancyDao().findAppliedCompaniesLower());
+            VacancyAdapter.FilterContext quickCtx = VacancyAdapter.FilterContext.from(filterEntries);
             runOnUi(() -> {
                 rawVacancies = vacancies != null ? vacancies : new ArrayList<>();
                 appliedCompanies = applied;
                 adapter.setAppliedCompanies(appliedCompanies);
+                // Paint the just-loaded local rows immediately (already sorted by discoveredAt DESC
+                // from the query) instead of leaving the list empty until recompute()'s heavier
+                // Aho-Corasick title-match+sort pass finishes on dbExecutor — recompute() below
+                // replaces this with the properly filtered/sorted view a moment later.
+                // VacancyFilter.applyQuick() applies every OTHER exclusion (hide applied/deleted,
+                // company/location/subSource/skills — all cheap set lookups, unlike title matching)
+                // so those don't flash into view for however long recompute() takes on a large list.
+                adapter.setItems(VacancyFilter.applyQuick(rawVacancies, quickCtx, hideAppliedDeleted, prefs.getVectorScoreMinFilter()));
                 recompute();
             });
         });
     }
 
+    /**
+     * VacancyFilter.apply() is O(vacancies * title length) for title matching (see AhoCorasick) plus
+     * O(vacancies) for the rest — with the list in the tens of thousands, running it synchronously
+     * here regularly blocked the main thread for 5+ seconds and produced input-dispatch ANRs.
+     * Snapshot the inputs and run the actual filtering on dbExecutor instead; only the resulting list
+     * assignment touches the UI thread. See recomputeGeneration for why a stale queued call bails out
+     * early instead of always running to completion.
+     */
+    private void updateHideAppliedDeletedIcon() {
+        int attr = hideAppliedDeleted ? android.R.attr.colorPrimary
+                : com.google.android.material.R.attr.colorOnSurfaceVariant;
+        ivHideAppliedDeleted.setColorFilter(MaterialColors.getColor(ivHideAppliedDeleted, attr));
+        ivHideAppliedDeleted.setAlpha(hideAppliedDeleted ? 1f : 0.55f);
+    }
+
     private void recompute() {
-        VacancyAdapter.FilterContext ctx = VacancyAdapter.FilterContext.from(filterEntries);
-        List<VacancyEntity> visible = VacancyFilter.apply(rawVacancies, ctx, cbHideAppliedDeleted.isChecked());
-        adapter.setItems(visible);
-        tvVacancyCount.setText(getString(R.string.vacancy_count_format, visible.size()));
+        List<VacancyEntity> vacanciesSnapshot = rawVacancies;
+        List<FilterEntryEntity> filterSnapshot = filterEntries;
+        boolean hideAppliedDeleted = this.hideAppliedDeleted;
+        int minVectorScore = prefs.getVectorScoreMinFilter();
+        long myGeneration = recomputeGeneration.incrementAndGet();
+        dbExecutor.execute(() -> {
+            if (recomputeGeneration.get() != myGeneration) return;
+            VacancyAdapter.FilterContext ctx = VacancyAdapter.FilterContext.from(filterSnapshot);
+            List<VacancyEntity> visible = VacancyFilter.apply(vacanciesSnapshot, ctx, hideAppliedDeleted, minVectorScore);
+            if (recomputeGeneration.get() != myGeneration) return;
+            runOnUi(() -> {
+                adapter.setItems(visible);
+                tvVacancyCount.setText(getString(R.string.vacancy_count_format, visible.size()));
+            });
+        });
     }
 
     /**
      * Swiping a card triggers the same dismiss flow as the card's "Dismiss" text link — dismissed
      * vacancies stay in the list (re-styled, actions row hidden) rather than being removed. The
-     * `dismissed` flag is flipped on the shared VacancyEntity and recompute() runs synchronously,
+     * `dismissed` flag is flipped on the shared VacancyEntity and the row is rebound synchronously,
      * inside onSwiped, before the async DB write: ItemTouchHelper resets the row's swipe offset
-     * right after onSwiped returns, so if that reset happened before the row's filtered/restyled
-     * state caught up, the card would flash back to its pre-swipe look and only then update once
-     * the DB round trip finished. Only one direction is active at a time, per the user's Settings
-     * choice (read live, so a settings change takes effect without restarting); already-applied/
-     * dismissed cards (no visible Apply/Dismiss row) aren't swipeable.
+     * right after onSwiped returns, so if that reset happened before the row's restyled state caught
+     * up, the card would flash back to its pre-swipe look and only then update once the DB round trip
+     * finished. A single-row notifyItemChanged (not the full recompute(), which now runs off-thread
+     * and is too slow to finish before onSwiped returns against a large list) gives that instant
+     * restyle; recompute() still follows right after to fix filtering/sort order (e.g. drop the row
+     * entirely when "hide applied/deleted" is on). Only one direction is active at a time, per the
+     * user's Settings choice (read live, so a settings change takes effect without restarting);
+     * already-applied/dismissed cards (no visible Apply/Dismiss row) aren't swipeable.
      */
     private void attachSwipeToDismiss(RecyclerView rv) {
         ItemTouchHelper helper = new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(0, 0) {
@@ -234,7 +343,8 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
             public int getSwipeDirs(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder viewHolder) {
                 int position = viewHolder.getBindingAdapterPosition();
                 VacancyEntity v = position == RecyclerView.NO_POSITION ? null : adapter.getItem(position);
-                if (v == null || v.appliedAt != null || Boolean.TRUE.equals(v.dismissed)) return 0;
+                if (v == null || v.appliedAt != null || Boolean.TRUE.equals(v.dismissed)
+                        || Boolean.TRUE.equals(v.removedRemotely)) return 0;
                 return "RIGHT".equals(prefs.getDismissSwipeDirection()) ? ItemTouchHelper.RIGHT : ItemTouchHelper.LEFT;
             }
 
@@ -252,6 +362,7 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
                 if (v == null) return;
                 spawnShatterEffect(viewHolder.itemView);
                 v.dismissed = true;
+                adapter.notifyItemChanged(position);
                 recompute();
                 onDismiss(v);
             }
@@ -264,6 +375,12 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
      * ItemTouchHelper's swipe translation, since View.draw() ignores a view's own transform) and
      * plays it as a one-shot "shattering" overlay positioned over the row's vacated spot. No
      * bearing on the dismiss flow — it's fired-and-forgotten alongside it.
+     *
+     * On rapid successive swipes, dozens of these ValueAnimators can end up running concurrently;
+     * if a frame callback is ever dropped for one (observed as a leftover full-opacity card stuck
+     * in shatterOverlay, showing through the real list below), the onEnd removal never fires and
+     * the child lingers forever since nothing else ever calls removeView on it. A postDelayed
+     * fallback tied to the same duration guarantees the overlay always gets cleared regardless.
      */
     private void spawnShatterEffect(View itemView) {
         int w = itemView.getWidth();
@@ -277,7 +394,11 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         lp.topMargin = itemView.getTop();
         shatter.setLayoutParams(lp);
         shatterOverlay.addView(shatter);
-        shatter.start(() -> shatterOverlay.removeView(shatter));
+        Runnable remove = () -> {
+            if (shatter.getParent() == shatterOverlay) shatterOverlay.removeView(shatter);
+        };
+        shatter.start(remove);
+        shatterOverlay.postDelayed(remove, CardShatterView.DURATION_MS + 300);
     }
 
     @Override
@@ -414,6 +535,34 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
             .show();
     }
 
+    @Override
+    public void onRequestVectorMatch(VacancyEntity vacancy) {
+        new AlertDialog.Builder(requireContext())
+            .setTitle(vacancy.title)
+            .setMessage(R.string.vector_match_request_message)
+            .setPositiveButton(R.string.action_request, (d, w) -> networkExecutor.execute(() -> {
+                String host = syncManager.resolveHost();
+                if (host == null) {
+                    toastOnUi(getString(R.string.toast_webapp_unreachable));
+                    return;
+                }
+                try {
+                    Response<Map<String, Object>> resp =
+                        syncManager.apiFor(host).requestVectorMatch(vacancy.jobId).execute();
+                    if (resp.isSuccessful()) {
+                        runOnUi(() -> adapter.markVectorScoreRequested(vacancy.jobId));
+                        toastOnUi(getString(R.string.toast_score_requested));
+                    } else {
+                        toastOnUi(getString(R.string.toast_webapp_error_code, resp.code()));
+                    }
+                } catch (Exception e) {
+                    toastOnUi(getString(R.string.toast_error_generic, e.getMessage()));
+                }
+            }))
+            .setNegativeButton(R.string.action_cancel, null)
+            .show();
+    }
+
     /** Preview of the webapp-rendered CV HTML with a "Download PDF" action. */
     private void showCvPreviewDialog(String host, VacancyEntity vacancy, String candidateName) {
         if (getContext() == null) return;
@@ -452,14 +601,14 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     private void downloadPdf(String host, VacancyEntity vacancy, String candidateName) {
         networkExecutor.execute(() -> {
             try {
-                byte[] bytes = db.vacancyDao().getPdfBytes(vacancy.jobId);
+                byte[] bytes = db.vacancyPdfDao().getPdfBytes(vacancy.jobId);
                 if (bytes == null || bytes.length == 0) {
                     Response<okhttp3.ResponseBody> resp =
                         syncManager.apiFor(host).getGeneratedCvPdf(vacancy.jobId).execute();
                     if (resp.isSuccessful() && resp.body() != null) {
                         bytes = resp.body().bytes();
                         // Persist so the next download of this CV is fully offline.
-                        db.vacancyDao().updatePdfBytes(vacancy.jobId, bytes);
+                        db.vacancyPdfDao().updatePdfBytes(vacancy.jobId, bytes);
                     } else {
                         toastOnUi(getString(R.string.toast_download_failed, "HTTP " + resp.code()));
                         return;
@@ -576,6 +725,8 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        if (pendingSearchRunnable != null) searchDebounceHandler.removeCallbacks(pendingSearchRunnable);
+        if (pendingVectorScoreMinRunnable != null) vectorScoreMinDebounceHandler.removeCallbacks(pendingVectorScoreMinRunnable);
         networkExecutor.shutdownNow();
         dbExecutor.shutdownNow();
     }

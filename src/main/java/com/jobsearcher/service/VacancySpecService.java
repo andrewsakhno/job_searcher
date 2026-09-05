@@ -3,6 +3,7 @@ package com.jobsearcher.service;
 import com.jobsearcher.config.VacanciesSortConfig;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.Skill;
+import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
@@ -44,6 +45,35 @@ public class VacancySpecService {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    /**
+     * Functional (lower(...)) indexes for every column the filters above compare case-insensitively —
+     * a plain btree index on {@code company}/{@code source} (see {@code JobPosting}'s {@code @Table}
+     * indexes) can't be used by Postgres to satisfy {@code WHERE lower(company) IN (...)}, so those
+     * predicates were falling back to a sequential scan regardless. Hand-managed here via
+     * {@code JdbcTemplate} rather than Hibernate {@code ddl-auto} — same pattern as
+     * {@code VacancyScoreCacheService#ensureSchema} — since {@code ddl-auto} has no notion of
+     * expression indexes. The partial index covers the default "hide applied & dismissed" view, the
+     * predicate nearly every page load runs.
+     */
+    @PostConstruct
+    void ensureIndexes() {
+        if (jdbcTemplate == null) return;
+        try {
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_jp_company_lower ON job_postings (lower(company))");
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_jp_source_lower ON job_postings (lower(source))");
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_jp_sub_source_lower ON job_postings (lower(sub_source))");
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_vl_location_lower ON vacancy_locations (lower(location))");
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_vr_role_lower ON vacancy_roles (lower(role))");
+            jdbcTemplate.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_jp_active_discovered
+                    ON job_postings (discovered_at DESC)
+                    WHERE (dismissed IS NOT TRUE) AND applied_at IS NULL
+                    """);
+        } catch (Exception e) {
+            log.warn("VacancySpecService: could not ensure filter indexes: {}", e.getMessage());
+        }
+    }
+
     public Specification<JobPosting> build(String keyword) {
         return build(keyword, null, null, null, null, null, null, null);
     }
@@ -57,6 +87,20 @@ public class VacancySpecService {
         return (root, query, cb) -> cb.and(
                 cb.isNull(root.get("appliedAt")),
                 cb.or(cb.isNull(root.get("dismissed")), cb.isFalse(root.get("dismissed"))));
+    }
+
+    /**
+     * "Showing N of M vacancies" min vector-score filter (the free, no-LLM "% match" pill —
+     * {@code JobPosting#cvMatchVectorScore}). {@code null} means the filter is off (no threshold
+     * set). A job whose score is still {@code null} (never vector-matched, or {@code
+     * VectorMatchService.NotComputable}) always passes regardless of threshold, so jobs pending
+     * scoring aren't hidden until a real score is available.
+     */
+    public Specification<JobPosting> minVectorScore(Integer minScore) {
+        if (minScore == null) return Specification.where(null);
+        return (root, query, cb) -> cb.or(
+                cb.isNull(root.get("cvMatchVectorScore")),
+                cb.greaterThanOrEqualTo(root.get("cvMatchVectorScore"), minScore));
     }
 
     public Specification<JobPosting> build(String keyword,
@@ -75,6 +119,7 @@ public class VacancySpecService {
         }
 
         if (selectedLocations != null && !selectedLocations.isEmpty()) {
+            List<String> loweredLocations = selectedLocations.stream().map(String::toLowerCase).toList();
             specs.add((root, query, cb) -> {
                 // Show job if: it has no locations, OR at least one location is NOT in the excluded set
                 Subquery<String> anyLocSubquery = query.subquery(String.class);
@@ -85,27 +130,30 @@ public class VacancySpecService {
                 Subquery<String> nonExcludedSubquery = query.subquery(String.class);
                 var subRoot2 = nonExcludedSubquery.correlate(root);
                 ListJoin<JobPosting, String> locJoin2 = subRoot2.joinList("locations");
-                nonExcludedSubquery.select(locJoin2).where(cb.not(locJoin2.in(selectedLocations)));
+                nonExcludedSubquery.select(locJoin2).where(cb.not(cb.lower(locJoin2).in(loweredLocations)));
 
                 return cb.or(cb.not(cb.exists(anyLocSubquery)), cb.exists(nonExcludedSubquery));
             });
         }
 
         if (selectedCompanies != null && !selectedCompanies.isEmpty()) {
-            specs.add((root, query, cb) -> cb.not(root.get("company").in(selectedCompanies)));
+            List<String> loweredCompanies = selectedCompanies.stream().map(String::toLowerCase).toList();
+            specs.add((root, query, cb) -> cb.not(cb.lower(root.get("company")).in(loweredCompanies)));
         }
 
         if (selectedSources != null && !selectedSources.isEmpty()) {
-            specs.add((root, query, cb) -> root.get("source").in(selectedSources));
+            List<String> loweredSources = selectedSources.stream().map(String::toLowerCase).toList();
+            specs.add((root, query, cb) -> cb.lower(root.get("source")).in(loweredSources));
         }
 
         if (selectedSubSources != null && !selectedSubSources.isEmpty()) {
             // subSource is null for every non-FreeHire row; NOT (NULL IN (...)) is NULL in SQL
             // (excluded by WHERE), so without the isNull() escape hatch every other row would
             // vanish the moment a single subSource exclusion is active.
+            List<String> loweredSubSources = selectedSubSources.stream().map(String::toLowerCase).toList();
             specs.add((root, query, cb) -> cb.or(
                     cb.isNull(root.get("subSource")),
-                    cb.not(root.get("subSource").in(selectedSubSources))));
+                    cb.not(cb.lower(root.get("subSource")).in(loweredSubSources))));
         }
 
         if (selectedActions != null) {
@@ -149,8 +197,9 @@ public class VacancySpecService {
                 // it's *slower* than the original N predicates (measured 20s+, apparently because
                 // pgjdbc's extended query protocol defeats Postgres's per-execution compiled-regex
                 // reuse), and embedding it as SQL literal text made no difference since pgjdbc uses the
-                // extended protocol regardless. Doing the substring match in Java — after pulling just
-                // (id, title) — sidesteps the whole problem.
+                // extended protocol regardless. Doing the substring match in Java — via an Aho-Corasick
+                // automaton over (id, title) — sidesteps the whole problem: see
+                // resolveNonExcludedTitleIds for why this isn't a per-pattern String.contains() loop.
                 Set<Long> nonExcludedIds = resolveNonExcludedTitleIds(excludedTitles);
                 specs.add((root, query, cb) -> root.get("id").in(nonExcludedIds));
             }
@@ -192,25 +241,57 @@ public class VacancySpecService {
         return c == null ? 0 : c.size();
     }
 
-    // Matches excluded titles in Java rather than Postgres (see the comment at the call site).
-    // A plain per-pattern String.contains() loop beat a single compiled alternation Pattern here —
-    // Java's backtracking regex engine retries every alternative at every position, while indexOf
-    // is a tuned intrinsic; both are O(patterns x rows) but the constant factor differs a lot at
-    // ~900 patterns x 15k rows.
+    /** One (id, lowercased title) snapshot, refreshed at most every {@link #TITLE_SNAPSHOT_TTL_MS}. */
+    private record IdTitle(long id, String lowerTitle) {}
+
+    private static final long TITLE_SNAPSHOT_TTL_MS = 30_000;
+    private volatile List<IdTitle> titleSnapshot;
+    private volatile long titleSnapshotAt;
+
+    // Matches excluded titles in Java rather than Postgres (see the comment at the call site). A
+    // per-pattern String.contains() loop is O(patterns x rows) — with hundreds of accumulated
+    // exclusions x tens of thousands of vacancies that's several seconds of wall time per request
+    // (this was measured as the root cause of an equivalent main-thread ANR on Android, see
+    // android/.../ui/vacancies/AhoCorasick.java). Building an Aho-Corasick automaton once per call and
+    // walking each title through it is O(patterns) to build plus O(title length) per row, independent
+    // of pattern count. The (id, title) snapshot itself is cached for a short TTL rather than
+    // re-queried on every request — the exclusion list only ever grows by explicit user action, not
+    // by the vacancy count changing every second, so brief staleness (a newly-scraped vacancy taking
+    // up to 30s to become eligible for exclusion) is an acceptable trade for skipping a full-table
+    // fetch on every page/pagination click.
     private Set<Long> resolveNonExcludedTitleIds(List<String> excludedTitles) {
         List<String> lowered = excludedTitles.stream().map(String::toLowerCase).toList();
+        AhoCorasick matcher = AhoCorasick.build(lowered);
         Set<Long> result = new HashSet<>();
-        jdbcTemplate.query("SELECT id, title FROM job_postings", rs -> {
-            String title = rs.getString("title");
-            String lower = title == null ? "" : title.toLowerCase();
-            for (String t : lowered) {
-                if (lower.contains(t)) {
-                    return;
-                }
+        for (IdTitle it : loadTitleSnapshot()) {
+            if (!matcher.matchesAny(it.lowerTitle())) {
+                result.add(it.id());
             }
-            result.add(rs.getLong("id"));
-        });
+        }
         return result;
+    }
+
+    private List<IdTitle> loadTitleSnapshot() {
+        List<IdTitle> cached = titleSnapshot;
+        long now = System.currentTimeMillis();
+        if (cached != null && now - titleSnapshotAt < TITLE_SNAPSHOT_TTL_MS) {
+            return cached;
+        }
+        synchronized (this) {
+            cached = titleSnapshot;
+            now = System.currentTimeMillis();
+            if (cached != null && now - titleSnapshotAt < TITLE_SNAPSHOT_TTL_MS) {
+                return cached;
+            }
+            List<IdTitle> fresh = new ArrayList<>();
+            jdbcTemplate.query("SELECT id, title FROM job_postings", rs -> {
+                String title = rs.getString("title");
+                fresh.add(new IdTitle(rs.getLong("id"), title == null ? "" : title.toLowerCase()));
+            });
+            titleSnapshot = fresh;
+            titleSnapshotAt = now;
+            return fresh;
+        }
     }
 
     // A single EXISTS(... value IN (:values)) correlated subquery on the given @ElementCollection
@@ -250,11 +331,11 @@ public class VacancySpecService {
     }
 
     private static Subquery<String> existsLocationIn(Root<JobPosting> root, CriteriaQuery<?> query,
-                                                      CriteriaBuilder cb, Collection<String> values) {
+                                                      CriteriaBuilder cb, Collection<String> lowerCaseValues) {
         Subquery<String> sq = query.subquery(String.class);
         var subRoot = sq.correlate(root);
         ListJoin<JobPosting, String> locJoin = subRoot.joinList("locations");
-        sq.select(locJoin).where(locJoin.in(values));
+        sq.select(locJoin).where(cb.lower(locJoin).in(lowerCaseValues));
         return sq;
     }
 
@@ -292,13 +373,16 @@ public class VacancySpecService {
                         "%" + t.toLowerCase() + "%")));
             }
             if (preferredCompanies != null && !preferredCompanies.isEmpty()) {
-                boostPreds.add(root.get("company").in(preferredCompanies));
+                List<String> lowered = preferredCompanies.stream().map(String::toLowerCase).toList();
+                boostPreds.add(cb.lower(root.get("company")).in(lowered));
             }
             if (preferredLocations != null && !preferredLocations.isEmpty()) {
-                boostPreds.add(cb.exists(existsLocationIn(root, query, cb, preferredLocations)));
+                List<String> lowered = preferredLocations.stream().map(String::toLowerCase).toList();
+                boostPreds.add(cb.exists(existsLocationIn(root, query, cb, lowered)));
             }
             if (preferredSubSources != null && !preferredSubSources.isEmpty()) {
-                boostPreds.add(root.get("subSource").in(preferredSubSources));
+                List<String> lowered = preferredSubSources.stream().map(String::toLowerCase).toList();
+                boostPreds.add(cb.lower(root.get("subSource")).in(lowered));
             }
 
             Predicate notApplied = cb.isNull(root.get("appliedAt"));

@@ -21,6 +21,8 @@ public class SyncPreferences {
     private static final String KEY_CV_MATCH_THRESHOLD_YELLOW_LOW = "cv_match_threshold_yellow_low";
     private static final String KEY_CV_MATCH_THRESHOLD_YELLOW_HIGH = "cv_match_threshold_yellow_high";
     private static final String KEY_HIDE_APPLIED_DELETED = "hide_applied_deleted";
+    private static final String KEY_VECTOR_SCORE_MIN_FILTER = "vector_score_min_filter";
+    public static final int NO_VECTOR_SCORE_MIN_FILTER = -1;
     private static final String KEY_APP_LANGUAGE = "app_language";
     private static final String KEY_DISMISS_SWIPE_DIRECTION = "dismiss_swipe_direction";
     private static final String KEY_PENDING_ACK_JOB_IDS = "pending_ack_job_ids";
@@ -111,6 +113,21 @@ public class SyncPreferences {
 
     public void setHideAppliedDeleted(boolean value) {
         prefs.edit().putBoolean(KEY_HIDE_APPLIED_DELETED, value).apply();
+    }
+
+    /**
+     * Min vector-match % ({@code VacancyEntity#cvMatchVectorScore}) shown on the Vacancies tab —
+     * local-only stepper, mirrors the webapp's own "V >=" filter next to its vacancy count
+     * ({@code VacanciesController#PROP_MIN_VECTOR_SCORE}) but not synced between them (each device
+     * keeps its own threshold, like {@link #isHideAppliedDeleted()}). {@link
+     * #NO_VECTOR_SCORE_MIN_FILTER} means the filter is off.
+     */
+    public int getVectorScoreMinFilter() {
+        return prefs.getInt(KEY_VECTOR_SCORE_MIN_FILTER, NO_VECTOR_SCORE_MIN_FILTER);
+    }
+
+    public void setVectorScoreMinFilter(int value) {
+        prefs.edit().putInt(KEY_VECTOR_SCORE_MIN_FILTER, value).apply();
     }
 
     /** UI language ("en"/"ru"), applied via LocaleHelper.wrap() in MainActivity.attachBaseContext.

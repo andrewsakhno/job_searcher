@@ -94,17 +94,19 @@
                             <div class="text-nowrap" title="Facebook post id" th:text="${post.externalPostId}">fb_id</div>
                         </td>
                         <td class="fbgroup-author-cell">
-                            <div class="clickable-fbgroup" th:attr="data-group=${post.groupName}">
-                                <span class="fbgroup-badge" th:classappend="${post.preferredGroup} ? ' preferred-badge' : ''"
-                                      th:text="${post.groupName}">Group</span>
-                                <a th:if="${post.groupUrl}" th:href="${post.groupUrl}" target="_blank" rel="noopener"
-                                   class="ms-1 text-decoration-none" title="Open group"><i class="bi bi-box-arrow-up-right"></i></a>
-                            </div>
-                            <div class="clickable-fbauthor" th:attr="data-author=${post.author}">
-                                <span class="fbauthor-badge" th:classappend="${post.preferredAuthor} ? ' preferred-badge' : ''"
-                                      th:text="${post.author}">Author</span>
-                                <a th:if="${post.authorUrl}" th:href="${post.authorUrl}" target="_blank" rel="noopener"
-                                   class="ms-1 text-decoration-none" title="Open author"><i class="bi bi-box-arrow-up-right"></i></a>
+                            <div class="fbgroup-author-cell-inner">
+                                <div class="clickable-fbgroup" th:attr="data-group=${post.groupName}">
+                                    <span class="fbgroup-badge" th:classappend="${post.preferredGroup} ? ' preferred-badge' : ''"
+                                          th:text="${post.groupName}">Group</span>
+                                    <a th:if="${post.groupUrl}" th:href="${post.groupUrl}" target="_blank" rel="noopener"
+                                       class="ms-1 text-decoration-none" title="Open group"><i class="bi bi-box-arrow-up-right"></i></a>
+                                </div>
+                                <div class="clickable-fbauthor" th:attr="data-author=${post.author}">
+                                    <span class="fbauthor-badge" th:classappend="${post.preferredAuthor} ? ' preferred-badge' : ''"
+                                          th:text="${post.author}">Author</span>
+                                    <a th:if="${post.authorUrl}" th:href="${post.authorUrl}" target="_blank" rel="noopener"
+                                       class="ms-1 text-decoration-none" title="Open author"><i class="bi bi-box-arrow-up-right"></i></a>
+                                </div>
                             </div>
                         </td>
                         <td class="fbpost-text-cell" style="white-space: pre-wrap;"
@@ -113,38 +115,40 @@
                                     th:disabled="${post.translateTaskId != null}"><i th:class="${post.translateTaskId != null} ? 'spinner-border spinner-border-sm' : 'bi bi-translate'"></i></button><button type="button" class="btn btn-sm btn-link p-0 me-1 text-danger fbpost-delete-btn" title="Удалить" th:if="${!post.deleted}"><i class="bi bi-trash"></i></button><span class="fbpost-text" th:text="${post.translatedText != null ? post.translatedText : post.text}">Text</span>
                         </td>
                         <td class="fbpost-summary-cell" th:attr="data-id=${post.id}">
-                            <span class="small text-muted" th:text="${post.postedAtText}">—</span>
-                            <div class="fbpost-widgets-row">
-                                <span th:if="${post.summaryText != null}" class="fbpost-summary-panel" th:attr="data-text=${post.summaryText},data-post-text=${post.translatedText != null ? post.translatedText : post.text}">
-                                    <span class="fbpost-summary-tag fbpost-summary-tag-plus" title="Тема релевантна"><i class="bi bi-plus-circle-fill"></i></span>
-                                    <span class="fbpost-summary-tag fbpost-summary-tag-minus" title="Тема нерелевантна"><i class="bi bi-dash-circle-fill"></i></span>
-                                    <span class="fbpost-summary-text" th:text="${post.summaryText}">summary</span>
-                                    <span class="fbpost-summary-clear" title="Удалить">&times;</span>
-                                </span>
-                                <button type="button" th:if="${post.summaryText == null}"
-                                        class="btn btn-sm btn-link p-0 fbpost-summarize-btn"
-                                        th:classappend="${post.summaryError != null} ? ' text-danger' : ''"
-                                        th:title="${post.summaryError != null ? post.summaryError : 'Summarize'}"
-                                        th:disabled="${post.summaryQueued}">
-                                    <i th:if="${post.summaryQueued}" class="spinner-border spinner-border-sm"></i>
-                                    <i th:if="${!post.summaryQueued and post.summaryError != null}" class="bi bi-exclamation-triangle"></i>
-                                    <i th:if="${!post.summaryQueued and post.summaryError == null}" class="bi bi-stars"></i>
-                                </button>
-                                <span th:if="${post.relevanceScore != null}" class="fbpost-relevance-badge"
-                                      th:classappend="${post.relevanceScore >= 70} ? ' fbpost-relevance-high' : (${post.relevanceScore >= 40} ? ' fbpost-relevance-mid' : ' fbpost-relevance-low')"
-                                      th:title="${post.relevanceReason}">
-                                    <span class="fbpost-relevance-score" th:text="${post.relevanceScore}">50</span>
-                                    <span class="fbpost-relevance-clear" title="Удалить">&times;</span>
-                                </span>
-                                <button type="button" th:if="${post.relevanceScore == null}"
-                                        class="btn btn-sm btn-link p-0 fbpost-relevance-btn"
-                                        th:classappend="${post.relevanceError != null} ? ' text-danger' : ''"
-                                        th:title="${post.relevanceError != null ? post.relevanceError : 'Analyze relevance'}"
-                                        th:disabled="${post.relevanceQueued}">
-                                    <i th:if="${post.relevanceQueued}" class="spinner-border spinner-border-sm"></i>
-                                    <i th:if="${!post.relevanceQueued and post.relevanceError != null}" class="bi bi-exclamation-triangle"></i>
-                                    <i th:if="${!post.relevanceQueued and post.relevanceError == null}" class="bi bi-speedometer2"></i>
-                                </button>
+                            <div class="fbpost-summary-cell-inner">
+                                <span class="small text-muted" th:text="${post.postedAtText}">—</span>
+                                <div class="fbpost-widgets-row">
+                                    <span th:if="${post.summaryText != null}" class="fbpost-summary-panel" th:attr="data-text=${post.summaryText},data-post-text=${post.translatedText != null ? post.translatedText : post.text}">
+                                        <span class="fbpost-summary-tag fbpost-summary-tag-plus" title="Тема релевантна"><i class="bi bi-plus-circle-fill"></i></span>
+                                        <span class="fbpost-summary-tag fbpost-summary-tag-minus" title="Тема нерелевантна"><i class="bi bi-dash-circle-fill"></i></span>
+                                        <span class="fbpost-summary-text" th:text="${post.summaryText}">summary</span>
+                                        <span class="fbpost-summary-clear" title="Удалить">&times;</span>
+                                    </span>
+                                    <button type="button" th:if="${post.summaryText == null}"
+                                            class="btn btn-sm btn-link p-0 fbpost-summarize-btn"
+                                            th:classappend="${post.summaryError != null} ? ' text-danger' : ''"
+                                            th:title="${post.summaryError != null ? post.summaryError : 'Summarize'}"
+                                            th:disabled="${post.summaryQueued}">
+                                        <i th:if="${post.summaryQueued}" class="spinner-border spinner-border-sm"></i>
+                                        <i th:if="${!post.summaryQueued and post.summaryError != null}" class="bi bi-exclamation-triangle"></i>
+                                        <i th:if="${!post.summaryQueued and post.summaryError == null}" class="bi bi-stars"></i>
+                                    </button>
+                                    <span th:if="${post.relevanceScore != null}" class="fbpost-relevance-badge"
+                                          th:classappend="${post.relevanceScore >= 70} ? ' fbpost-relevance-high' : (${post.relevanceScore >= 40} ? ' fbpost-relevance-mid' : ' fbpost-relevance-low')"
+                                          th:title="${post.relevanceReason}">
+                                        <span class="fbpost-relevance-score" th:text="${post.relevanceScore}">50</span>
+                                        <span class="fbpost-relevance-clear" title="Удалить">&times;</span>
+                                    </span>
+                                    <button type="button" th:if="${post.relevanceScore == null}"
+                                            class="btn btn-sm btn-link p-0 fbpost-relevance-btn"
+                                            th:classappend="${post.relevanceError != null} ? ' text-danger' : ''"
+                                            th:title="${post.relevanceError != null ? post.relevanceError : 'Analyze relevance'}"
+                                            th:disabled="${post.relevanceQueued}">
+                                        <i th:if="${post.relevanceQueued}" class="spinner-border spinner-border-sm"></i>
+                                        <i th:if="${!post.relevanceQueued and post.relevanceError != null}" class="bi bi-exclamation-triangle"></i>
+                                        <i th:if="${!post.relevanceQueued and post.relevanceError == null}" class="bi bi-speedometer2"></i>
+                                    </button>
+                                </div>
                             </div>
                         </td>
                         <td class="small text-muted" th:text="${post.scrapedAt}">01.01.2026 00:00</td>

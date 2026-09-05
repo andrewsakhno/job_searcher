@@ -17,18 +17,24 @@ import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.work.BackoffPolicy;
+import androidx.work.Constraints;
+import androidx.work.ExistingWorkPolicy;
+import androidx.work.NetworkType;
+import androidx.work.OneTimeWorkRequest;
+import androidx.work.WorkInfo;
+import androidx.work.WorkManager;
 
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.LinkedinNotificationEntity;
 import com.jobsearcher.android.network.LinkedinAgentStatusClient;
+import com.jobsearcher.android.network.LinkedinDraftActionWorker;
 import com.jobsearcher.android.network.SyncManager;
-import com.jobsearcher.android.network.SyncApiService;
 
-import java.util.HashMap;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Bottom nav's single "LinkedIn Notifications" tab (formerly two separate screens, one behind the
@@ -45,9 +51,6 @@ import java.util.concurrent.Executors;
 public class LinkedinNotificationsFragment extends Fragment implements LinkedinNotificationAdapter.DraftListener {
 
     private static final String ARG_OPEN_DRAFT_ID = "open_draft_id";
-
-    /** Delays (ms) for the best-effort follow-up syncs after a successful approve-send — long enough to cover the extension's ~3s fast poll plus the browser actually clicking Send, so the row degrading to a pill gives near-real-time confirmation without a dedicated push-back channel. */
-    private static final long[] REFRESH_DELAYS_MS = {4000, 8000, 15000};
 
     private LinkedinNotificationAdapter adapter;
     private AppDatabase db;
@@ -164,102 +167,48 @@ public class LinkedinNotificationsFragment extends Fragment implements LinkedinN
 
     @Override
     public void onSend(LinkedinNotificationEntity draft, String editedText) {
-        adapter.setSending(draft.id, true);
-        executor.execute(() -> {
-            String host = syncManager.resolveHost();
-            if (host == null) {
-                mainHandler.post(() -> {
-                    adapter.setSending(draft.id, false);
-                    Toast.makeText(requireContext(), R.string.notification_send_failed, Toast.LENGTH_SHORT).show();
-                });
-                return;
-            }
-            try {
-                SyncApiService api = syncManager.apiFor(host);
-                Map<String, String> body = new HashMap<>();
-                if (editedText != null && !editedText.equals(draft.replyText)) {
-                    body.put("text", editedText);
-                }
-                retrofit2.Response<Map<String, Object>> response = api.approveLinkedinDraftSend(draft.id, body).execute();
-                if (!response.isSuccessful()) {
-                    throw new java.io.IOException("HTTP " + response.code());
-                }
-                scheduleFollowUpSyncs();
-            } catch (Exception e) {
-                mainHandler.post(() -> {
-                    adapter.setSending(draft.id, false);
-                    Toast.makeText(requireContext(), R.string.notification_send_failed, Toast.LENGTH_SHORT).show();
-                });
-            }
-        });
+        String text = (editedText != null && !editedText.equals(draft.replyText)) ? editedText : null;
+        enqueueAction(LinkedinDraftActionWorker.ACTION_SEND, draft.id, text);
     }
 
-    /** The Notification tab's "Cancel" action — same {@code cancel} endpoint the webapp's Recent-activity chat view toggles. Doesn't wait for a follow-up sync the way onSend does: the row's own {@code cancelled} flag (once synced back) is what flips its shape to a read-only pill, there's no in-browser action for this one to confirm. */
+    /** The Notification tab's "Cancel" action — same {@code cancel} endpoint the webapp's Recent-activity chat view toggles. */
     @Override
     public void onCancel(LinkedinNotificationEntity draft) {
-        adapter.setSending(draft.id, true);
-        executor.execute(() -> {
-            String host = syncManager.resolveHost();
-            if (host == null) {
-                mainHandler.post(() -> {
-                    adapter.setSending(draft.id, false);
-                    Toast.makeText(requireContext(), R.string.notification_send_failed, Toast.LENGTH_SHORT).show();
-                });
-                return;
-            }
-            try {
-                SyncApiService api = syncManager.apiFor(host);
-                Map<String, Boolean> body = new HashMap<>();
-                body.put("cancelled", true);
-                retrofit2.Response<Map<String, Object>> response = api.cancelLinkedinDraft(draft.id, body).execute();
-                if (!response.isSuccessful()) {
-                    throw new java.io.IOException("HTTP " + response.code());
-                }
-                scheduleFollowUpSyncs();
-            } catch (Exception e) {
-                mainHandler.post(() -> {
-                    adapter.setSending(draft.id, false);
-                    Toast.makeText(requireContext(), R.string.notification_send_failed, Toast.LENGTH_SHORT).show();
-                });
-            }
-        });
+        enqueueAction(LinkedinDraftActionWorker.ACTION_CANCEL, draft.id, null);
     }
 
     @Override
     public void onAnswer(LinkedinNotificationEntity question, String answer) {
-        adapter.setSending(question.id, true);
-        executor.execute(() -> {
-            String host = syncManager.resolveHost();
-            if (host == null) {
-                mainHandler.post(() -> {
-                    adapter.setSending(question.id, false);
-                    Toast.makeText(requireContext(), R.string.notification_send_failed, Toast.LENGTH_SHORT).show();
-                });
-                return;
-            }
-            try {
-                SyncApiService api = syncManager.apiFor(host);
-                Map<String, String> body = new HashMap<>();
-                body.put("answer", answer);
-                retrofit2.Response<Map<String, Object>> response = api.answerLinkedinPendingQuestion(question.id, body).execute();
-                if (!response.isSuccessful()) {
-                    throw new java.io.IOException("HTTP " + response.code());
-                }
-                // The backend re-drafts asynchronously (an LLM call, can genuinely outlast the follow-up
-                // syncs below unlike onSend's near-instant approve-send flip) — this row stays in its
-                // "sending" shape while those run, then the flag is released regardless of whether the
-                // draft actually landed yet, so a slow answer doesn't leave the row's Answer button stuck
-                // disabled forever; worst case the candidate can just tap Answer again once it degrades
-                // back to its normal (still-a-question) shape.
-                scheduleFollowUpSyncs();
-                mainHandler.postDelayed(() -> {
-                    if (isAdded()) adapter.setSending(question.id, false);
-                }, REFRESH_DELAYS_MS[REFRESH_DELAYS_MS.length - 1] + 2000);
-            } catch (Exception e) {
-                mainHandler.post(() -> {
-                    adapter.setSending(question.id, false);
-                    Toast.makeText(requireContext(), R.string.notification_send_failed, Toast.LENGTH_SHORT).show();
-                });
+        enqueueAction(LinkedinDraftActionWorker.ACTION_ANSWER, question.id, answer);
+    }
+
+    /**
+     * Enqueues the action as durable {@link LinkedinDraftActionWorker} work instead of running it on
+     * this fragment's own executor — so switching tabs (bottom nav swapping this fragment out tears
+     * that executor down in {@link #onDestroyView}) or the app being backgrounded can never cut the
+     * send/cancel/answer HTTP call short. WorkManager owns the request independently of this
+     * fragment's lifecycle and retries on its own if the webapp isn't reachable yet. The row's
+     * "Sending…" state is just a best-effort UI reflection of that work while this fragment happens
+     * to be visible — losing the observer early (view torn down mid-send) doesn't affect the actual
+     * send, and the row's real state catches up on the next background sync regardless.
+     */
+    private void enqueueAction(String action, long id, String text) {
+        adapter.setSending(id, true);
+        Constraints constraints = new Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build();
+        OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(LinkedinDraftActionWorker.class)
+            .setInputData(LinkedinDraftActionWorker.inputFor(action, id, text))
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
+            .build();
+        WorkManager workManager = WorkManager.getInstance(requireContext().getApplicationContext());
+        workManager.enqueueUniqueWork(LinkedinDraftActionWorker.uniqueWorkName(id), ExistingWorkPolicy.REPLACE, request);
+        workManager.getWorkInfoByIdLiveData(request.getId()).observe(getViewLifecycleOwner(), info -> {
+            if (info == null || !info.getState().isFinished()) return;
+            adapter.setSending(id, false);
+            if (info.getState() == WorkInfo.State.FAILED) {
+                Toast.makeText(requireContext(), R.string.notification_send_failed, Toast.LENGTH_SHORT).show();
             }
         });
     }
@@ -336,14 +285,6 @@ public class LinkedinNotificationsFragment extends Fragment implements LinkedinN
         dot.setShape(GradientDrawable.OVAL);
         dot.setColor(color);
         dotAgentStatus.setBackground(dot);
-    }
-
-    private void scheduleFollowUpSyncs() {
-        for (long delay : REFRESH_DELAYS_MS) {
-            mainHandler.postDelayed(() -> {
-                if (isAdded()) executor.execute(() -> syncManager.syncNow());
-            }, delay);
-        }
     }
 
     @Override

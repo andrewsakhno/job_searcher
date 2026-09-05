@@ -18,6 +18,7 @@ import com.jobsearcher.android.db.dao.LinkedinNotificationDao;
 import com.jobsearcher.android.db.dao.NoteDao;
 import com.jobsearcher.android.db.dao.PendingKbInterviewDao;
 import com.jobsearcher.android.db.dao.VacancyDao;
+import com.jobsearcher.android.db.dao.VacancyPdfDao;
 import com.jobsearcher.android.db.entity.EmailMatchEntity;
 import com.jobsearcher.android.db.entity.FacebookPostEntity;
 import com.jobsearcher.android.db.entity.FacebookPostTranslationEntity;
@@ -27,10 +28,11 @@ import com.jobsearcher.android.db.entity.LinkedinNotificationEntity;
 import com.jobsearcher.android.db.entity.NoteEntity;
 import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
+import com.jobsearcher.android.db.entity.VacancyPdfEntity;
 
 @Database(
-    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class, PendingKbInterviewEntity.class, LinkedinNotificationEntity.class, FacebookPostEntity.class, FacebookPostTranslationEntity.class},
-    version = 20,
+    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class, PendingKbInterviewEntity.class, LinkedinNotificationEntity.class, FacebookPostEntity.class, FacebookPostTranslationEntity.class, VacancyPdfEntity.class},
+    version = 24,
     exportSchema = false
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -243,7 +245,86 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    /** Vector-match pill (VectorMatchService's free, LLM-generation-free % match) — structural sibling of the cv_match_* columns added by MIGRATION_1_2/2_3. */
+    static final Migration MIGRATION_20_21 = new Migration(20, 21) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE vacancies ADD COLUMN cv_match_vector_score INTEGER");
+            db.execSQL("ALTER TABLE vacancies ADD COLUMN cv_match_vector_missing_skills TEXT");
+            db.execSQL("ALTER TABLE vacancies ADD COLUMN cv_match_vector_computed_at TEXT");
+        }
+    };
+
+    /** Speeds up the Vacancies tab's hot paths (list sort, applied-company lookup, action filters) — see VacancyEntity's @Index annotations. */
+    static final Migration MIGRATION_21_22 = new Migration(21, 22) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_vacancies_discovered_at ON vacancies(discovered_at)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_vacancies_applied_at ON vacancies(applied_at)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_vacancies_dismissed ON vacancies(dismissed)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_vacancies_company ON vacancies(company)");
+        }
+    };
+
+    /**
+     * Splits {@code pdf_bytes} out of {@code vacancies} into its own {@code vacancy_pdfs} table (see
+     * VacancyPdfEntity's javadoc for why). SQLite's ALTER TABLE can't drop a column, so this
+     * recreates {@code vacancies} without it, standard rename-swap style: copy any cached PDF bytes
+     * out first (while the old table still has the column), rebuild the table minus the column,
+     * copy every other column across, drop the old table, rename the new one into place, then
+     * recreate the indices MIGRATION_21_22 added (they don't survive the table swap).
+     */
+    static final Migration MIGRATION_22_23 = new Migration(22, 23) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS vacancy_pdfs (" +
+                "job_id TEXT NOT NULL, pdf_bytes BLOB, PRIMARY KEY(job_id))");
+            db.execSQL("INSERT INTO vacancy_pdfs (job_id, pdf_bytes) " +
+                "SELECT job_id, pdf_bytes FROM vacancies WHERE pdf_bytes IS NOT NULL");
+
+            db.execSQL("CREATE TABLE vacancies_new (" +
+                "job_id TEXT NOT NULL, title TEXT, company TEXT, locations TEXT, url TEXT, source TEXT, " +
+                "sub_source TEXT, salary TEXT, skills TEXT, discovered_at TEXT, applied_at TEXT, " +
+                "dismissed INTEGER, recruiter TEXT, last_modified_at TEXT, duplicate_of TEXT, " +
+                "posted_at_label TEXT, pending_applied_at TEXT, pending_dismiss INTEGER, " +
+                "pending_recruiter TEXT, cv_match_score INTEGER, cv_match_matches TEXT, " +
+                "cv_match_differences TEXT, cv_match_computed_at TEXT, cv_match_vector_score INTEGER, " +
+                "cv_match_vector_missing_skills TEXT, cv_match_vector_computed_at TEXT, marked INTEGER, " +
+                "marked_at TEXT, pending_marked_at TEXT, has_generated_cv INTEGER, PRIMARY KEY(job_id))");
+            db.execSQL("INSERT INTO vacancies_new (" +
+                "job_id, title, company, locations, url, source, sub_source, salary, skills, " +
+                "discovered_at, applied_at, dismissed, recruiter, last_modified_at, duplicate_of, " +
+                "posted_at_label, pending_applied_at, pending_dismiss, pending_recruiter, " +
+                "cv_match_score, cv_match_matches, cv_match_differences, cv_match_computed_at, " +
+                "cv_match_vector_score, cv_match_vector_missing_skills, cv_match_vector_computed_at, " +
+                "marked, marked_at, pending_marked_at, has_generated_cv) " +
+                "SELECT job_id, title, company, locations, url, source, sub_source, salary, skills, " +
+                "discovered_at, applied_at, dismissed, recruiter, last_modified_at, duplicate_of, " +
+                "posted_at_label, pending_applied_at, pending_dismiss, pending_recruiter, " +
+                "cv_match_score, cv_match_matches, cv_match_differences, cv_match_computed_at, " +
+                "cv_match_vector_score, cv_match_vector_missing_skills, cv_match_vector_computed_at, " +
+                "marked, marked_at, pending_marked_at, has_generated_cv FROM vacancies");
+
+            db.execSQL("DROP TABLE vacancies");
+            db.execSQL("ALTER TABLE vacancies_new RENAME TO vacancies");
+
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_vacancies_discovered_at ON vacancies(discovered_at)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_vacancies_applied_at ON vacancies(applied_at)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_vacancies_dismissed ON vacancies(dismissed)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_vacancies_company ON vacancies(company)");
+        }
+    };
+
+    /** Backs the "no longer available on the webapp" soft-delete styling — see VacancyEntity#removedRemotely. */
+    static final Migration MIGRATION_23_24 = new Migration(23, 24) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE vacancies ADD COLUMN removed_remotely INTEGER");
+        }
+    };
+
     public abstract VacancyDao vacancyDao();
+    public abstract VacancyPdfDao vacancyPdfDao();
     public abstract FilterEntryDao filterEntryDao();
     public abstract NoteDao noteDao();
     public abstract EmailMatchDao emailMatchDao();
@@ -261,7 +342,7 @@ public abstract class AppDatabase extends RoomDatabase {
                             context.getApplicationContext(),
                             AppDatabase.class,
                             "job_searcher.db")
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24)
                         .build();
                 }
             }

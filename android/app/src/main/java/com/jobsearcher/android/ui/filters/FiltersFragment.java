@@ -1,6 +1,8 @@
 package com.jobsearcher.android.ui.filters;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -27,8 +29,10 @@ import com.jobsearcher.android.ui.FilterTypeLabels;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -40,11 +44,30 @@ public class FiltersFragment extends Fragment {
     private static final List<String> FILTER_TYPES =
         Arrays.asList("companies", "locations", "titles", "skills", "sources", "actions");
 
+    private static final int SEARCH_DEBOUNCE_MS = 300;
+
+    /** One filter-type section's built views, kept around so a search only toggles chip
+     *  visibility instead of tearing the whole section down (see {@link #applySearchFilter}). */
+    private static class SectionViews {
+        final View sectionView;
+        final ChipGroup chipGroup;
+        final List<Chip> chips = new ArrayList<>();
+        final List<FilterEntryEntity> chipEntries = new ArrayList<>();
+        SectionViews(View sectionView, ChipGroup chipGroup) {
+            this.sectionView = sectionView;
+            this.chipGroup = chipGroup;
+        }
+    }
+
     private AppDatabase db;
     private LinearLayout container;
     private List<FilterEntryEntity> allEntries = List.of();
     private String searchQuery = "";
     private ExecutorService dbExecutor;
+    // Keyed by filter type, insertion-ordered to match FILTER_TYPES' section order on screen.
+    private final Map<String, SectionViews> sections = new LinkedHashMap<>();
+    private final Handler searchDebounceHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingSearchRunnable;
 
     @Nullable
     @Override
@@ -68,24 +91,36 @@ public class FiltersFragment extends Fragment {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
-                searchQuery = s.toString().trim().toLowerCase();
-                renderFilters(allEntries);
+                String query = s.toString().trim().toLowerCase();
+                if (pendingSearchRunnable != null) searchDebounceHandler.removeCallbacks(pendingSearchRunnable);
+                pendingSearchRunnable = () -> {
+                    searchQuery = query;
+                    applySearchFilter();
+                };
+                searchDebounceHandler.postDelayed(pendingSearchRunnable, SEARCH_DEBOUNCE_MS);
             }
         });
 
         db.filterEntryDao().allLive().observe(getViewLifecycleOwner(), entries -> {
             allEntries = entries != null ? entries : List.of();
-            renderFilters(allEntries);
+            rebuildAllChips(allEntries);
         });
     }
 
-    private void renderFilters(List<FilterEntryEntity> entries) {
+    /**
+     * Builds every chip for every section from scratch — expensive (this table can hold
+     * thousands of entries across titles/locations/skills), so it only runs when the underlying
+     * data actually changed (a filter add/remove reaching Room). Typing in the search box must
+     * NOT go through here: rebuilding ~4500 Material Chip views per keystroke is exactly what was
+     * freezing the UI on this screen. See {@link #applySearchFilter} for the actual search path.
+     */
+    private void rebuildAllChips(List<FilterEntryEntity> entries) {
         container.removeAllViews();
+        sections.clear();
         Map<String, List<FilterEntryEntity>> grouped = entries.stream()
             // pendingRemove entries linger in the table until the next sync deletes them —
             // treat them as already gone so a just-removed chip doesn't reappear on rebuild.
             .filter(e -> !e.pendingRemove)
-            .filter(e -> searchQuery.isEmpty() || e.value.toLowerCase().contains(searchQuery))
             .collect(Collectors.groupingBy(e -> e.filterType));
 
         for (String type : FILTER_TYPES) {
@@ -94,6 +129,7 @@ public class FiltersFragment extends Fragment {
                 addSection(type, section);
             }
         }
+        applySearchFilter();
     }
 
     private void addSection(String title, List<FilterEntryEntity> entries) {
@@ -104,6 +140,7 @@ public class FiltersFragment extends Fragment {
         tvTitle.setText(FilterTypeLabels.forType(requireContext(), title));
 
         ChipGroup chipGroup = sectionView.findViewById(R.id.chip_group);
+        SectionViews sectionViews = new SectionViews(sectionView, chipGroup);
         for (FilterEntryEntity entry : entries) {
             Chip chip = new Chip(requireContext());
             chip.setText(entry.value);
@@ -113,9 +150,30 @@ public class FiltersFragment extends Fragment {
 
             chip.setOnCloseIconClickListener(v -> removeChipAnimated(sectionView, chipGroup, chip, entry));
             chipGroup.addView(chip);
+            sectionViews.chips.add(chip);
+            sectionViews.chipEntries.add(entry);
         }
 
+        sections.put(title, sectionViews);
         container.addView(sectionView);
+    }
+
+    /**
+     * The actual search path: toggles visibility on the already-built chips instead of
+     * recreating any views, so it stays cheap regardless of how many filter entries exist.
+     * A section collapses entirely once none of its chips match.
+     */
+    private void applySearchFilter() {
+        for (SectionViews section : sections.values()) {
+            boolean anyVisible = false;
+            for (int i = 0; i < section.chips.size(); i++) {
+                boolean matches = searchQuery.isEmpty()
+                    || section.chipEntries.get(i).value.toLowerCase().contains(searchQuery);
+                section.chips.get(i).setVisibility(matches ? View.VISIBLE : View.GONE);
+                anyVisible |= matches;
+            }
+            section.sectionView.setVisibility(anyVisible ? View.VISIBLE : View.GONE);
+        }
     }
 
     /**
@@ -238,6 +296,7 @@ public class FiltersFragment extends Fragment {
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        if (pendingSearchRunnable != null) searchDebounceHandler.removeCallbacks(pendingSearchRunnable);
         dbExecutor.shutdownNow();
     }
 }

@@ -51,6 +51,12 @@ public interface SyncApiService {
     @POST("api/jobs/cv-match")
     Call<Map<String, Object>> requestCvMatch(@Query("jobId") String jobId);
 
+    /** Fire-and-forget vector-match scoring request (structural sibling of {@link #requestCvMatch});
+     *  the webapp computes it synchronously but the app still just waits for the score with a later
+     *  sync, mirroring the CV-match pill's behavior instead of reading this call's response body. */
+    @POST("api/jobs/cv-match-vector")
+    Call<Map<String, Object>> requestVectorMatch(@Query("jobId") String jobId);
+
     /** Current webapp state of a single vacancy — backs the long-press "Reload" action. 404 if the jobId doesn't exist. */
     @GET("api/sync/job/{jobId}")
     Call<VacancyDto> getVacancy(@Path("jobId") String jobId);

@@ -1,11 +1,20 @@
 /* FB Groups page — Group/Author pill styling, mirrors vacancies.css's .company-badge/.clickable-company */
 .clickable-fbgroup,
-.clickable-fbauthor { cursor: pointer; }
+.clickable-fbauthor {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    max-width: 100%;
+    overflow: hidden;
+}
 .clickable-fbgroup:hover,
 .clickable-fbauthor:hover {
     background-color: #e9ecef !important;
 }
-.fbgroup-author-cell {
+/* td stays display: table-cell (the default) so it stretches to the row's height like its siblings;
+   the flex layout lives on this inner wrapper instead — a flex td would clip to its own content
+   height and leave row-selection/hover backgrounds on the other cells poking out underneath it. */
+.fbgroup-author-cell-inner {
     display: flex;
     flex-direction: column;
     gap: 1em;
@@ -13,12 +22,16 @@
 .fbgroup-badge,
 .fbauthor-badge {
     display: inline-block;
+    max-width: 100%;
     padding: 4px 12px;
     background-color: #f0f0f0;
     border: 1px solid #dee2e6;
     border-radius: 12px;
     font-size: 0.85rem;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
 }
 .fbpost-deleted-row > td {
     background-color: #f8d7da !important;
@@ -26,7 +39,9 @@
 
 /* "Опубликовано" column summarize widget: idle button -> waiting spinner -> expanded gist panel on a
    barely-noticeable background, with a "×" at the end to clear and regenerate. */
-.fbpost-summary-cell {
+/* Same td/inner split as .fbgroup-author-cell-inner above — keeps the td as table-cell for full-row
+   height/background, flex layout moves to this wrapper. */
+.fbpost-summary-cell-inner {
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -50,6 +65,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.35em;
+    flex-shrink: 0;
     padding: 1px 8px;
     border-radius: 10px;
     font-size: 0.78rem;
@@ -83,6 +99,7 @@
     align-items: center;
     gap: 0.4em;
     max-width: 220px;
+    flex-shrink: 0;
     padding: 2px 8px;
     background-color: rgba(13, 110, 253, 0.06);
     border-radius: 10px;
@@ -103,13 +120,14 @@
 /* Hover-only +/- tagging icons on a finished summary pill — click sends the gist to the
    "Ключевые темы" table below the posts card, see fbgroups.js's fbpost-summary-tag handler. */
 .fbpost-summary-tag {
-    display: none;
+    display: inline-flex;
+    visibility: hidden;
     cursor: pointer;
     line-height: 1;
     font-size: 0.9rem;
 }
 .fbpost-summary-panel:hover .fbpost-summary-tag {
-    display: inline-flex;
+    visibility: visible;
 }
 .fbpost-summary-tag.disabled {
     pointer-events: none;
@@ -117,7 +135,7 @@
 }
 /* Already present in "Ключевые темы" (either sign) — no point offering +/- again, see fbgroups.js's taggedTopicTexts. */
 .fbpost-summary-panel.fbpost-summary-tagged:hover .fbpost-summary-tag {
-    display: none;
+    visibility: hidden;
 }
 .fbpost-summary-tag-plus {
     color: #198754;
@@ -154,8 +172,8 @@
 }
 .fbposts-table th:nth-child(1), .fbposts-table td:nth-child(1) { width: 7%; }
 .fbposts-table th:nth-child(2), .fbposts-table td:nth-child(2) { width: 15%; }
-.fbposts-table th:nth-child(3), .fbposts-table td:nth-child(3) { width: 38%; }
-.fbposts-table th:nth-child(4), .fbposts-table td:nth-child(4) { width: 24%; }
+.fbposts-table th:nth-child(3), .fbposts-table td:nth-child(3) { width: 44%; }
+.fbposts-table th:nth-child(4), .fbposts-table td:nth-child(4) { width: 18%; min-width: 160px; }
 .fbposts-table th:nth-child(5), .fbposts-table td:nth-child(5) { width: 10%; }
 .fbposts-table th:nth-child(6), .fbposts-table td:nth-child(6) { width: 6%; }
 

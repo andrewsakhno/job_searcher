@@ -30,7 +30,7 @@ import java.util.Set;
  * Config entry (application.yml):
  *   scrapers.solidjobs.enabled: true
  *   scrapers.solidjobs.urls:
- *     - "https://solid.jobs/offers/it"
+ *     - "https://solid.jobs/praca/java-developer"
  */
 @Service
 public class SolidJobsScraperService implements JobScraper {

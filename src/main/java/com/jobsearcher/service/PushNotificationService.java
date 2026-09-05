@@ -3,6 +3,7 @@ package com.jobsearcher.service;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
+import com.google.firebase.messaging.AndroidConfig;
 import com.google.firebase.messaging.FirebaseMessaging;
 import com.google.firebase.messaging.FirebaseMessagingException;
 import com.google.firebase.messaging.Message;
@@ -45,6 +46,15 @@ public class PushNotificationService {
     private static final String FIREBASE_APP_NAME = "job-searcher-push";
     private static final int BODY_PREVIEW_CHARS = 120;
 
+    /**
+     * FCM queues an undelivered push (default TTL 4 weeks) and flushes the whole backlog the moment
+     * the phone reconnects — without a short TTL, a candidate who's offline for a day gets hit with a
+     * pile of now-stale "reply ready"/"needs your answer" notifications for drafts that may have since
+     * been sent or resolved another way. Capped to 1 hour: worth alerting for if delivered promptly,
+     * otherwise the next periodic {@code SyncManager} tick picks up the current state anyway.
+     */
+    private static final int PUSH_TTL_SECONDS = 3600;
+
     private final JsPropertyManager jsPropertyManager;
 
     private volatile FirebaseApp firebaseApp;
@@ -75,6 +85,11 @@ public class PushNotificationService {
         Message message = Message.builder()
                 .setToken(token)
                 .setNotification(Notification.builder().setTitle(title).setBody(body).build())
+                .setAndroidConfig(AndroidConfig.builder()
+                        .setTtl(PUSH_TTL_SECONDS * 1000L)
+                        .setCollapseKey("linkedin_ready_draft")
+                        .setPriority(AndroidConfig.Priority.HIGH)
+                        .build())
                 .putData("type", "linkedin_ready_draft")
                 .putData("draftId", String.valueOf(draft.getId()))
                 .build();
@@ -95,7 +110,8 @@ public class PushNotificationService {
 
     /**
      * Fire-and-forget counterpart to {@link #notifyLinkedinDraftReady} for a {@link LinkedinReadyDraft}
-     * that came back low-confidence from an <em>unattended</em> (Auto-Check) request — see
+     * that came back low-confidence from a request with no live side panel watching for it (Auto-Check,
+     * or a background watch like managed-contact/current-user continuation) — see
      * {@link LinkedinReadyDraft#isNeedsAnswer()}. Same {@code draftId}/tap-target data shape as a ready
      * draft (Android's {@code FcmService} opens the same LinkedIn Notifications tab row either way, it
      * just renders in its question shape instead of its actionable-draft shape), only the title/body
@@ -122,6 +138,11 @@ public class PushNotificationService {
         Message message = Message.builder()
                 .setToken(token)
                 .setNotification(Notification.builder().setTitle(title).setBody(body).build())
+                .setAndroidConfig(AndroidConfig.builder()
+                        .setTtl(PUSH_TTL_SECONDS * 1000L)
+                        .setCollapseKey("linkedin_pending_question")
+                        .setPriority(AndroidConfig.Priority.HIGH)
+                        .build())
                 .putData("type", "linkedin_pending_question")
                 .putData("draftId", String.valueOf(question.getId()))
                 .build();

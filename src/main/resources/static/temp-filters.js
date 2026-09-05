@@ -19,10 +19,10 @@ async function loadPreferredData() {
     ]);
     return {
         names: {
-            companies:        new Set(companies.filter(i => i.preferred).map(i => i.value)),
-            locations:        new Set(locations.filter(i => i.preferred).map(i => i.value)),
+            companies:        new Set(companies.filter(i => i.preferred).map(i => i.value.toLowerCase())),
+            locations:        new Set(locations.filter(i => i.preferred).map(i => i.value.toLowerCase())),
             skills:           new Set(skills.filter(i => i.preferred).map(i => i.value.toLowerCase())),
-            excludedLocations: new Set(locations.filter(i => !i.preferred).map(i => i.value)),
+            excludedLocations: new Set(locations.filter(i => !i.preferred).map(i => i.value.toLowerCase())),
             excludedSkills:    new Set(skills.filter(i => !i.preferred).map(i => i.value.toLowerCase())),
         },
         prefTitles: titles.filter(i => i.preferred).map(i => i.value.toLowerCase()),

@@ -172,6 +172,14 @@
                             for "<strong th:text="${keyword}"></strong>"
                         </span>
                     </span>
+                    <div class="input-group input-group-sm vector-score-min-group" title="Min vector match % (blank = no filter)">
+                        <span class="input-group-text">V &ge;</span>
+                        <button class="btn btn-outline-secondary" type="button" id="vectorScoreMinMinus">&minus;</button>
+                        <input type="number" id="vectorScoreMinInput"
+                               class="form-control text-center vector-score-min-input"
+                               th:value="${minVectorScoreFilter}" min="0" max="100" placeholder="off">
+                        <button class="btn btn-outline-secondary" type="button" id="vectorScoreMinPlus">+</button>
+                    </div>
                 </div>
                 <div class="d-flex align-items-center gap-2">
                     <button id="cvGenManualBtn" type="button" class="btn btn-sm btn-outline-primary">
@@ -280,10 +288,16 @@
                             <span th:text="${job.id}"></span>
                         </td>
                         <td>
-                            <a th:href="${job.url}" th:text="${job.title}"
-                               target="_blank" rel="noopener noreferrer"
-                               class="skill-filter-pill title-pill text-decoration-none"
-                               th:classappend="${preferredTitleMatchJobIds.contains(job.jobId)} ? ' preferred' : ''"></a>
+                            <span class="skill-filter-pill title-pill title-pill-wrap"
+                                  th:classappend="${preferredTitleMatchJobIds.contains(job.jobId)} ? ' preferred' : ''">
+                                <a th:href="${job.url}" th:text="${job.title}"
+                                   target="_blank" rel="noopener noreferrer"
+                                   class="text-decoration-none" style="color:inherit"></a>
+                                <span class="title-pill-actions">
+                                    <button type="button" class="title-include-btn mini-filter-btn include" th:attr="data-title=${job.title}" title="Include in filter">+</button>
+                                    <button type="button" class="title-exclude-btn mini-filter-btn exclude" th:attr="data-title=${job.title}" title="Exclude from filter">&minus;</button>
+                                </span>
+                            </span>
                             <i th:if="${job.linkStatus != null and job.linkStatus.name() == 'GONE'}"
                                class="bi bi-x-octagon-fill link-status-icon text-danger"
                                title="Ссылка не работает — вакансия удалена"></i>
@@ -294,8 +308,6 @@
                                class="bi bi-slash-circle link-status-icon text-warning"
                                title="Больше не принимает отклики"></i>
                             <div class="mt-1">
-                                <button type="button" class="title-filter-btn"
-                                        th:attr="data-title=${job.title}" title="Add to filter">&#9660;</button>
                                 <button type="button" class="cv-match-btn"
                                         th:with="cvQueued=${cvMatchQueuedJobIds.contains(job.jobId)}, cached=${!cvQueued and job.cvMatchScore != null and job.cvMatchFromCache != null and job.cvMatchFromCache}, scoreCls=${job.cvMatchScore != null} ? ((${job.cvMatchScore > cvMatchThresholdGreen} ? ' score-green' : (${job.cvMatchScore > cvMatchThresholdYellowLow and job.cvMatchScore < cvMatchThresholdYellowHigh} ? ' score-yellow' : ' score-red')) + (${cached} ? ' from-cache' : '')) : ''"
                                         th:classappend="${cvQueued} ? ' waiting' : ${scoreCls}"
@@ -362,12 +374,16 @@
                                  class="text-muted small mt-1"
                                  th:text="${job.appliedAtLabel}"></div>
                         </td>
-                        <td class="clickable-company" th:attr="data-company=${job.company}"
-                            th:with="alreadyAppliedCompany=${!job.applied and job.company != null and appliedCompanies.contains(#strings.toLowerCase(job.company))}">
-                            <span class="company-badge"
+                        <td th:with="alreadyAppliedCompany=${!job.applied and job.company != null and appliedCompanies.contains(#strings.toLowerCase(job.company))}">
+                            <span class="company-badge company-badge-wrap"
                                   th:classappend="${(preferredCompanyNames.contains(job.company) ? ' preferred-badge' : '') + (alreadyAppliedCompany ? ' applied-company-badge' : '')}"
-                                  th:title="${alreadyAppliedCompany} ? 'Вы уже откликались на вакансию этой компании' : null"
-                                  th:text="${job.company}"></span>
+                                  th:title="${alreadyAppliedCompany} ? 'Вы уже откликались на вакансию этой компании' : null">
+                                <span th:text="${job.company}"></span>
+                                <span class="company-pill-actions">
+                                    <button type="button" class="company-include-btn mini-filter-btn include" th:attr="data-company=${job.company}" title="Include in filter">+</button>
+                                    <button type="button" class="company-exclude-btn mini-filter-btn exclude" th:attr="data-company=${job.company}" title="Exclude from filter">&minus;</button>
+                                </span>
+                            </span>
                             <button type="button" class="btn btn-sm deviation-btn"
                                     th:if="${alreadyAppliedCompany}"
                                     th:with="deviationQueued=${deviationQueuedJobIds.contains(job.jobId)}"
@@ -383,10 +399,14 @@
                         <td>
                             <th:block th:if="${job.locations != null and !job.locations.isEmpty()}">
                                 <span th:each="locToken : ${job.locations}"
-                                      class="location-badge clickable-location"
-                                      th:attr="data-location=${locToken}"
-                                      th:classappend="${preferredLocationNames.contains(locToken)} ? ' preferred-badge' : (${excludedLocationNames.contains(locToken)} ? ' excluded-location-badge' : '')"
-                                      th:text="${locToken}"></span>
+                                      class="location-badge location-pill-wrap"
+                                      th:classappend="${preferredLocationNames.contains(locToken)} ? ' preferred-badge' : (${excludedLocationNames.contains(locToken)} ? ' excluded-location-badge' : '')">
+                                    <span th:text="${locToken}"></span>
+                                    <span class="location-pill-actions">
+                                        <button type="button" class="location-include-btn mini-filter-btn include" th:attr="data-location=${locToken}" title="Include in filter">+</button>
+                                        <button type="button" class="location-exclude-btn mini-filter-btn exclude" th:attr="data-location=${locToken}" title="Exclude from filter">&minus;</button>
+                                    </span>
+                                </span>
                             </th:block>
                         </td>
                         <td>
@@ -404,20 +424,30 @@
                             <span th:if="${job.skills != null and !#strings.isEmpty(job.skills)}">
                                 <span th:each="skill : ${#strings.arraySplit(job.skills, ',')}"
                                       th:with="trimmed=${#strings.trim(skill)}, isNth=${trimmed.endsWith(':nth')}, displayName=${isNth ? trimmed.substring(0, trimmed.length() - 4) : trimmed}"
-                                      class="badge bg-light text-dark border skill-badge clickable-skill"
+                                      class="badge bg-light text-dark border skill-badge skill-badge-wrap"
                                       th:classappend="${(preferredSkillNames.contains(#strings.toLowerCase(trimmed)) ? 'preferred-badge' : '') + (#strings.toLowerCase(trimmed).matches('.+:([abc][12]|native)') ? ' language-skill' : '') + (isNth ? ' nice-to-have-skill' : '')}"
-                                      style="cursor: pointer;"
-                                      th:attr="data-skill=${trimmed}"
-                                      th:text="${#strings.toUpperCase(displayName)}"></span>
+                                      th:attr="data-skill=${trimmed}">
+                                    <span th:text="${#strings.toUpperCase(displayName)}"></span>
+                                    <span class="skill-badge-actions">
+                                        <button type="button" class="skill-include-btn mini-filter-btn include" th:attr="data-skill=${trimmed}" title="Include in filter">+</button>
+                                        <button type="button" class="skill-exclude-btn mini-filter-btn exclude" th:attr="data-skill=${trimmed}" title="Exclude from filter">&minus;</button>
+                                        <button type="button" class="skill-notskill-btn mini-filter-btn not-skill" th:attr="data-skill=${trimmed}" title="Mark as not a skill">&oslash;</button>
+                                    </span>
+                                </span>
                             </span>
                             <span th:if="${job.roles != null and !#strings.isEmpty(job.roles)}">
                                 <span th:each="role : ${#strings.arraySplit(job.roles, ',')}"
                                       th:with="trimmed=${#strings.trim(role)}"
-                                      class="badge bg-light text-dark border skill-badge clickable-skill role-skill"
+                                      class="badge bg-light text-dark border skill-badge skill-badge-wrap role-skill"
                                       th:classappend="${preferredSkillNames.contains(#strings.toLowerCase(trimmed)) ? 'preferred-badge' : ''}"
-                                      style="cursor: pointer;"
-                                      th:attr="data-skill=${trimmed}"
-                                      th:text="${#strings.toUpperCase(trimmed)}"></span>
+                                      th:attr="data-skill=${trimmed}">
+                                    <span th:text="${#strings.toUpperCase(trimmed)}"></span>
+                                    <span class="skill-badge-actions">
+                                        <button type="button" class="skill-include-btn mini-filter-btn include" th:attr="data-skill=${trimmed}" title="Include in filter">+</button>
+                                        <button type="button" class="skill-exclude-btn mini-filter-btn exclude" th:attr="data-skill=${trimmed}" title="Exclude from filter">&minus;</button>
+                                        <button type="button" class="skill-notskill-btn mini-filter-btn not-skill" th:attr="data-skill=${trimmed}" title="Mark as not a skill">&oslash;</button>
+                                    </span>
+                                </span>
                             </span>
                             <span th:unless="${(job.skills != null and !#strings.isEmpty(job.skills)) or (job.roles != null and !#strings.isEmpty(job.roles))}"
                                   class="text-muted small">—</span>
@@ -469,7 +499,7 @@
 
 </div>
 
-<!-- Cell filter modal (skills / company / location / title) -->
+<!-- Cell filter modal (sub-source) -->
 <div id="skillModalBackdrop" style="display: none;"></div>
 <div id="skillModalDialog" style="display: none;">
     <div class="modal-header" id="skillModalHeader"></div>
