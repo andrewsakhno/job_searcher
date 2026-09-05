@@ -1049,7 +1049,11 @@ async function downloadAndUploadLinkedinAttachments(threadId, pendingAttachments
   if (!tab) return;
   for (const pending of pendingAttachments) {
     try {
-      const downloaded = await chrome.tabs.sendMessage(tab.id, { type: 'DOWNLOAD_LINKEDIN_ATTACHMENT', url: pending.url });
+      // buttonId (no plain href — LinkedIn's JS-only "download" button, see content.js#findLinkedInMessageAttachments)
+      // vs url (a plain CDN href) each need a different content-script fetch path.
+      const downloaded = pending.buttonId
+        ? await chrome.tabs.sendMessage(tab.id, { type: 'DOWNLOAD_LINKEDIN_ATTACHMENT_VIA_BUTTON', buttonId: pending.buttonId })
+        : await chrome.tabs.sendMessage(tab.id, { type: 'DOWNLOAD_LINKEDIN_ATTACHMENT', url: pending.url });
       if (!downloaded?.ok) continue;
       await fetch(`${API_BASE}/api/extension/linkedin-chat/attachment`, {
         method: 'POST',
@@ -1057,8 +1061,8 @@ async function downloadAndUploadLinkedinAttachments(threadId, pendingAttachments
         body: JSON.stringify({
           threadId,
           chatMessageId: pending.chatMessageId,
-          name: pending.name,
-          url: pending.url,
+          name: downloaded.fileName || pending.name,
+          url: pending.url || null,
           contentType: downloaded.contentType,
           dataBase64: downloaded.dataBase64
         })

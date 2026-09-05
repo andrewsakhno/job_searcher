@@ -334,9 +334,9 @@ public class ExtensionApiController {
         }
         List<Map<String, String>> messages = new ArrayList<>();
         // Position-aligned with `messages` (see the appendNew loop below) — carries each scraped message's
-        // {name, url} attachment metadata, if any, straight from content.js#findLinkedInMessageAttachments.
-        // Kept as a side list rather than folded into `messages` itself since appendNew's own dedup/matching
-        // logic only ever compares sender+text.
+        // {name, url} or {name, buttonId} attachment metadata, if any, straight from
+        // content.js#findLinkedInMessageAttachments. Kept as a side list rather than folded into
+        // `messages` itself since appendNew's own dedup/matching logic only ever compares sender+text.
         List<List<Map<String, Object>>> attachmentsByIndex = new ArrayList<>();
         for (Object o : rawList) {
             if (!(o instanceof Map<?, ?> m)) continue;
@@ -351,8 +351,18 @@ public class ExtensionApiController {
                     if (!(a instanceof Map<?, ?> am)) continue;
                     Object name = am.get("name");
                     Object url = am.get("url");
-                    if (url == null || String.valueOf(url).isBlank()) continue;
-                    attachments.add(Map.of("name", name == null ? "attachment" : String.valueOf(name), "url", String.valueOf(url)));
+                    Object buttonId = am.get("buttonId");
+                    boolean hasUrl = url != null && !String.valueOf(url).isBlank();
+                    boolean hasButtonId = buttonId != null && !String.valueOf(buttonId).isBlank();
+                    // A card with neither is LinkedIn's own JS-only "download" button case (see
+                    // content.js#findLinkedInMessageAttachments) — buttonId re-finds it in the live DOM
+                    // instead of a stable href, since it never had one.
+                    if (!hasUrl && !hasButtonId) continue;
+                    Map<String, Object> attachment = new HashMap<>();
+                    attachment.put("name", name == null ? "attachment" : String.valueOf(name));
+                    if (hasUrl) attachment.put("url", String.valueOf(url));
+                    if (hasButtonId) attachment.put("buttonId", String.valueOf(buttonId));
+                    attachments.add(attachment);
                 }
             }
             attachmentsByIndex.add(attachments);

@@ -163,7 +163,10 @@
    * class, plus a generic `[class*="attachment"]` fallback, plus any anchor whose href points at
    * LinkedIn's document/media CDN (`/dms/document/` or `/dms/prfile/`) even outside a recognized card
    * wrapper. Dedups by href since a card can nest more than one element matching these selectors for
-   * the same file (e.g. a thumbnail link and a filename link both pointing at the same URL).
+   * the same file (e.g. a thumbnail link and a filename link both pointing at the same URL). Some cards
+   * (confirmed live: `button.msg-s-event-listitem__download-attachment-button`) carry no href at all —
+   * LinkedIn's own JS builds the real download link on click — those get a `buttonId` instead of a
+   * `url` (see downloadLinkedInAttachmentViaButton), deduped separately by the actual button element.
    */
   function findLinkedInMessageAttachments(el) {
     const parent = el.closest('.msg-s-message-list__event, [class*="message-list__event"]') || el;
@@ -172,14 +175,33 @@
     );
     const attachments = [];
     const seen = new Set();
+    const seenButtons = new Set();
     nodes.forEach((node) => {
       const link = node.matches('a[href]') ? node : node.querySelector('a[href]');
-      if (!link || !link.href || seen.has(link.href)) return;
-      if (link.href.includes('/messaging/thread/') || link.href.includes('/in/') || link.href.includes('linkedin.com/in/')) return;
-      seen.add(link.href);
+      if (link && link.href) {
+        if (link.href.includes('/messaging/thread/') || link.href.includes('/in/') || link.href.includes('linkedin.com/in/')) return;
+        if (seen.has(link.href)) return;
+        seen.add(link.href);
+        const nameEl = node.querySelector('[class*="file-name"], [class*="attachment-name"], [class*="document-title"], [class*="title"]');
+        const name = ((nameEl || link).textContent || '').trim().split('\n')[0].trim() || 'attachment';
+        attachments.push({ name, url: link.href });
+        return;
+      }
+      // No plain href — LinkedIn's own JS builds the real download link only once the button below is
+      // clicked (see downloadLinkedInAttachmentViaButton). Stamp a stable id on the button itself so a
+      // later, separate DOWNLOAD_LINKEDIN_ATTACHMENT_VIA_BUTTON message can re-find this exact button in
+      // the live DOM — there's no URL to carry across that async gap the way the href case has.
+      const button = node.matches('button[class*="download-attachment-button"]')
+        ? node
+        : node.querySelector('button[class*="download-attachment-button"]');
+      if (!button || seenButtons.has(button)) return;
+      seenButtons.add(button);
+      if (!button.dataset.laAttachmentId) {
+        button.dataset.laAttachmentId = `la-att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      }
       const nameEl = node.querySelector('[class*="file-name"], [class*="attachment-name"], [class*="document-title"], [class*="title"]');
-      const name = ((nameEl || link).textContent || '').trim().split('\n')[0].trim() || 'attachment';
-      attachments.push({ name, url: link.href });
+      const name = ((nameEl || button).textContent || '').trim().split('\n')[0].trim() || 'attachment';
+      attachments.push({ name, buttonId: button.dataset.laAttachmentId });
     });
     return attachments;
   }
@@ -207,6 +229,53 @@
     } catch (e) {
       return { ok: false, error: e.message };
     }
+  }
+
+  /**
+   * Fetches a shared-document attachment's bytes when LinkedIn only exposes it via a JS-only "download"
+   * button rather than a plain href (see findLinkedInMessageAttachments). Clicking the button runs
+   * LinkedIn's own JS, which builds a transient `<a download>` pointing at a same-document `blob:` URL,
+   * clicks it itself, then discards it — a `blob:` URL is scoped to the document that created it, not to
+   * whichever JS "world" created it, so this content script can `fetch()` it directly as long as it
+   * grabs the URL before LinkedIn's own click finishes. Intercepts via a capturing document-level click
+   * listener that fires before that anchor's native "save to Downloads" side effect, cancels it (so the
+   * file doesn't also land in the OS Downloads folder as a side effect of this call), and fetches the
+   * blob itself instead — the same blob-to-base64 path downloadLinkedInAttachment above uses for a plain
+   * CDN link.
+   */
+  async function downloadLinkedInAttachmentViaButton(buttonId) {
+    const button = document.querySelector(`[data-la-attachment-id="${CSS.escape(buttonId)}"]`);
+    if (!button) return { ok: false, error: 'attachment button not found (message list may have re-rendered)' };
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        document.removeEventListener('click', onClick, true);
+        resolve(result);
+      };
+      const onClick = (event) => {
+        const target = event.target instanceof Element ? event.target.closest('a[download], a[href^="blob:"]') : null;
+        if (!target || !target.href) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const url = target.href;
+        const fileName = target.getAttribute('download') || 'attachment';
+        fetch(url)
+          .then((res) => res.blob())
+          .then((blob) => new Promise((res, rej) => {
+            const reader = new FileReader();
+            reader.onloadend = () => res(String(reader.result).split(',')[1] || '');
+            reader.onerror = () => rej(reader.error);
+            reader.readAsDataURL(blob);
+          }).then((dataBase64) => ({ ok: true, fileName, contentType: blob.type || 'application/octet-stream', size: blob.size, dataBase64 })))
+          .then(finish)
+          .catch((e) => finish({ ok: false, error: e.message }));
+      };
+      document.addEventListener('click', onClick, true);
+      button.click();
+      setTimeout(() => finish({ ok: false, error: 'timed out waiting for LinkedIn to create a download link' }), 5000);
+    });
   }
 
   function scrapeLinkedInChat() {
@@ -1117,6 +1186,10 @@
     }
     if (msg.type === 'DOWNLOAD_LINKEDIN_ATTACHMENT') {
       downloadLinkedInAttachment(msg.url).then(sendResponse);
+      return true; // async — keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'DOWNLOAD_LINKEDIN_ATTACHMENT_VIA_BUTTON') {
+      downloadLinkedInAttachmentViaButton(msg.buttonId).then(sendResponse);
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'DEBUG_SCRAPE_LINKEDIN_CHAT') {
