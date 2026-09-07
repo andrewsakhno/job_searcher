@@ -403,6 +403,12 @@ public class VacanciesController {
                 .map(v -> { try { int i = Integer.parseInt(v); return i > 0 ? i : 10; } catch (Exception e) { return 10; } })
                 .orElse(10);
         model.addAttribute("compactDays", compactDays);
+
+        int purgeArchiveDays = jsPropertyManager.findById("purge_archive_days")
+                .map(JsProperty::getValue)
+                .map(v -> { try { int i = Integer.parseInt(v); return i > 0 ? i : 60; } catch (Exception e) { return 60; } })
+                .orElse(60);
+        model.addAttribute("purgeArchiveDays", purgeArchiveDays);
         model.addAttribute("minVectorScoreFilter", minVectorScore);
 
         return "vacancies";

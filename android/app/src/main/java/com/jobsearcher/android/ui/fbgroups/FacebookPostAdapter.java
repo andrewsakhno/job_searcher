@@ -60,7 +60,8 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
     /** Backs the pill's "Полезно"/"Скрыть" buttons — implemented by {@code FacebookPostsFragment}, which runs the DAO write on its own executor (same split as the swipe-to-delete gesture it already handles). */
     public interface PostActionListener {
         void onMarkUseful(long postId);
-        void onHide(long postId);
+        /** {@code itemView} lets the fragment play the same shatter effect the swipe gesture does over the pill's position, since this removes the row the same way. */
+        void onHide(long postId, View itemView);
     }
 
     private final FacebookPostTranslationDao translationDao;
@@ -157,7 +158,7 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
 
             bindUseful(post);
             tvHide.setText(R.string.fbgroups_hide);
-            tvHide.setOnClickListener(v -> actionListener.onHide(post.id));
+            tvHide.setOnClickListener(v -> actionListener.onHide(post.id, itemView));
         }
 
         /** Reflects {@link FacebookPostEntity#useful} in the button's label/color and disables it once

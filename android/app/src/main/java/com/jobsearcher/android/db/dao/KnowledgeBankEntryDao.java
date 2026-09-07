@@ -34,6 +34,8 @@ public interface KnowledgeBankEntryDao {
     @Query("SELECT * FROM knowledge_bank_entries WHERE pending_resolution = 1")
     List<KnowledgeBankEntryEntity> findPendingResolutions();
 
-    @Query("SELECT id FROM knowledge_bank_entries")
-    List<Long> getAllIds();
+    /** Full snapshot used by SyncManager to resolve "existing entity by id" and "which local ids are
+     *  now stale" in one query, instead of a separate findById() per incoming/local draft. */
+    @Query("SELECT * FROM knowledge_bank_entries")
+    List<KnowledgeBankEntryEntity> getAll();
 }

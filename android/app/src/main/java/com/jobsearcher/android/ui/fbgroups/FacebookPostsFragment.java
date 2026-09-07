@@ -6,6 +6,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -19,8 +20,11 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import com.jobsearcher.android.MainActivity;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
+import com.jobsearcher.android.db.entity.FacebookGroupFilterEntity;
 import com.jobsearcher.android.db.entity.FacebookPostEntity;
 import com.jobsearcher.android.network.SyncManager;
+import com.jobsearcher.android.prefs.SyncPreferences;
+import com.jobsearcher.android.ui.CardShatterView;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -48,17 +52,25 @@ import java.util.concurrent.Executors;
  * pending_useful}) doesn't hide the row, only flags it — see {@link FacebookPostAdapter.PostActionListener}.
  * Either push, once it reaches the webapp, also triggers that post's relevance recalculation
  * server-side (see {@code FacebookPostManager#markHidden}/{@code #markUseful}).
+ * The "За, дней" filter (unlike min-relevance/group filters, which just re-filter the already-synced
+ * list) is a server-side window: it's persisted in {@link SyncPreferences#getFacebookPostsDaysFilter()}
+ * and sent as {@code facebookPostsDays}/{@code days} on every full sync and scoped FB-posts sync (see
+ * {@code SyncManager#buildRequest}/{@code #syncFacebookPostsOnly}), so changing it re-triggers a sync
+ * to actually pull posts from further back rather than just re-filtering what's already on-device.
  */
 public class FacebookPostsFragment extends Fragment {
 
     private FacebookPostAdapter adapter;
     private AppDatabase db;
     private SyncManager syncManager;
+    private SyncPreferences prefs;
     private ExecutorService executor;
     private List<FacebookPostEntity> allPosts = new ArrayList<>();
+    private List<FacebookGroupFilterEntity> groupFilters = new ArrayList<>();
     private int minRelevance = 0;
     private TextView emptyView;
     private TextView countView;
+    private FrameLayout shatterOverlay;
 
     @Nullable
     @Override
@@ -72,6 +84,7 @@ public class FacebookPostsFragment extends Fragment {
         super.onViewCreated(view, savedInstanceState);
         db = AppDatabase.get(requireContext());
         syncManager = new SyncManager(requireContext());
+        prefs = new SyncPreferences(requireContext());
         executor = Executors.newSingleThreadExecutor();
 
         adapter = new FacebookPostAdapter(db.facebookPostTranslationDao(), executor, new FacebookPostAdapter.PostActionListener() {
@@ -81,7 +94,8 @@ public class FacebookPostsFragment extends Fragment {
             }
 
             @Override
-            public void onHide(long postId) {
+            public void onHide(long postId, View itemView) {
+                spawnShatterEffect(itemView);
                 executor.execute(() -> db.facebookPostDao().hide(postId));
             }
         });
@@ -89,6 +103,7 @@ public class FacebookPostsFragment extends Fragment {
         RecyclerView recyclerView = view.findViewById(R.id.rv_facebook_posts);
         recyclerView.setLayoutManager(new LinearLayoutManager(requireContext()));
         recyclerView.setAdapter(adapter);
+        shatterOverlay = view.findViewById(R.id.shatter_overlay_facebook_posts);
         attachSwipeToDelete(recyclerView);
         emptyView = view.findViewById(R.id.tv_facebook_posts_empty);
         countView = view.findViewById(R.id.tv_facebook_posts_count);
@@ -123,8 +138,39 @@ public class FacebookPostsFragment extends Fragment {
             applyFilter();
         });
 
+        // "За, дней" filter — unlike minRelevance/group filters above, this can't just re-filter the
+        // already-fetched list: the server itself only ever sent posts within some past window (see
+        // SyncPreferences#getFacebookPostsDaysFilter/SyncService#buildFacebookPosts), so widening it
+        // requires a fresh scoped sync to actually pull the older rows in.
+        EditText etDaysFilter = view.findViewById(R.id.et_days_filter);
+        etDaysFilter.setText(String.valueOf(prefs.getFacebookPostsDaysFilter()));
+        view.findViewById(R.id.btn_days_filter_apply).setOnClickListener(v -> {
+            String raw = etDaysFilter.getText().toString();
+            int days;
+            try {
+                days = TextUtils.isEmpty(raw) ? SyncPreferences.DEFAULT_FACEBOOK_POSTS_DAYS_FILTER : Integer.parseInt(raw);
+            } catch (NumberFormatException e) {
+                days = SyncPreferences.DEFAULT_FACEBOOK_POSTS_DAYS_FILTER;
+            }
+            if (days < 1) days = 1;
+            prefs.setFacebookPostsDaysFilter(days);
+            etDaysFilter.setText(String.valueOf(days));
+            if (getActivity() instanceof MainActivity) {
+                ((MainActivity) getActivity()).requestFacebookPostsSync(() -> {});
+            } else {
+                executor.execute(syncManager::syncFacebookPostsOnly);
+            }
+        });
+
         db.facebookPostDao().allLive().observe(getViewLifecycleOwner(), posts -> {
             allPosts = posts != null ? posts : new ArrayList<>();
+            applyFilter();
+        });
+        // Local-only smart filters (group name / person-in-group), managed on the drawer's
+        // "FB Groups Filters" screen — see FacebookGroupFiltersFragment. Never synced with the
+        // webapp, unlike FilterEntryDao's vacancy filters.
+        db.facebookGroupFilterDao().allLive().observe(getViewLifecycleOwner(), filters -> {
+            groupFilters = filters != null ? filters : new ArrayList<>();
             applyFilter();
         });
 
@@ -152,28 +198,61 @@ public class FacebookPostsFragment extends Fragment {
                 if (position == RecyclerView.NO_POSITION) return;
                 FacebookPostEntity post = adapter.getItem(position);
                 if (post == null) return;
+                spawnShatterEffect(viewHolder.itemView);
                 executor.execute(() -> db.facebookPostDao().delete(post.id));
             }
         });
         helper.attachToRecyclerView(rv);
     }
 
-    /** Hides posts whose {@code relevanceScore} is lower than {@link #minRelevance} — unscored (null) posts always stay visible, same as the webapp's {@code FacebookPostSpecService}. */
+    /**
+     * Purely decorative: captures the removed pill's last on-screen appearance and plays it as a
+     * one-shot "shattering" overlay positioned over its vacated spot — same effect and helper as
+     * VacanciesFragment's swiped vacancy cards (see {@link CardShatterView#spawnOver}). No bearing
+     * on the delete/hide flow — fired-and-forgotten alongside it.
+     */
+    private void spawnShatterEffect(View itemView) {
+        CardShatterView.spawnOver(requireContext(), shatterOverlay, itemView);
+    }
+
+    /** Hides posts whose {@code relevanceScore} is lower than {@link #minRelevance} (unscored/null
+     *  posts always stay visible, same as the webapp's {@code FacebookPostSpecService}) and posts
+     *  matching an active "group"/"person" exclude filter (see {@link #isFilteredOut}). */
     private void applyFilter() {
-        List<FacebookPostEntity> filtered;
-        if (minRelevance <= 0) {
-            filtered = allPosts;
-        } else {
-            filtered = new ArrayList<>();
-            for (FacebookPostEntity post : allPosts) {
-                if (post.relevanceScore == null || post.relevanceScore >= minRelevance) {
-                    filtered.add(post);
-                }
+        List<FacebookPostEntity> filtered = new ArrayList<>();
+        for (FacebookPostEntity post : allPosts) {
+            boolean relevanceOk = minRelevance <= 0
+                || post.relevanceScore == null || post.relevanceScore >= minRelevance;
+            if (relevanceOk && !isFilteredOut(post)) {
+                filtered.add(post);
             }
         }
         adapter.setItems(filtered);
         emptyView.setVisibility(filtered.isEmpty() ? View.VISIBLE : View.GONE);
         countView.setText(getString(R.string.fbgroups_visible_count, filtered.size()));
+    }
+
+    /**
+     * A "group" filter excludes every post from that group; a "person" filter excludes that
+     * author's posts only within {@link FacebookGroupFilterEntity#groupContext} (the same author
+     * name can post in several groups). Only excludes ({@code preferred == false}) affect
+     * visibility — mirrors {@code VacancyFilter}'s "non-preferred → WHERE exclusion" semantics.
+     */
+    private boolean isFilteredOut(FacebookPostEntity post) {
+        for (FacebookGroupFilterEntity f : groupFilters) {
+            if (f.preferred) continue;
+            if ("group".equals(f.filterType)) {
+                if (matches(f.value, post.groupName)) return true;
+            } else if ("person".equals(f.filterType)) {
+                if (matches(f.value, post.author) && matches(f.groupContext, post.groupName)) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean matches(String filterValue, String postValue) {
+        return filterValue != null && postValue != null
+            && filterValue.trim().equalsIgnoreCase(postValue.trim());
     }
 
     @Override

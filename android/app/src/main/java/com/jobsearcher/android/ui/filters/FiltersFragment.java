@@ -1,5 +1,6 @@
 package com.jobsearcher.android.ui.filters;
 
+import android.content.Context;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -12,6 +13,7 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -25,6 +27,7 @@ import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
+import com.jobsearcher.android.ui.BackgroundPriorityExecutors;
 import com.jobsearcher.android.ui.FilterTypeLabels;
 
 import java.time.LocalDateTime;
@@ -46,28 +49,48 @@ public class FiltersFragment extends Fragment {
 
     private static final int SEARCH_DEBOUNCE_MS = 300;
 
+    // A chip row is ~32dp; on a typical phone width that's ~4-5 chips per row and ~14-16 rows
+    // per screen, so 60 chips comfortably covers "about two screens" before more are needed.
+    private static final int INITIAL_BATCH_SIZE = 60;
+    private static final int LOAD_MORE_BATCH_SIZE = 40;
+
     /** One filter-type section's built views, kept around so a search only toggles chip
-     *  visibility instead of tearing the whole section down (see {@link #applySearchFilter}). */
+     *  visibility instead of tearing the whole section down (see {@link #applySearchFilter}).
+     *  Chips are built lazily in batches (see {@link #loadNextBatch}) — {@code entries} is the
+     *  full backing list for the type, while {@code chips}/{@code chipEntries} only cover the
+     *  prefix that has actually been materialized as views so far. */
     private static class SectionViews {
         final View sectionView;
         final ChipGroup chipGroup;
+        final List<FilterEntryEntity> entries;
         final List<Chip> chips = new ArrayList<>();
         final List<FilterEntryEntity> chipEntries = new ArrayList<>();
-        SectionViews(View sectionView, ChipGroup chipGroup) {
+        int loadedCount = 0;
+        boolean loading = false;
+        SectionViews(View sectionView, ChipGroup chipGroup, List<FilterEntryEntity> entries) {
             this.sectionView = sectionView;
             this.chipGroup = chipGroup;
+            this.entries = entries;
         }
     }
 
     private AppDatabase db;
     private LinearLayout container;
+    private ScrollView scrollView;
     private List<FilterEntryEntity> allEntries = List.of();
     private String searchQuery = "";
     private ExecutorService dbExecutor;
+    // Chip view construction runs here, off the UI thread, at background OS priority so
+    // scrolling/typing stay smooth while filter sections (which can hold thousands of entries)
+    // load in progressively — see loadNextBatch().
+    private final ExecutorService lazyLoadExecutor =
+        BackgroundPriorityExecutors.newSingleThread("filters-lazy-load");
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     // Keyed by filter type, insertion-ordered to match FILTER_TYPES' section order on screen.
     private final Map<String, SectionViews> sections = new LinkedHashMap<>();
     private final Handler searchDebounceHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingSearchRunnable;
+    private ViewTreeObserver.OnGlobalLayoutListener globalLayoutListener;
 
     @Nullable
     @Override
@@ -82,6 +105,13 @@ public class FiltersFragment extends Fragment {
         db = AppDatabase.get(requireContext());
         dbExecutor = Executors.newSingleThreadExecutor();
         container = view.findViewById(R.id.filter_sections_container);
+        scrollView = view.findViewById(R.id.filter_scroll_view);
+        scrollView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> maybeLoadMoreOnScroll());
+        // Layout sizes (needed by maybeLoadMoreOnScroll) aren't available synchronously right
+        // after a batch of chips is attached — this catches the point where they actually settle
+        // so a small section / tall screen keeps topping up until it fills or runs out.
+        globalLayoutListener = this::maybeLoadMoreOnScroll;
+        container.getViewTreeObserver().addOnGlobalLayoutListener(globalLayoutListener);
 
         FloatingActionButton fab = view.findViewById(R.id.fab_add_filter);
         fab.setOnClickListener(v -> showAddFilterDialog());
@@ -96,6 +126,14 @@ public class FiltersFragment extends Fragment {
                 pendingSearchRunnable = () -> {
                     searchQuery = query;
                     applySearchFilter();
+                    // A search must be able to match entries that lazy-loading hasn't built
+                    // chips for yet, so pull the rest of each section in on the same
+                    // background/low-priority path instead of only the visible prefix.
+                    if (!searchQuery.isEmpty()) {
+                        for (SectionViews section : sections.values()) {
+                            ensureFullyLoaded(section);
+                        }
+                    }
                 };
                 searchDebounceHandler.postDelayed(pendingSearchRunnable, SEARCH_DEBOUNCE_MS);
             }
@@ -108,21 +146,30 @@ public class FiltersFragment extends Fragment {
     }
 
     /**
-     * Builds every chip for every section from scratch — expensive (this table can hold
-     * thousands of entries across titles/locations/skills), so it only runs when the underlying
-     * data actually changed (a filter add/remove reaching Room). Typing in the search box must
-     * NOT go through here: rebuilding ~4500 Material Chip views per keystroke is exactly what was
-     * freezing the UI on this screen. See {@link #applySearchFilter} for the actual search path.
+     * Regroups every entry by filter type — expensive (this table can hold thousands of entries
+     * across titles/locations/skills) — so it only runs when the underlying data actually
+     * changed (a filter add/remove reaching Room), and the grouping itself happens off the UI
+     * thread. Section skeletons are then created on the main thread, but each section's chips
+     * are filled in lazily by {@link #loadNextBatch}, not all at once. Typing in the search box
+     * must NOT go through here: see {@link #applySearchFilter} for that path.
      */
     private void rebuildAllChips(List<FilterEntryEntity> entries) {
+        lazyLoadExecutor.execute(() -> {
+            Map<String, List<FilterEntryEntity>> grouped = entries.stream()
+                // pendingRemove entries linger in the table until the next sync deletes them —
+                // treat them as already gone so a just-removed chip doesn't reappear on rebuild.
+                .filter(e -> !e.pendingRemove)
+                .collect(Collectors.groupingBy(e -> e.filterType));
+            mainHandler.post(() -> {
+                if (getView() == null) return;
+                applyGroupedEntries(grouped);
+            });
+        });
+    }
+
+    private void applyGroupedEntries(Map<String, List<FilterEntryEntity>> grouped) {
         container.removeAllViews();
         sections.clear();
-        Map<String, List<FilterEntryEntity>> grouped = entries.stream()
-            // pendingRemove entries linger in the table until the next sync deletes them —
-            // treat them as already gone so a just-removed chip doesn't reappear on rebuild.
-            .filter(e -> !e.pendingRemove)
-            .collect(Collectors.groupingBy(e -> e.filterType));
-
         for (String type : FILTER_TYPES) {
             List<FilterEntryEntity> section = grouped.getOrDefault(type, List.of());
             if (!section.isEmpty()) {
@@ -132,6 +179,7 @@ public class FiltersFragment extends Fragment {
         applySearchFilter();
     }
 
+    /** Creates a section's header/ChipGroup only; its chips are filled in by loadNextBatch. */
     private void addSection(String title, List<FilterEntryEntity> entries) {
         View sectionView = LayoutInflater.from(requireContext())
             .inflate(R.layout.item_filter_section, container, false);
@@ -140,22 +188,89 @@ public class FiltersFragment extends Fragment {
         tvTitle.setText(FilterTypeLabels.forType(requireContext(), title));
 
         ChipGroup chipGroup = sectionView.findViewById(R.id.chip_group);
-        SectionViews sectionViews = new SectionViews(sectionView, chipGroup);
-        for (FilterEntryEntity entry : entries) {
-            Chip chip = new Chip(requireContext());
-            chip.setText(entry.value);
-            chip.setCloseIconVisible(true);
-            chip.setChipBackgroundColorResource(
-                entry.preferred ? R.color.filter_include : R.color.filter_exclude);
-
-            chip.setOnCloseIconClickListener(v -> removeChipAnimated(sectionView, chipGroup, chip, entry));
-            chipGroup.addView(chip);
-            sectionViews.chips.add(chip);
-            sectionViews.chipEntries.add(entry);
-        }
-
+        SectionViews sectionViews = new SectionViews(sectionView, chipGroup, entries);
         sections.put(title, sectionViews);
         container.addView(sectionView);
+
+        loadNextBatch(sectionViews, INITIAL_BATCH_SIZE);
+    }
+
+    /**
+     * Builds the next {@code batchSize} chips for a section on the low-priority background
+     * executor (see {@link #lazyLoadExecutor}) and attaches them on the main thread once ready.
+     * This is what turns "thousands of chips" into "a couple of screens now, the rest as you
+     * scroll" instead of a single blocking rebuild.
+     */
+    private void loadNextBatch(SectionViews section, int batchSize) {
+        if (getContext() == null) return;
+        if (section.loading || section.loadedCount >= section.entries.size()) return;
+        section.loading = true;
+
+        int from = section.loadedCount;
+        int to = Math.min(from + batchSize, section.entries.size());
+        List<FilterEntryEntity> batch = new ArrayList<>(section.entries.subList(from, to));
+        // Captured on the main thread: requireContext() must not run on lazyLoadExecutor since
+        // the fragment could detach while this batch is being built.
+        Context ctx = requireContext();
+
+        lazyLoadExecutor.execute(() -> {
+            List<Chip> built = new ArrayList<>(batch.size());
+            for (FilterEntryEntity entry : batch) {
+                Chip chip = new Chip(ctx);
+                chip.setText(entry.value);
+                chip.setCloseIconVisible(true);
+                chip.setChipBackgroundColorResource(
+                    entry.preferred ? R.color.filter_include : R.color.filter_exclude);
+                built.add(chip);
+            }
+            mainHandler.post(() -> {
+                if (getView() == null) return;
+                for (int i = 0; i < built.size(); i++) {
+                    Chip chip = built.get(i);
+                    FilterEntryEntity entry = batch.get(i);
+                    chip.setOnCloseIconClickListener(
+                        v -> removeChipAnimated(section.sectionView, section.chipGroup, chip, entry));
+                    section.chipGroup.addView(chip);
+                    section.chips.add(chip);
+                    section.chipEntries.add(entry);
+                }
+                section.loadedCount = to;
+                section.loading = false;
+                applySearchFilter();
+                // Small sections or a tall screen may not produce a scrollable area at all —
+                // top up automatically so there's always at least a bit more to reveal.
+                maybeLoadMoreOnScroll();
+            });
+        });
+    }
+
+    /** Forces a section fully in, batch by batch, without blocking the UI thread — used when a
+     *  search needs to match entries lazy-loading hasn't materialized chips for yet. */
+    private void ensureFullyLoaded(SectionViews section) {
+        if (section.loadedCount >= section.entries.size()) return;
+        if (section.loading) {
+            mainHandler.postDelayed(() -> ensureFullyLoaded(section), 16);
+            return;
+        }
+        loadNextBatch(section, LOAD_MORE_BATCH_SIZE);
+        mainHandler.postDelayed(() -> ensureFullyLoaded(section), 16);
+    }
+
+    /** Scroll-driven infinite loading: once the user is within about a screen of the bottom,
+     *  load the next batch for the first section that still has more entries to show. */
+    private void maybeLoadMoreOnScroll() {
+        if (scrollView == null) return;
+        int viewportHeight = scrollView.getHeight();
+        int scrollY = scrollView.getScrollY();
+        int contentHeight = container.getHeight();
+        if (contentHeight - (scrollY + viewportHeight) > viewportHeight) return;
+
+        for (SectionViews section : sections.values()) {
+            if (section.loadedCount < section.entries.size()) {
+                loadNextBatch(section, LOAD_MORE_BATCH_SIZE);
+                return;
+            }
+        }
     }
 
     /**
@@ -297,6 +412,11 @@ public class FiltersFragment extends Fragment {
     public void onDestroyView() {
         super.onDestroyView();
         if (pendingSearchRunnable != null) searchDebounceHandler.removeCallbacks(pendingSearchRunnable);
+        if (globalLayoutListener != null) {
+            container.getViewTreeObserver().removeOnGlobalLayoutListener(globalLayoutListener);
+        }
+        mainHandler.removeCallbacksAndMessages(null);
         dbExecutor.shutdownNow();
+        lazyLoadExecutor.shutdownNow();
     }
 }

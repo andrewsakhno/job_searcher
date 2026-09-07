@@ -30,7 +30,6 @@ import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
-import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.ui.FilterTypeLabels;
 
 import java.time.LocalDateTime;
@@ -172,6 +171,11 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             }
         });
     private FilterContext filters = new FilterContext();
+    // CV-match score pill color thresholds — read once from SyncPreferences by VacanciesFragment
+    // and pushed in here via setScoreThresholds(), instead of bind() constructing a SyncPreferences
+    // and hitting SharedPreferences 3x per row on every scroll frame (thousands of rows, rebound
+    // repeatedly as the user scrolls a large list).
+    private int scoreThresholdGreen = 80, scoreThresholdYellowLow = 40, scoreThresholdYellowHigh = 60;
     // Lowercased companies with at least one applied vacancy elsewhere in the list, set by
     // VacanciesFragment; mirrors the webapp's appliedCompanies-driven dashed company pill.
     private Set<String> appliedCompaniesLower = new HashSet<>();
@@ -201,6 +205,15 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
      */
     public void setFilters(List<FilterEntryEntity> entries) {
         this.filters = FilterContext.from(entries);
+        notifyItemRangeChanged(0, getItemCount());
+    }
+
+    /** Caches the score pill color thresholds (see {@link #scoreThresholdGreen}); forces a rebind only if a value actually changed. */
+    public void setScoreThresholds(int green, int yellowLow, int yellowHigh) {
+        if (green == scoreThresholdGreen && yellowLow == scoreThresholdYellowLow && yellowHigh == scoreThresholdYellowHigh) return;
+        scoreThresholdGreen = green;
+        scoreThresholdYellowLow = yellowLow;
+        scoreThresholdYellowHigh = yellowHigh;
         notifyItemRangeChanged(0, getItemCount());
     }
 
@@ -285,11 +298,9 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         void bind(VacancyEntity v, FilterContext f) {
             Context ctx = itemView.getContext();
             String titleLower = v.title == null ? "" : v.title.toLowerCase();
-            // Read once per bind (SharedPreferences lookup) instead of once per score pill.
-            SyncPreferences syncPrefs = new SyncPreferences(ctx);
-            int scoreGreen = syncPrefs.getCvMatchThresholdGreen();
-            int scoreYellowLow = syncPrefs.getCvMatchThresholdYellowLow();
-            int scoreYellowHigh = syncPrefs.getCvMatchThresholdYellowHigh();
+            int scoreGreen = scoreThresholdGreen;
+            int scoreYellowLow = scoreThresholdYellowLow;
+            int scoreYellowHigh = scoreThresholdYellowHigh;
 
             // Title pill
             flTitle.removeAllViews();

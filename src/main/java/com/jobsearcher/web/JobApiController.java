@@ -237,6 +237,15 @@ public class JobApiController {
         return Map.of("archived", archived);
     }
 
+    @PostMapping("/purge-archive")
+    public Map<String, Object> purgeArchive(@RequestParam int days) {
+        if (days < 1) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "days must be >= 1");
+        LocalDateTime cutoff = LocalDateTime.now().minusDays(days);
+        int purged = jobPostingManager.purgeArchived(cutoff);
+        jsPropertyManager.save(new JsProperty("purge_archive_days", String.valueOf(days)));
+        return Map.of("purged", purged);
+    }
+
     @PostMapping("/refresh")
     public JobPosting refreshJob(@RequestParam String jobId, @RequestParam String url) {
         JobPosting existing = jobPostingManager.findByJobId(jobId)

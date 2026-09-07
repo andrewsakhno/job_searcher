@@ -7,6 +7,11 @@
         android:title="@string/nav_filters"/>
 
     <item
+        android:id="@+id/nav_fbgroups_filters"
+        android:icon="@drawable/ic_filter"
+        android:title="@string/nav_fbgroups_filters"/>
+
+    <item
         android:id="@+id/nav_notes"
         android:icon="@android:drawable/ic_menu_edit"
         android:title="@string/nav_notes"/>

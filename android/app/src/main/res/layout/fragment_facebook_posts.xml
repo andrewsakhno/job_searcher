@@ -21,7 +21,48 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
+        android:paddingHorizontal="8dp"
+        android:paddingTop="8dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
+            android:text="@string/fbgroups_days_filter_label"
+            android:textAppearance="?attr/textAppearanceLabelMedium"/>
+
+        <EditText
+            android:id="@+id/et_days_filter"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:inputType="number"
+            android:maxLines="1"
+            android:hint="@string/fbgroups_days_filter_hint"/>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_days_filter_apply"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:text="@string/fbgroups_days_filter_apply"/>
+
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
         android:padding="8dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
+            android:text="@string/fbgroups_relevance_filter_label"
+            android:textAppearance="?attr/textAppearanceLabelMedium"/>
 
         <EditText
             android:id="@+id/et_relevance_filter"
@@ -67,6 +108,15 @@
                 android:text="@string/fbgroups_empty"
                 android:textAppearance="?attr/textAppearanceBodyLarge"
                 android:visibility="gone"/>
+
+            <!-- Purely decorative: hosts the one-shot CardShatterView spawned over a just-removed
+                 post pill's vacated position (see FacebookPostsFragment#spawnShatterEffect). -->
+            <FrameLayout
+                android:id="@+id/shatter_overlay_facebook_posts"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clickable="false"
+                android:focusable="false"/>
 
         </androidx.coordinatorlayout.widget.CoordinatorLayout>
 

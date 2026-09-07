@@ -268,6 +268,10 @@ export async function compactVacancies(days) {
     return apiFetch('/api/jobs/compact?days=' + encodeURIComponent(days), {method: 'POST'});
 }
 
+export async function purgeArchive(days) {
+    return apiFetch('/api/jobs/purge-archive?days=' + encodeURIComponent(days), {method: 'POST'});
+}
+
 export async function requestCvMatch(jobId) {
     return apiFetch('/api/jobs/cv-match?jobId=' + encodeURIComponent(jobId), {method: 'POST'});
 }

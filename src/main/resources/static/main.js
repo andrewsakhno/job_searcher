@@ -1,6 +1,6 @@
 // Main initialization and event handlers
 
-import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, setMarked, startFlow, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies, apiFetch, initScrollStateFromDom, loadMoreVacanciesIfNeeded } from './api.js';
+import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, setMarked, startFlow, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies, purgeArchive, apiFetch, initScrollStateFromDom, loadMoreVacanciesIfNeeded } from './api.js';
 import { renderJobRow } from './utils.js';
 import { initNotes } from './notes.js';
 import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initSubSourcesFilter, initColumnFilters, initFilterPopups } from './filters.js';
@@ -432,6 +432,53 @@ function initCompactButton() {
     });
 }
 
+function initPurgeArchiveButton() {
+    const btn      = document.getElementById('purgeArchiveBtn');
+    const spinner  = document.getElementById('purgeArchiveSpinner');
+    const input    = document.getElementById('purgeArchiveDaysInput');
+    const result   = document.getElementById('purgeArchiveResult');
+    const minusBtn = document.getElementById('purgeArchiveDaysMinus');
+    const plusBtn  = document.getElementById('purgeArchiveDaysPlus');
+    if (!btn || !input) return;
+
+    minusBtn?.addEventListener('click', () => {
+        const v = parseInt(input.value, 10) || 60;
+        if (v > 1) input.value = v - 1;
+    });
+    plusBtn?.addEventListener('click', () => {
+        const v = parseInt(input.value, 10) || 60;
+        input.value = v + 1;
+    });
+
+    btn.addEventListener('click', async () => {
+        const days = parseInt(input.value, 10);
+        if (isNaN(days) || days < 1) { input.focus(); return; }
+        if (!confirm(`Permanently delete archived vacancies discovered more than ${days} days ago? This cannot be undone.`)) return;
+
+        btn.disabled = true;
+        spinner.classList.remove('d-none');
+        result.classList.add('d-none');
+
+        try {
+            const resp = await purgeArchive(days);
+            if (!resp.ok) throw new Error('Status ' + resp.status);
+            const data = await resp.json();
+
+            result.textContent = `Purged: ${data.purged}`;
+            result.className = 'small ' + (data.purged > 0 ? 'text-success' : 'text-muted');
+            result.classList.remove('d-none');
+        } catch (e) {
+            result.textContent = 'Error: ' + e.message;
+            result.className = 'small text-danger';
+            result.classList.remove('d-none');
+        } finally {
+            btn.disabled = false;
+            spinner.classList.add('d-none');
+            setTimeout(() => result.classList.add('d-none'), 4000);
+        }
+    });
+}
+
 document.addEventListener('DOMContentLoaded', function () {
     initSkillsFilter();
     initTitlesFilter();
@@ -448,6 +495,7 @@ document.addEventListener('DOMContentLoaded', function () {
     initFlowButtons();
     initRefreshButtons();
     initCompactButton();
+    initPurgeArchiveButton();
 
     refreshNewIndicator();
     refreshUnprocessed();

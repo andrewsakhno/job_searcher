@@ -35,7 +35,10 @@ public class SyncPreferences {
     private static final String KEY_OPEN_KB_ENTRY_ID = "open_kb_entry_id";
     private static final String KEY_FCM_TOKEN = "fcm_token";
     private static final String KEY_FCM_TOKEN_REGISTERED = "fcm_token_registered";
+    private static final String KEY_FACEBOOK_POSTS_DAYS_FILTER = "facebook_posts_days_filter";
     public static final long NO_OPEN_KB_ENTRY = -1L;
+    /** Mirrors the server's own fallback — see {@code SyncService#DEFAULT_FACEBOOK_POSTS_SYNC_DAYS}. */
+    public static final int DEFAULT_FACEBOOK_POSTS_DAYS_FILTER = 3;
     private static final int DEFAULT_THRESHOLD_GREEN = 80;
     private static final int DEFAULT_THRESHOLD_YELLOW_LOW = 40;
     private static final int DEFAULT_THRESHOLD_YELLOW_HIGH = 60;
@@ -128,6 +131,21 @@ public class SyncPreferences {
 
     public void setVectorScoreMinFilter(int value) {
         prefs.edit().putInt(KEY_VECTOR_SCORE_MIN_FILTER, value).apply();
+    }
+
+    /**
+     * "За, дней" filter on the FB Groups tab — how many days back the scoped {@code POST
+     * /api/sync/facebook-posts} pull-to-refresh and the facebook-posts leg of a full sync ask the
+     * webapp for (see {@code SyncManager#buildRequest}/{@code #syncFacebookPostsOnly}). Local-only,
+     * like {@link #getVectorScoreMinFilter()} — each device keeps its own value. Defaults to
+     * {@link #DEFAULT_FACEBOOK_POSTS_DAYS_FILTER}, matching the server's own fallback when this isn't sent.
+     */
+    public int getFacebookPostsDaysFilter() {
+        return prefs.getInt(KEY_FACEBOOK_POSTS_DAYS_FILTER, DEFAULT_FACEBOOK_POSTS_DAYS_FILTER);
+    }
+
+    public void setFacebookPostsDaysFilter(int days) {
+        prefs.edit().putInt(KEY_FACEBOOK_POSTS_DAYS_FILTER, days).apply();
     }
 
     /** UI language ("en"/"ru"), applied via LocaleHelper.wrap() in MainActivity.attachBaseContext.

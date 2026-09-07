@@ -46,6 +46,7 @@ import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.ui.aiassistant.AiAssistantFragment;
 import com.jobsearcher.android.ui.applications.ApplicationsFragment;
 import com.jobsearcher.android.ui.fbgroups.FacebookPostsFragment;
+import com.jobsearcher.android.ui.fbgroups.FacebookGroupFiltersFragment;
 import com.jobsearcher.android.ui.filters.FiltersFragment;
 import com.jobsearcher.android.ui.notes.NotesFragment;
 import com.jobsearcher.android.ui.notifications.LinkedinNotificationsFragment;
@@ -104,6 +105,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             Fragment fragment = null;
             int id = item.getItemId();
             if (id == R.id.nav_filters) fragment = new FiltersFragment();
+            else if (id == R.id.nav_fbgroups_filters) fragment = new FacebookGroupFiltersFragment();
             else if (id == R.id.nav_notes) fragment = new NotesFragment();
             else if (id == R.id.nav_applications) fragment = new ApplicationsFragment();
             else if (id == R.id.nav_settings) fragment = new SettingsFragment();

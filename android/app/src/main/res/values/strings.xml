@@ -19,6 +19,7 @@
 
     <string name="nav_vacancies">Vacancies</string>
     <string name="nav_filters">Filters</string>
+    <string name="nav_fbgroups_filters">FB Groups Filters</string>
     <string name="nav_notes">Notes</string>
     <string name="nav_applications">Applications</string>
     <string name="nav_linkedin_notifications">LinkedIn Notifications</string>
@@ -58,8 +59,12 @@
     <string name="fbgroups_translate_failed">Translation failed — try again</string>
     <string name="fbgroups_translate_same_language">Already in your language</string>
     <string name="fbgroups_open_facebook">Go to Facebook</string>
-    <string name="fbgroups_relevance_filter_hint">Min relevance</string>
+    <string name="fbgroups_relevance_filter_label">Min relevance:</string>
+    <string name="fbgroups_relevance_filter_hint">score</string>
     <string name="fbgroups_relevance_filter_apply">Apply</string>
+    <string name="fbgroups_days_filter_label">Days back:</string>
+    <string name="fbgroups_days_filter_hint">days</string>
+    <string name="fbgroups_days_filter_apply">Apply</string>
     <string name="fbgroups_useful">Useful</string>
     <string name="fbgroups_useful_marked">Marked useful</string>
     <string name="fbgroups_hide">Hide</string>
@@ -172,6 +177,12 @@
     <string name="filter_type_skills">Skills</string>
     <string name="filter_type_sources">Sources</string>
     <string name="filter_type_actions">Actions</string>
+    <string name="filter_type_fbgroup_group">Group</string>
+    <string name="filter_type_fbgroup_person">Person in group</string>
+    <string name="fbgroups_filter_group_hint">Group name</string>
+    <string name="fbgroups_filter_group_context_hint">Group</string>
+    <string name="fbgroups_filter_person_hint">Person name</string>
+    <string name="fbgroups_filter_person_chip_format">%1$s → %2$s</string>
     <string name="search_filters_hint">Search all filters…</string>
 
     <string name="note_text_hint">Note text…</string>

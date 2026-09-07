@@ -62,6 +62,13 @@ public interface VacancyDao {
     @Query("UPDATE vacancies SET pending_applied_at = NULL, pending_dismiss = NULL, pending_recruiter = NULL WHERE job_id = :jobId")
     void clearPending(String jobId);
 
+    // Batched counterpart to clearPending(), used by SyncManager to clear every just-acked pending
+    // status update in one UPDATE instead of one per row — a user who applies/dismisses several
+    // vacancies while offline previously produced that many individual write transactions right
+    // after the sync response came back.
+    @Query("UPDATE vacancies SET pending_applied_at = NULL, pending_dismiss = NULL, pending_recruiter = NULL WHERE job_id IN (:jobIds)")
+    void clearPendingBatch(List<String> jobIds);
+
     @Query("SELECT * FROM vacancies WHERE pending_marked_at IS NOT NULL")
     List<VacancyEntity> findPendingMarkedUpdates();
 
@@ -70,6 +77,10 @@ public interface VacancyDao {
 
     @Query("UPDATE vacancies SET pending_marked_at = NULL WHERE job_id = :jobId")
     void clearMarkedPending(String jobId);
+
+    /** Batched counterpart to clearMarkedPending(), same rationale as clearPendingBatch(). */
+    @Query("UPDATE vacancies SET pending_marked_at = NULL WHERE job_id IN (:jobIds)")
+    void clearMarkedPendingBatch(List<String> jobIds);
 
     @Query("UPDATE vacancies SET has_generated_cv = 0")
     void clearGeneratedCvFlags();

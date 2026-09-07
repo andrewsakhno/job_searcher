@@ -46,8 +46,15 @@ public class SyncService {
      */
     private static final long SYNC_CURSOR_SAFETY_BUFFER_SECONDS = 60;
 
-    /** How far back {@link #buildFacebookPosts} looks — wider than the webapp's own {@code /fbgroups} default (24h) so a phone that skips a day of background syncs doesn't miss a post entirely. */
-    private static final int FACEBOOK_POSTS_SYNC_HOURS = 72;
+    /**
+     * Default "days back" window for {@link #buildFacebookPosts} when the Android client doesn't send
+     * its own (e.g. an old app build) — wider than the webapp's own {@code /fbgroups} default (24h) so
+     * a phone that skips a day of background syncs doesn't miss a post entirely. Overridable per-request
+     * via {@code SyncRequest#getFacebookPostsDays()}/{@code FacebookPostsSyncRequest#getDays()}, the FB
+     * Groups tab's local "days" filter (see {@code FacebookPostsFragment}), since the fixed 3-day window
+     * otherwise hides everything scraped earlier even when the webapp's own history goes back further.
+     */
+    public static final int DEFAULT_FACEBOOK_POSTS_SYNC_DAYS = 3;
 
     private final JobPostingManager jobPostingManager;
     private final AppliedVacancyManager appliedVacancyManager;
@@ -128,7 +135,7 @@ public class SyncService {
             currentKbQuizPrompt(),
             buildKnowledgeBankDrafts(),
             buildLinkedinNotifications(),
-            buildFacebookPosts()
+            buildFacebookPosts(request.getFacebookPostsDays())
         );
     }
 
@@ -431,7 +438,7 @@ public class SyncService {
         applyFacebookPostDeletions(request.getDeletions());
         applyFacebookPostHidden(request.getHidden());
         applyFacebookPostUseful(request.getUseful());
-        return buildFacebookPosts();
+        return buildFacebookPosts(request.getDays());
     }
 
     /**
@@ -461,17 +468,21 @@ public class SyncService {
     }
 
     /**
-     * Recent Facebook group posts for the Android "FB Groups" tab — full snapshot of the last
-     * {@link #FACEBOOK_POSTS_SYNC_HOURS} hours (not a delta), mirroring {@link #buildEmailMatches}.
-     * Excludes posts soft-deleted since the last snapshot (via the webapp's own delete icon, or via
-     * {@link #applyFacebookPostDeletions} above) so a swiped-away post's local {@code pending_delete}
-     * row drops out on this sync's full replace, same as {@link #buildLinkedinNotifications} excludes
-     * dismissed rows — {@link FacebookPostManager#findRecent} itself stays unfiltered since the
-     * Chrome extension's own recent-posts endpoint reuses it and still wants deleted posts included.
-     * Also excludes posts hidden via {@link #applyFacebookPostHidden}, same drop-out idiom.
+     * Recent Facebook group posts for the Android "FB Groups" tab — full snapshot of the requested
+     * window (not a delta), mirroring {@link #buildEmailMatches}. {@code days} is the client's local
+     * "days back" filter (see {@code FacebookPostsFragment}); null/absent (an old app build, or the
+     * scoped {@code /api/sync/facebook-posts} endpoint's default request) falls back to
+     * {@link #DEFAULT_FACEBOOK_POSTS_SYNC_DAYS}. Excludes posts soft-deleted since the last snapshot
+     * (via the webapp's own delete icon, or via {@link #applyFacebookPostDeletions} above) so a
+     * swiped-away post's local {@code pending_delete} row drops out on this sync's full replace, same
+     * as {@link #buildLinkedinNotifications} excludes dismissed rows — {@link FacebookPostManager#findRecent}
+     * itself stays unfiltered since the Chrome extension's own recent-posts endpoint reuses it and
+     * still wants deleted posts included. Also excludes posts hidden via {@link #applyFacebookPostHidden},
+     * same drop-out idiom.
      */
-    private List<FacebookPostDto> buildFacebookPosts() {
-        return facebookPostManager.findRecent(FACEBOOK_POSTS_SYNC_HOURS).stream()
+    private List<FacebookPostDto> buildFacebookPosts(Integer days) {
+        int hours = (days != null && days > 0 ? days : DEFAULT_FACEBOOK_POSTS_SYNC_DAYS) * 24;
+        return facebookPostManager.findRecent(hours).stream()
                 .filter(p -> !p.isDeleted() && !p.isHidden())
                 .map(p -> {
             FacebookPostDto dto = new FacebookPostDto();

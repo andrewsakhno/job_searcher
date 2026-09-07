@@ -127,6 +127,18 @@ public class JobPostingManager {
         return toArchive.size();
     }
 
+    /**
+     * Hard-deletes archived vacancies discovered before {@code cutoff}, no exceptions for applied
+     * ones — a vacancy that old is assumed gone from the source site regardless of application state.
+     * Deletes child rows (locations/skills/roles) first since the FKs have no ON DELETE CASCADE.
+     */
+    public int purgeArchived(java.time.LocalDateTime cutoff) {
+        archivedRepository.deletePurgeableLocations(cutoff);
+        archivedRepository.deletePurgeableSkills(cutoff);
+        archivedRepository.deletePurgeableRoles(cutoff);
+        return archivedRepository.deletePurgeableVacancies(cutoff);
+    }
+
     public List<JobPosting> findPendingAndroidSync() {
         return repository.findPendingAndroidSync();
     }

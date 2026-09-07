@@ -24,6 +24,8 @@ public class SyncRequest {
     private List<Long> facebookPostHidden = new ArrayList<>();
     /** Ids of Facebook posts flagged via Android's FB Groups pill "Полезно" button — same monotonic idiom as {@link #facebookPostDeletions}. */
     private List<Long> facebookPostUseful = new ArrayList<>();
+    /** How many days back to fetch, from the FB Groups tab's local "days" filter — null falls back to {@code SyncService#DEFAULT_FACEBOOK_POSTS_SYNC_DAYS}. */
+    private Integer facebookPostsDays;
 
     public String getLastSyncAt() { return lastSyncAt; }
     public void setLastSyncAt(String lastSyncAt) { this.lastSyncAt = lastSyncAt; }
@@ -53,4 +55,6 @@ public class SyncRequest {
     public void setFacebookPostHidden(List<Long> facebookPostHidden) { this.facebookPostHidden = facebookPostHidden; }
     public List<Long> getFacebookPostUseful() { return facebookPostUseful; }
     public void setFacebookPostUseful(List<Long> facebookPostUseful) { this.facebookPostUseful = facebookPostUseful; }
+    public Integer getFacebookPostsDays() { return facebookPostsDays; }
+    public void setFacebookPostsDays(Integer facebookPostsDays) { this.facebookPostsDays = facebookPostsDays; }
 }

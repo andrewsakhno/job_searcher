@@ -5,8 +5,6 @@ import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.pm.PackageManager;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -42,11 +40,12 @@ import com.google.android.material.color.MaterialColors;
 import com.jobsearcher.android.MainActivity;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
-import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
+import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.network.SyncApiService;
 import com.jobsearcher.android.network.SyncManager;
 import com.jobsearcher.android.prefs.SyncPreferences;
+import com.jobsearcher.android.ui.CardShatterView;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -160,6 +159,8 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         dbExecutor = Executors.newSingleThreadExecutor();
         adapter = new VacancyAdapter();
         adapter.setActionListener(this);
+        adapter.setScoreThresholds(prefs.getCvMatchThresholdGreen(), prefs.getCvMatchThresholdYellowLow(),
+                prefs.getCvMatchThresholdYellowHigh());
 
         RecyclerView rv = view.findViewById(R.id.rv_vacancies);
         rv.setLayoutManager(new LinearLayoutManager(requireContext()));
@@ -277,6 +278,10 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
                 rawVacancies = vacancies != null ? vacancies : new ArrayList<>();
                 appliedCompanies = applied;
                 adapter.setAppliedCompanies(appliedCompanies);
+                // Thresholds may have just changed via a sync's /llm-config mirror; cheap no-op
+                // rebind check inside setScoreThresholds if they didn't.
+                adapter.setScoreThresholds(prefs.getCvMatchThresholdGreen(), prefs.getCvMatchThresholdYellowLow(),
+                        prefs.getCvMatchThresholdYellowHigh());
                 // Paint the just-loaded local rows immediately (already sorted by discoveredAt DESC
                 // from the query) instead of leaving the list empty until recompute()'s heavier
                 // Aho-Corasick title-match+sort pass finishes on dbExecutor — recompute() below
@@ -374,31 +379,11 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
      * Purely decorative: captures the swiped card's last on-screen appearance (undoing
      * ItemTouchHelper's swipe translation, since View.draw() ignores a view's own transform) and
      * plays it as a one-shot "shattering" overlay positioned over the row's vacated spot. No
-     * bearing on the dismiss flow — it's fired-and-forgotten alongside it.
-     *
-     * On rapid successive swipes, dozens of these ValueAnimators can end up running concurrently;
-     * if a frame callback is ever dropped for one (observed as a leftover full-opacity card stuck
-     * in shatterOverlay, showing through the real list below), the onEnd removal never fires and
-     * the child lingers forever since nothing else ever calls removeView on it. A postDelayed
-     * fallback tied to the same duration guarantees the overlay always gets cleared regardless.
+     * bearing on the dismiss flow — it's fired-and-forgotten alongside it. See
+     * {@link CardShatterView#spawnOver} (shared with FacebookPostsFragment's delete/hide pills).
      */
     private void spawnShatterEffect(View itemView) {
-        int w = itemView.getWidth();
-        int h = itemView.getHeight();
-        if (w <= 0 || h <= 0) return;
-        Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        itemView.draw(new Canvas(bitmap));
-        CardShatterView shatter = new CardShatterView(requireContext(), bitmap);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
-        lp.leftMargin = itemView.getLeft();
-        lp.topMargin = itemView.getTop();
-        shatter.setLayoutParams(lp);
-        shatterOverlay.addView(shatter);
-        Runnable remove = () -> {
-            if (shatter.getParent() == shatterOverlay) shatterOverlay.removeView(shatter);
-        };
-        shatter.start(remove);
-        shatterOverlay.postDelayed(remove, CardShatterView.DURATION_MS + 300);
+        CardShatterView.spawnOver(requireContext(), shatterOverlay, itemView);
     }
 
     @Override

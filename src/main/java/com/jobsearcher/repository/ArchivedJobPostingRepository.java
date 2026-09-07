@@ -56,6 +56,42 @@ public interface ArchivedJobPostingRepository extends JpaRepository<ArchivedJobP
             """, nativeQuery = true)
     int backfillSkillIdOnArchivedVacancySkills();
 
+    /** Purge step 1/4: drop {@code archived_vacancy_locations} rows for vacancies older than {@code cutoff} (FK has no ON DELETE CASCADE). */
+    @Modifying
+    @Transactional
+    @Query(value = """
+            DELETE FROM archived_vacancy_locations WHERE job_id IN (
+                SELECT id FROM archived_vacancies WHERE discovered_at < :cutoff
+            )
+            """, nativeQuery = true)
+    void deletePurgeableLocations(@Param("cutoff") LocalDateTime cutoff);
+
+    /** Purge step 2/4: drop {@code archived_vacancy_skills} rows for vacancies older than {@code cutoff}. */
+    @Modifying
+    @Transactional
+    @Query(value = """
+            DELETE FROM archived_vacancy_skills WHERE job_id IN (
+                SELECT id FROM archived_vacancies WHERE discovered_at < :cutoff
+            )
+            """, nativeQuery = true)
+    void deletePurgeableSkills(@Param("cutoff") LocalDateTime cutoff);
+
+    /** Purge step 3/4: drop {@code archived_vacancy_roles} rows for vacancies older than {@code cutoff}. */
+    @Modifying
+    @Transactional
+    @Query(value = """
+            DELETE FROM archived_vacancy_roles WHERE job_id IN (
+                SELECT id FROM archived_vacancies WHERE discovered_at < :cutoff
+            )
+            """, nativeQuery = true)
+    void deletePurgeableRoles(@Param("cutoff") LocalDateTime cutoff);
+
+    /** Purge step 4/4: drop the {@code archived_vacancies} rows themselves (children already gone). Returns rows deleted. */
+    @Modifying
+    @Transactional
+    @Query(value = "DELETE FROM archived_vacancies WHERE discovered_at < :cutoff", nativeQuery = true)
+    int deletePurgeableVacancies(@Param("cutoff") LocalDateTime cutoff);
+
     /** {@code JobPostingRepository#dedupeRoleCasingPerJob()}, for {@code archived_vacancy_roles}. */
     @Modifying
     @Transactional

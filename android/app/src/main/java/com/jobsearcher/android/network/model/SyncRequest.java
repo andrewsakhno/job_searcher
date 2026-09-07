@@ -18,4 +18,6 @@ public class SyncRequest {
     @SerializedName("facebookPostDeletions")          public List<Long> facebookPostDeletions;
     @SerializedName("facebookPostHidden")             public List<Long> facebookPostHidden;
     @SerializedName("facebookPostUseful")             public List<Long> facebookPostUseful;
+    /** The FB Groups tab's local "days back" filter — see {@code SyncPreferences#getFacebookPostsDaysFilter()}. */
+    @SerializedName("facebookPostsDays")               public Integer facebookPostsDays;
 }

@@ -165,6 +165,18 @@
                         <button class="btn btn-outline-secondary" type="button" id="compactDaysPlus">+</button>
                     </div>
                     <span id="compactResult" class="small d-none"></span>
+                    <button id="purgeArchiveBtn" class="btn btn-sm btn-outline-danger" title="Безвозвратно удалить старые вакансии из архива">
+                        <span id="purgeArchiveSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
+                        Purge archive
+                    </button>
+                    <div class="input-group input-group-sm compact-days-group">
+                        <button class="btn btn-outline-secondary" type="button" id="purgeArchiveDaysMinus">−</button>
+                        <input type="number" id="purgeArchiveDaysInput"
+                               class="form-control text-center compact-days-input"
+                               th:value="${purgeArchiveDays}" min="1" max="3650">
+                        <button class="btn btn-outline-secondary" type="button" id="purgeArchiveDaysPlus">+</button>
+                    </div>
+                    <span id="purgeArchiveResult" class="small d-none"></span>
                     <span id="vacanciesStats" class="text-muted small">
                         Showing <strong th:text="${jobs.numberOfElements}"></strong>
                         of <strong th:text="${jobs.totalElements}"></strong> vacancies

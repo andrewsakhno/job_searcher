@@ -8,11 +8,14 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -36,11 +39,13 @@ import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
 import com.jobsearcher.android.notifications.AiAssistantBubbleHelper;
 import com.jobsearcher.android.prefs.SyncPreferences;
+import com.jobsearcher.android.ui.BackgroundPriorityExecutors;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -76,6 +81,7 @@ public class AiAssistantFragment extends Fragment {
     private View llQueue, llDialogue;
     private TextView tvEmpty, tvQueuePrompt, tvDialogueTitle;
     private ChipGroup cgQueue;
+    private ScrollView svQueue;
     private ScrollView svThread;
     private LinearLayout llThread;
     private ViewGroup flFooter;
@@ -83,6 +89,20 @@ public class AiAssistantFragment extends Fragment {
     private KnowledgeBankEntryEntity current;
     private boolean busy;
     private ExecutorService bgExecutor;
+
+    // Draft-queue chips are built lazily, same pattern/rationale as FiltersFragment (see
+    // android/ARCHITECTURE.md's "List loading principle") — this queue is usually small but is an
+    // unbounded query (KnowledgeBankEntryDao#draftQueueLive has no LIMIT), so it follows the same
+    // rule as every other manually-populated (non-RecyclerView) list in the app.
+    private static final int QUEUE_INITIAL_BATCH_SIZE = 60;
+    private static final int QUEUE_LOAD_MORE_BATCH_SIZE = 40;
+    private final ExecutorService lazyLoadExecutor =
+        BackgroundPriorityExecutors.newSingleThread("ai-assistant-lazy-load");
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private List<KnowledgeBankEntryEntity> queueEntries = List.of();
+    private int queueLoadedCount = 0;
+    private boolean queueLoading = false;
+    private ViewTreeObserver.OnGlobalLayoutListener queueLayoutListener;
 
     @Nullable
     @Override
@@ -104,6 +124,10 @@ public class AiAssistantFragment extends Fragment {
         tvEmpty = view.findViewById(R.id.tv_kb_empty);
         tvQueuePrompt = view.findViewById(R.id.tv_kb_queue_prompt);
         cgQueue = view.findViewById(R.id.cg_kb_queue);
+        svQueue = view.findViewById(R.id.kb_queue_scroll);
+        svQueue.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> maybeLoadMoreQueue());
+        queueLayoutListener = this::maybeLoadMoreQueue;
+        cgQueue.getViewTreeObserver().addOnGlobalLayoutListener(queueLayoutListener);
         tvDialogueTitle = view.findViewById(R.id.tv_kb_dialogue_title);
         svThread = view.findViewById(R.id.sv_kb_thread);
         llThread = view.findViewById(R.id.ll_kb_thread);
@@ -147,7 +171,12 @@ public class AiAssistantFragment extends Fragment {
         });
     }
 
-    /** Pending drafts as pills — one per skill — so the candidate picks which to interview about next. */
+    /**
+     * Pending drafts as pills — one per skill — so the candidate picks which to interview about
+     * next. Built lazily in batches off the UI thread, same mechanism as FiltersFragment (see
+     * {@link #loadNextQueueBatch}): an initial batch shows immediately, the rest load in as the
+     * candidate scrolls.
+     */
     private void renderQueue(List<KnowledgeBankEntryEntity> drafts) {
         boolean empty = drafts == null || drafts.isEmpty();
         tvEmpty.setVisibility(empty ? View.VISIBLE : View.GONE);
@@ -155,35 +184,84 @@ public class AiAssistantFragment extends Fragment {
         tvQueuePrompt.setVisibility(empty ? View.GONE : View.VISIBLE);
 
         cgQueue.removeAllViews();
+        queueEntries = empty ? List.of() : drafts;
+        queueLoadedCount = 0;
+        queueLoading = false;
         if (empty) return;
-        for (KnowledgeBankEntryEntity entry : drafts) {
-            Chip chip = new Chip(requireContext());
-            chip.setText((entry.project != null ? entry.project : "") + " · " + (entry.skill != null ? entry.skill : ""));
-            // Real status, mirrored verbatim from the server (SyncManager#applyKnowledgeBankDrafts) —
-            // distinguishes an unfinished interview from an untrained skill gap (GAP, offers a training
-            // hand-off instead) and one ready for its post-training quiz (LEARNT).
-            if ("GAP".equals(entry.status)) {
-                chip.setChipBackgroundColor(ColorStateList.valueOf(Color.parseColor("#6F42C1")));
-                chip.setTextColor(Color.WHITE);
-                TooltipCompat.setTooltipText(chip, getString(R.string.kb_gap_hint));
-            } else if ("LEARNT".equals(entry.status)) {
-                chip.setChipBackgroundColor(ColorStateList.valueOf(Color.parseColor("#198754")));
-                chip.setTextColor(Color.WHITE);
-                TooltipCompat.setTooltipText(chip, getString(R.string.kb_learnt_hint));
-            } else if ("IN_PROGRESS".equals(entry.status) || readTranscript(entry.dialogueTranscript).length() > 0) {
-                chip.setChipBackgroundColor(ColorStateList.valueOf(Color.parseColor("#FD7E14")));
-                chip.setTextColor(Color.WHITE);
-                TooltipCompat.setTooltipText(chip, getString(R.string.kb_in_progress_hint));
-            }
-            chip.setOnClickListener(v -> {
+        loadNextQueueBatch(QUEUE_INITIAL_BATCH_SIZE);
+    }
+
+    /**
+     * Builds the next batch of queue chips on {@link #lazyLoadExecutor} (background OS priority,
+     * see {@link BackgroundPriorityExecutors}) and attaches them on the main thread once ready —
+     * mirrors FiltersFragment#loadNextBatch; see android/ARCHITECTURE.md's "List loading
+     * principle" for why every manually-populated list in this app follows this shape.
+     */
+    private void loadNextQueueBatch(int batchSize) {
+        if (getContext() == null) return;
+        if (queueLoading || queueLoadedCount >= queueEntries.size()) return;
+        queueLoading = true;
+
+        int from = queueLoadedCount;
+        int to = Math.min(from + batchSize, queueEntries.size());
+        List<KnowledgeBankEntryEntity> batch = new ArrayList<>(queueEntries.subList(from, to));
+        Context ctx = requireContext();
+
+        lazyLoadExecutor.execute(() -> {
+            List<Chip> built = new ArrayList<>(batch.size());
+            for (KnowledgeBankEntryEntity entry : batch) {
+                Chip chip = new Chip(ctx);
+                chip.setText((entry.project != null ? entry.project : "") + " · " + (entry.skill != null ? entry.skill : ""));
+                // Real status, mirrored verbatim from the server (SyncManager#applyKnowledgeBankDrafts) —
+                // distinguishes an unfinished interview from an untrained skill gap (GAP, offers a training
+                // hand-off instead) and one ready for its post-training quiz (LEARNT).
                 if ("GAP".equals(entry.status)) {
-                    showTrainingDialog(entry);
-                } else {
-                    openDialogue(entry);
+                    chip.setChipBackgroundColor(ColorStateList.valueOf(Color.parseColor("#6F42C1")));
+                    chip.setTextColor(Color.WHITE);
+                    TooltipCompat.setTooltipText(chip, getString(R.string.kb_gap_hint));
+                } else if ("LEARNT".equals(entry.status)) {
+                    chip.setChipBackgroundColor(ColorStateList.valueOf(Color.parseColor("#198754")));
+                    chip.setTextColor(Color.WHITE);
+                    TooltipCompat.setTooltipText(chip, getString(R.string.kb_learnt_hint));
+                } else if ("IN_PROGRESS".equals(entry.status) || readTranscript(entry.dialogueTranscript).length() > 0) {
+                    chip.setChipBackgroundColor(ColorStateList.valueOf(Color.parseColor("#FD7E14")));
+                    chip.setTextColor(Color.WHITE);
+                    TooltipCompat.setTooltipText(chip, getString(R.string.kb_in_progress_hint));
                 }
+                built.add(chip);
+            }
+            mainHandler.post(() -> {
+                if (getView() == null) return;
+                for (int i = 0; i < built.size(); i++) {
+                    Chip chip = built.get(i);
+                    KnowledgeBankEntryEntity entry = batch.get(i);
+                    chip.setOnClickListener(v -> {
+                        if ("GAP".equals(entry.status)) {
+                            showTrainingDialog(entry);
+                        } else {
+                            openDialogue(entry);
+                        }
+                    });
+                    cgQueue.addView(chip);
+                }
+                queueLoadedCount = to;
+                queueLoading = false;
+                // Small queues / tall screens may not produce a scrollable area at all — keep
+                // topping up automatically so there's always a bit more to reveal.
+                maybeLoadMoreQueue();
             });
-            cgQueue.addView(chip);
-        }
+        });
+    }
+
+    /** Scroll-driven infinite loading for the draft queue, same threshold logic as
+     *  FiltersFragment#maybeLoadMoreOnScroll. */
+    private void maybeLoadMoreQueue() {
+        if (svQueue == null || queueLoadedCount >= queueEntries.size()) return;
+        int viewportHeight = svQueue.getHeight();
+        int scrollY = svQueue.getScrollY();
+        int contentHeight = cgQueue.getHeight();
+        if (contentHeight - (scrollY + viewportHeight) > viewportHeight) return;
+        loadNextQueueBatch(QUEUE_LOAD_MORE_BATCH_SIZE);
     }
 
     // ---- GAP → training hand-off → LEARNT ----
@@ -574,6 +652,11 @@ public class AiAssistantFragment extends Fragment {
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        if (queueLayoutListener != null) {
+            cgQueue.getViewTreeObserver().removeOnGlobalLayoutListener(queueLayoutListener);
+        }
+        mainHandler.removeCallbacksAndMessages(null);
         bgExecutor.shutdownNow();
+        lazyLoadExecutor.shutdownNow();
     }
 }

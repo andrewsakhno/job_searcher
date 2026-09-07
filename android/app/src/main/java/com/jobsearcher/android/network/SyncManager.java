@@ -196,6 +196,7 @@ public class SyncManager {
             request.deletions = db.facebookPostDao().findPendingDeleteIds();
             request.hidden = db.facebookPostDao().findPendingHiddenIds();
             request.useful = db.facebookPostDao().findPendingUsefulIds();
+            request.days = prefs.getFacebookPostsDaysFilter();
             SyncApiService api = buildApi(host);
             Response<List<FacebookPostDto>> response = api.syncFacebookPosts(request).execute();
             if (!response.isSuccessful() || response.body() == null) {
@@ -453,6 +454,9 @@ public class SyncManager {
         req.facebookPostHidden = db.facebookPostDao().findPendingHiddenIds();
         req.facebookPostUseful = db.facebookPostDao().findPendingUsefulIds();
 
+        // "За, дней" filter on the FB Groups tab — see SyncPreferences#getFacebookPostsDaysFilter.
+        req.facebookPostsDays = prefs.getFacebookPostsDaysFilter();
+
         return req;
     }
 
@@ -571,13 +575,17 @@ public class SyncManager {
             });
         }
 
-        // Clear pending vacancy flags
-        for (VacancyEntity v : db.vacancyDao().findPendingStatusUpdates()) {
-            db.vacancyDao().clearPending(v.jobId);
-        }
-        for (VacancyEntity v : db.vacancyDao().findPendingMarkedUpdates()) {
-            db.vacancyDao().clearMarkedPending(v.jobId);
-        }
+        // Clear pending vacancy flags — batched (one UPDATE ... IN (...) per kind) instead of one
+        // UPDATE per row, since a user who applied/dismissed/marked several vacancies while offline
+        // would otherwise turn this into that many individual write transactions right after every
+        // sync response.
+        List<String> statusUpdateIds = new ArrayList<>();
+        for (VacancyEntity v : db.vacancyDao().findPendingStatusUpdates()) statusUpdateIds.add(v.jobId);
+        if (!statusUpdateIds.isEmpty()) db.vacancyDao().clearPendingBatch(statusUpdateIds);
+
+        List<String> markedUpdateIds = new ArrayList<>();
+        for (VacancyEntity v : db.vacancyDao().findPendingMarkedUpdates()) markedUpdateIds.add(v.jobId);
+        if (!markedUpdateIds.isEmpty()) db.vacancyDao().clearMarkedPendingBatch(markedUpdateIds);
 
         // Replace filter entries with webapp's authoritative state, but preserve any
         // locally-added (pendingAdd=true) entries that this sync did not include in filterAdds
@@ -743,14 +751,18 @@ public class SyncManager {
      */
     private void applyKnowledgeBankDrafts(AppDatabase db, List<KnowledgeBankEntryDto> drafts) {
         if (drafts == null) return;
-        List<Long> existingIds = db.knowledgeBankEntryDao().getAllIds();
+        // Single snapshot query instead of a findById() per incoming draft plus another per local
+        // id when computing `stale` below — this loop runs once per sync, so N drafts previously
+        // meant up to 2N extra SELECTs.
+        java.util.Map<Long, KnowledgeBankEntryEntity> existingById = new java.util.HashMap<>();
+        for (KnowledgeBankEntryEntity e : db.knowledgeBankEntryDao().getAll()) existingById.put(e.id, e);
         Set<Long> incomingIds = new HashSet<>();
 
         List<KnowledgeBankEntryEntity> toUpsert = new ArrayList<>();
         for (KnowledgeBankEntryDto dto : drafts) {
             if (dto.id == null) continue;
             incomingIds.add(dto.id);
-            KnowledgeBankEntryEntity existing = db.knowledgeBankEntryDao().findById(dto.id);
+            KnowledgeBankEntryEntity existing = existingById.get(dto.id);
             if (existing != null && existing.pendingResolution) {
                 continue; // resolved locally, awaiting ack — don't resurrect as DRAFT
             }
@@ -773,10 +785,9 @@ public class SyncManager {
         }
 
         List<Long> stale = new ArrayList<>();
-        for (Long id : existingIds) {
-            if (!incomingIds.contains(id)) {
-                KnowledgeBankEntryEntity existing = db.knowledgeBankEntryDao().findById(id);
-                if (existing == null || !existing.pendingResolution) stale.add(id);
+        for (java.util.Map.Entry<Long, KnowledgeBankEntryEntity> entry : existingById.entrySet()) {
+            if (!incomingIds.contains(entry.getKey()) && !entry.getValue().pendingResolution) {
+                stale.add(entry.getKey());
             }
         }
 

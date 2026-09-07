@@ -1,4 +1,4 @@
-package com.jobsearcher.android.ui.vacancies;
+package com.jobsearcher.android.ui;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
@@ -11,19 +11,21 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.view.View;
 import android.view.animation.LinearInterpolator;
+import android.widget.FrameLayout;
 
 import java.util.Random;
 
 /**
- * One-shot overlay that renders a captured card bitmap breaking into a grid of shards and
- * falling away — spawned by VacanciesFragment over the gap a swiped-away card leaves behind.
- * Removes itself from its parent via the onEnd callback once the animation finishes.
+ * One-shot overlay that renders a captured view's bitmap breaking into a grid of shards and
+ * falling away — used by list screens (e.g. VacanciesFragment's swiped vacancy cards,
+ * FacebookPostsFragment's deleted/hidden post pills) to sell a row leaving the list. Shared here
+ * (rather than duplicated per screen) same as {@link BackgroundPriorityExecutors}'s factory.
  */
-class CardShatterView extends View {
+public class CardShatterView extends View {
 
     private static final int COLS = 6;
     private static final int ROWS = 5;
-    static final long DURATION_MS = 700;
+    public static final long DURATION_MS = 700;
 
     private final Bitmap bitmap;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -37,7 +39,7 @@ class CardShatterView extends View {
         float vx, vy, rotSpeed;
     }
 
-    CardShatterView(Context context, Bitmap bitmap) {
+    public CardShatterView(Context context, Bitmap bitmap) {
         super(context);
         this.bitmap = bitmap;
         this.shards = buildShards(bitmap.getWidth(), bitmap.getHeight());
@@ -69,7 +71,7 @@ class CardShatterView extends View {
         return out;
     }
 
-    void start(Runnable onEnd) {
+    public void start(Runnable onEnd) {
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(DURATION_MS);
         animator.setInterpolator(new LinearInterpolator());
@@ -98,5 +100,30 @@ class CardShatterView extends View {
             canvas.drawBitmap(bitmap, s.src, s.dst, paint);
             canvas.restore();
         }
+    }
+
+    /**
+     * Captures itemView's current on-screen appearance, spawns a one-shot shatter overlay over its
+     * position inside {@code overlay}, and removes it once the animation ends. A postDelayed
+     * fallback (duration + 300ms) guarantees cleanup even if the end callback is ever dropped —
+     * e.g. on rapid successive removals spawning dozens of concurrent animators.
+     */
+    public static void spawnOver(Context ctx, FrameLayout overlay, View itemView) {
+        int w = itemView.getWidth();
+        int h = itemView.getHeight();
+        if (w <= 0 || h <= 0) return;
+        Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        itemView.draw(new Canvas(bitmap));
+        CardShatterView shatter = new CardShatterView(ctx, bitmap);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
+        lp.leftMargin = itemView.getLeft();
+        lp.topMargin = itemView.getTop();
+        shatter.setLayoutParams(lp);
+        overlay.addView(shatter);
+        Runnable remove = () -> {
+            if (shatter.getParent() == overlay) overlay.removeView(shatter);
+        };
+        shatter.start(remove);
+        overlay.postDelayed(remove, DURATION_MS + 300);
     }
 }

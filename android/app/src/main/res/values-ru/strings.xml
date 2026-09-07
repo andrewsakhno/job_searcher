@@ -16,6 +16,7 @@
 
     <string name="nav_vacancies">Вакансии</string>
     <string name="nav_filters">Фильтры</string>
+    <string name="nav_fbgroups_filters">Фильтры FB групп</string>
     <string name="nav_notes">Заметки</string>
     <string name="nav_applications">Отклики</string>
     <string name="nav_linkedin_notifications">Уведомления LinkedIn</string>
@@ -55,8 +56,12 @@
     <string name="fbgroups_translate_failed">Не удалось перевести — попробуйте ещё раз</string>
     <string name="fbgroups_translate_same_language">Уже на вашем языке</string>
     <string name="fbgroups_open_facebook">Перейти на Facebook</string>
-    <string name="fbgroups_relevance_filter_hint">Мин. релевантность</string>
+    <string name="fbgroups_relevance_filter_label">Мин. релевантность:</string>
+    <string name="fbgroups_relevance_filter_hint">балл</string>
     <string name="fbgroups_relevance_filter_apply">Применить</string>
+    <string name="fbgroups_days_filter_label">За, дней:</string>
+    <string name="fbgroups_days_filter_hint">дней</string>
+    <string name="fbgroups_days_filter_apply">Применить</string>
     <string name="fbgroups_useful">Полезно</string>
     <string name="fbgroups_useful_marked">Отмечено полезным</string>
     <string name="fbgroups_hide">Скрыть</string>
@@ -169,6 +174,12 @@
     <string name="filter_type_skills">Навыки</string>
     <string name="filter_type_sources">Источники</string>
     <string name="filter_type_actions">Действия</string>
+    <string name="filter_type_fbgroup_group">Группа</string>
+    <string name="filter_type_fbgroup_person">Человек в группе</string>
+    <string name="fbgroups_filter_group_hint">Название группы</string>
+    <string name="fbgroups_filter_group_context_hint">Группа</string>
+    <string name="fbgroups_filter_person_hint">Имя человека</string>
+    <string name="fbgroups_filter_person_chip_format">%1$s → %2$s</string>
     <string name="search_filters_hint">Поиск по всем фильтрам…</string>
 
     <string name="note_text_hint">Текст заметки…</string>
