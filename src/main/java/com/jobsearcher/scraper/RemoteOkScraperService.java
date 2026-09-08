@@ -17,7 +17,6 @@ import org.springframework.web.client.RestTemplate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 /**
  * Scraper for https://remoteok.com/api — public JSON feed of the latest ~100 remote job
@@ -33,8 +32,6 @@ public class RemoteOkScraperService implements JobScraper {
 
     private static final Logger log = LoggerFactory.getLogger(RemoteOkScraperService.class);
     private static final String DEFAULT_URL = "https://remoteok.com/api";
-
-    private static final Set<String> RELEVANT_TAGS = Set.of("java", "kotlin", "spring", "backend");
 
     private final JobSearcherProperties properties;
     private final RestTemplate restTemplate;
@@ -82,10 +79,12 @@ public class RemoteOkScraperService implements JobScraper {
     }
 
     private boolean isRelevant(JsonNode node) {
+        if (TechRelevance.matches(node.path("position").asText(""))) return true;
         JsonNode tagsNode = node.path("tags");
-        if (!tagsNode.isArray()) return false;
-        for (JsonNode tag : tagsNode) {
-            if (RELEVANT_TAGS.contains(tag.asText("").toLowerCase())) return true;
+        if (tagsNode.isArray()) {
+            for (JsonNode tag : tagsNode) {
+                if (TechRelevance.matches(tag.asText(""))) return true;
+            }
         }
         return false;
     }

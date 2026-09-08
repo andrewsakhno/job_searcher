@@ -19,7 +19,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.stream.StreamSupport;
 
 /**
@@ -51,8 +50,6 @@ public class InhireScraperService implements JobScraper {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     private static final int MAX_PAGES = 100;
-
-    private static final Set<String> RELEVANT_TERMS = Set.of("java", "kotlin", "spring", "backend");
 
     private final JobSearcherProperties properties;
     private final RestTemplate restTemplate;
@@ -152,16 +149,9 @@ public class InhireScraperService implements JobScraper {
     }
 
     private boolean isRelevant(JobPosting job) {
-        String title = job.getTitle() != null ? job.getTitle().toLowerCase() : "";
-        for (String term : RELEVANT_TERMS) {
-            if (title.contains(term)) return true;
-        }
-        String skills = job.getSkills() != null ? job.getSkills().toLowerCase() : "";
-        String roles = job.getRoles() != null ? job.getRoles().toLowerCase() : "";
-        for (String term : RELEVANT_TERMS) {
-            if (skills.contains(term) || roles.contains(term)) return true;
-        }
-        return false;
+        return TechRelevance.matches(job.getTitle())
+                || TechRelevance.matches(job.getSkills())
+                || TechRelevance.matches(job.getRoles());
     }
 
     private List<JobPosting> fetchPage(int page) {

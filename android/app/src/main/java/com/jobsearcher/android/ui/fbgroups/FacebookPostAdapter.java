@@ -360,6 +360,7 @@ public class FacebookPostAdapter extends RecyclerView.Adapter<FacebookPostAdapte
                 e.postId = postId;
                 e.translatedText = translatedText;
                 e.targetLang = targetTag;
+                e.translatedAt = System.currentTimeMillis();
                 translationDao.upsert(e);
             });
         }

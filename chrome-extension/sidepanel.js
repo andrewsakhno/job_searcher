@@ -542,9 +542,12 @@ refreshLinkedinCountdown();
 refreshManagedAutoSendCountdown();
 
 // ---- Agent mode --------------------------------------------------------------------------------------
-// Which of the three LinkedIn-reply mechanisms is armed: 'auto' (background.js's periodic inbox scan,
-// see runLinkedinCheck), 'currentUser' (background.js watches only the currently open conversation and
-// auto-replies whenever the candidate tabs back to it), or 'manual' (today's default — only the
+// Which of the three LinkedIn-reply mechanisms is armed: 'auto' (this app's own LLM is switched off
+// entirely — see applyAgentMode's externalAutoMode coupling below — and an external LLM/MCP client is
+// expected to drive every reply itself via chat_send_message; background.js's periodic inbox scan,
+// runLinkedinCheck, still runs to keep chat history logged but drafts nothing while this is selected),
+// 'currentUser' (background.js watches only the currently open conversation and auto-replies via this
+// app's own LLM whenever the candidate tabs back to it), or 'manual' (today's default — only the
 // Start button above does anything). Persisted in chrome.storage.local (AGENT_MODE_STORAGE_KEY,
 // mirrored in background.js) so both contexts agree on it across service-worker restarts; changing it
 // here also pushes AGENT_MODE_UPDATED so a running service worker picks it up immediately.
@@ -556,6 +559,11 @@ async function loadAgentMode() {
   currentAgentMode = value;
   agentModeRadios.forEach((r) => { r.checked = r.value === value; });
   refreshLinkedinCountdown();
+  // Re-assert the auto <-> externalAutoMode coupling on every panel load (not just on a live radio
+  // click) so a stored 'auto' from before this coupling existed, or any other drift between the two
+  // storage keys, self-heals instead of leaving this app's own LLM silently drafting under a radio
+  // that now promises full external control.
+  await applyExternalAutoMode(value === 'auto');
 }
 
 /**
@@ -569,6 +577,12 @@ async function applyAgentMode(value) {
   agentModeRadios.forEach((r) => { r.checked = r.value === value; });
   await chrome.storage.local.set({ [AGENT_MODE_STORAGE_KEY]: value });
   chrome.runtime.sendMessage({ type: 'AGENT_MODE_UPDATED', mode: value }).catch(() => {});
+  // 'auto' now means full external control, not "this app's own LLM auto-replies unattended" — picking
+  // it disables every internal-LLM drafting call site (see externalAutoMode below) the same way the MCP
+  // 'linkedin_set_auto_mode' tool always has; picking anything else hands drafting back to this app.
+  // SET_MODE's own explicit applyExternalAutoMode call right after this one still wins for that path —
+  // this just keeps a candidate's own radio click in sync with the exact same switch.
+  await applyExternalAutoMode(value === 'auto');
   // Switching away from 'auto' stops the countdown immediately (see refreshLinkedinCountdown) —
   // switching to it restarts the countdown right away instead of waiting for the next poll.
   refreshLinkedinCountdown();
@@ -598,9 +612,10 @@ agentModeRadios.forEach((radio) => {
 // drafting call sites (runLinkedinCheck's managed branch, checkManagedContinuation,
 // checkCurrentUserConversation) are unconditionally skipped for every thread, not just ones the
 // external client happened to touch in the last 15 minutes — chat history keeps being logged either
-// way. Set exclusively by the MCP 'linkedin_set_auto_mode' tool (see executeChatControlCommand's
-// 'SET_MODE' case below) — there is no UI control for it, only the read-only banner in sidepanel.html,
-// since the whole point is an external LLM (not the candidate) drives this switch.
+// way. Set by the MCP 'linkedin_set_auto_mode' tool (see executeChatControlCommand's 'SET_MODE' case
+// below) AND, since this app's own 'auto' radio option was redefined to mean the same thing, by
+// applyAgentMode/loadAgentMode above whenever the candidate picks (or the panel loads onto) 'auto' —
+// the banner in sidepanel.html is the only place this shows up, there's no separate checkbox for it.
 const EXTERNAL_AUTO_MODE_STORAGE_KEY = 'linkedinExternalAutoMode';
 const linkedinExternalAutoModeBanner = document.getElementById('linkedinExternalAutoModeBanner');
 

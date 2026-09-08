@@ -380,7 +380,11 @@ public class ExtensionApiController {
         // endpoint; the classified transcript is what's being validated, nothing downstream consumes it yet.
         for (LinkedinChatMessage row : newRows) {
             if (!"me".equals(row.getSender())) {
-                cvIntentClassifierService.enqueue(threadId, row.getPosition(), messages.subList(0, row.getPosition() + 1));
+                // row.getPosition() is the row's global DB slot, which runs ahead of this batch's own
+                // indices whenever pending DRAFT rows (queued auto-replies not yet sent/visible on the
+                // page) inflate existingRows.size() in appendNew — clamp to what this scrape actually has.
+                int toIndex = Math.min(row.getPosition() + 1, messages.size());
+                cvIntentClassifierService.enqueue(threadId, row.getPosition(), messages.subList(0, toIndex));
             }
         }
         // Tells the extension which just-appended rows still need their attachment bytes fetched and

@@ -12,7 +12,6 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
 import com.jobsearcher.android.db.dao.EmailMatchDao;
 import com.jobsearcher.android.db.dao.FacebookGroupFilterDao;
 import com.jobsearcher.android.db.dao.FacebookPostDao;
-import com.jobsearcher.android.db.dao.FacebookPostTranslationDao;
 import com.jobsearcher.android.db.dao.FilterEntryDao;
 import com.jobsearcher.android.db.dao.KnowledgeBankEntryDao;
 import com.jobsearcher.android.db.dao.LinkedinNotificationDao;
@@ -23,7 +22,6 @@ import com.jobsearcher.android.db.dao.VacancyPdfDao;
 import com.jobsearcher.android.db.entity.EmailMatchEntity;
 import com.jobsearcher.android.db.entity.FacebookGroupFilterEntity;
 import com.jobsearcher.android.db.entity.FacebookPostEntity;
-import com.jobsearcher.android.db.entity.FacebookPostTranslationEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
 import com.jobsearcher.android.db.entity.LinkedinNotificationEntity;
@@ -33,8 +31,8 @@ import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.db.entity.VacancyPdfEntity;
 
 @Database(
-    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class, PendingKbInterviewEntity.class, LinkedinNotificationEntity.class, FacebookPostEntity.class, FacebookPostTranslationEntity.class, VacancyPdfEntity.class, FacebookGroupFilterEntity.class},
-    version = 25,
+    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class, PendingKbInterviewEntity.class, LinkedinNotificationEntity.class, FacebookPostEntity.class, VacancyPdfEntity.class, FacebookGroupFilterEntity.class},
+    version = 26,
     exportSchema = false
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -345,6 +343,19 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    /**
+     * Drops facebook_post_translations: that on-device translation cache moved to its own db file
+     * in the app's cache dir (see {@link TranslationCacheDatabase}) so the OS-level "Cache" storage
+     * bucket can reclaim it — it was pure derived data (re-creatable via ML Kit) that had no
+     * business sitting in "App data" forever.
+     */
+    static final Migration MIGRATION_25_26 = new Migration(25, 26) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("DROP TABLE IF EXISTS facebook_post_translations");
+        }
+    };
+
     public abstract VacancyDao vacancyDao();
     public abstract VacancyPdfDao vacancyPdfDao();
     public abstract FilterEntryDao filterEntryDao();
@@ -354,7 +365,6 @@ public abstract class AppDatabase extends RoomDatabase {
     public abstract PendingKbInterviewDao pendingKbInterviewDao();
     public abstract LinkedinNotificationDao linkedinNotificationDao();
     public abstract FacebookPostDao facebookPostDao();
-    public abstract FacebookPostTranslationDao facebookPostTranslationDao();
     public abstract FacebookGroupFilterDao facebookGroupFilterDao();
 
     public static AppDatabase get(Context context) {
@@ -365,7 +375,7 @@ public abstract class AppDatabase extends RoomDatabase {
                             context.getApplicationContext(),
                             AppDatabase.class,
                             "job_searcher.db")
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26)
                         .build();
                 }
             }

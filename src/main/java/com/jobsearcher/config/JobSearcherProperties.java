@@ -204,6 +204,16 @@ public class JobSearcherProperties {
 
         public ScraperConfig getOlx() { return olx; }
         public void setOlx(ScraperConfig olx) { this.olx = olx; }
+
+        private ScraperConfig dynamitejobs = new ScraperConfig();
+
+        public ScraperConfig getDynamitejobs() { return dynamitejobs; }
+        public void setDynamitejobs(ScraperConfig dynamitejobs) { this.dynamitejobs = dynamitejobs; }
+
+        private ScraperConfig flexa = new ScraperConfig();
+
+        public ScraperConfig getFlexa() { return flexa; }
+        public void setFlexa(ScraperConfig flexa) { this.flexa = flexa; }
     }
 
     public static class ScraperConfig {

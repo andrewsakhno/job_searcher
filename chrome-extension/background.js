@@ -432,14 +432,17 @@ const AGENT_MODE_STORAGE_KEY = 'agentMode';
 let agentMode = 'manual';
 storageGet(AGENT_MODE_STORAGE_KEY, 'manual').then((mode) => { agentMode = mode; });
 
-// Persistent, global override set exclusively by the MCP 'linkedin_set_auto_mode' tool (via
-// sidepanel.js's chat-control 'SET_MODE' command) — distinct from isLinkedinThreadExternal's per-thread,
-// 15-minute TTL below. While true, every internal-LLM drafting call site in this file (runLinkedinCheck's
-// managed branch, checkManagedContinuation, checkCurrentUserConversation) is skipped unconditionally, for
-// every thread, so an external MCP client driving "Auto mode" never races this app's own LLM for the same
+// Persistent, global override set by the MCP 'linkedin_set_auto_mode' tool (via sidepanel.js's
+// chat-control 'SET_MODE' command) AND, now that agentMode='auto' was redefined to mean the same thing,
+// by sidepanel.js's own applyAgentMode/loadAgentMode whenever the candidate picks (or the panel loads
+// onto) the 'auto' radio — distinct from isLinkedinThreadExternal's per-thread, 15-minute TTL below.
+// While true, every internal-LLM drafting call site in this file (runLinkedinCheck's managed branch,
+// checkManagedContinuation, checkCurrentUserConversation) is skipped unconditionally, for every thread,
+// so an external LLM/MCP client driving "Auto mode" never races this app's own LLM for the same
 // unanswered message — chat history keeps posting either way (see postLinkedinChatHistory call sites),
-// only the draft/reply request itself is suppressed. No UI control flips this; the candidate only ever
-// sees it as sidepanel.html's read-only linkedinExternalAutoModeBanner.
+// only the draft/reply request itself is suppressed. The candidate sees it as sidepanel.html's
+// read-only linkedinExternalAutoModeBanner (read-only since it's a mirror of the 'auto' radio/MCP flag,
+// not an independent control of its own).
 const EXTERNAL_AUTO_MODE_STORAGE_KEY = 'linkedinExternalAutoMode';
 let externalAutoMode = false;
 storageGet(EXTERNAL_AUTO_MODE_STORAGE_KEY, false).then((enabled) => { externalAutoMode = !!enabled; });

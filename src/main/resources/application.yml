@@ -77,8 +77,10 @@ job-searcher:
       enabled: true
       urls:
         # Public JSON API — returns all matching jobs in one response, no pagination.
-        # Available params: category (e.g. software-dev), search (keyword).
-        - "https://remotive.com/api/remote-jobs?category=software-dev&search=java"
+        # No "search" keyword param — a narrow "java" filter was excluding relevant postings
+        # (e.g. "Senior Backend Engineer") that never spell out the tech stack in the title.
+        # category=software-dev already scopes the feed to development roles.
+        - "https://remotive.com/api/remote-jobs?category=software-dev"
 
     ingamejob:
       enabled: true
@@ -164,7 +166,29 @@ job-searcher:
       max-age-days: 14   # stop paginating once postings are older than this many days
       # Public JSON feed, newest-first, all-remote. limit is hard-capped at 20 server-side and
       # searchTerm/category(ies) don't filter (verified live) — relevance is applied client-side
-      # against each job's categories/title (java/kotlin/spring), paginated via offset.
+      # against each job's categories/title (broad software-development terms, not just java/kotlin/spring).
+
+    dynamitejobs:
+      enabled: true
+      max-age-days: 14   # stop once a sitemap entry's lastmod is older than this
+      # No public JSON API (Vue/Pinia SPA, job data loaded client-side from a private backend).
+      # Individual job pages ARE server-rendered with a schema.org JobPosting JSON-LD block, so
+      # this scraper walks the public "development" category sitemap (which carries per-job
+      # <lastmod>) for URLs, then fetches+parses the JSON-LD off each job page directly — plain
+      # HTTP/Jsoup, no Playwright needed.
+      urls:
+        - "https://dynamitejobs.com/sitemap/jobs-of-category.xml?category=development"
+
+    flexa:
+      enabled: true
+      # No public JSON API (React/Next SPA search page). Individual job pages ARE server-rendered
+      # with a schema.org JobPosting JSON-LD block, so this scraper reads job URLs straight out of
+      # the site's main sitemap.xml (13k+ entries, newest-first, no per-job category or lastmod)
+      # and fetches+parses the JSON-LD off each one — plain HTTP/Jsoup. Since the sitemap carries
+      # no category info up front, a broad software-role keyword match against the URL slug itself
+      # (not just "java") keeps the per-run page-fetch volume bounded to plausible tech roles.
+      urls:
+        - "https://flexa.careers/sitemap.xml"
 
     pracuj:
       enabled: true

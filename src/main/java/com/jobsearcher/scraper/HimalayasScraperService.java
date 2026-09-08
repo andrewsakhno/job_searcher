@@ -31,7 +31,10 @@ import java.util.Set;
  * newest-first feed via {@code offset} pagination. Relevance is therefore applied client-side
  * against each job's {@code categories}, and pagination stops once postings fall outside
  * {@code maxAgeDays} (if configured) or a hard page-count safety cap is hit, since the feed
- * has 100k+ total jobs and cannot be filtered upstream.
+ * has 100k+ total jobs and cannot be filtered upstream. Relevance uses the broad
+ * {@link TechRelevance} vocabulary, not a narrow java/kotlin/spring allow-list — the latter
+ * silently dropped postings (e.g. "Senior Platform Engineer") that never spell out a specific
+ * tech-stack keyword.
  */
 @Service
 public class HimalayasScraperService implements JobScraper {
@@ -40,10 +43,6 @@ public class HimalayasScraperService implements JobScraper {
     private static final String DEFAULT_URL = "https://himalayas.app/jobs/api";
     private static final int PAGE_SIZE = 20;
     private static final int MAX_PAGES = 25;
-
-    private static final Set<String> RELEVANT_CATEGORIES = Set.of(
-            "java", "java-developer", "kotlin", "spring", "backend", "backend-developer",
-            "back-end-developer", "software-engineer", "software-development");
 
     private final JobSearcherProperties properties;
     private final RestTemplate restTemplate;
@@ -116,14 +115,14 @@ public class HimalayasScraperService implements JobScraper {
     }
 
     private boolean isRelevant(JsonNode node) {
+        if (TechRelevance.matches(node.path("title").asText(""))) return true;
         JsonNode categories = node.path("categories");
         if (categories.isArray()) {
             for (JsonNode c : categories) {
-                if (RELEVANT_CATEGORIES.contains(c.asText("").toLowerCase())) return true;
+                if (TechRelevance.matches(c.asText(""))) return true;
             }
         }
-        String title = node.path("title").asText("").toLowerCase();
-        return title.contains("java") || title.contains("kotlin") || title.contains("spring");
+        return false;
     }
 
     private JsonNode fetch(String baseUrl, int offset) {

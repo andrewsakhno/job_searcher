@@ -20,6 +20,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import com.jobsearcher.android.MainActivity;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
+import com.jobsearcher.android.db.TranslationCacheDatabase;
 import com.jobsearcher.android.db.entity.FacebookGroupFilterEntity;
 import com.jobsearcher.android.db.entity.FacebookPostEntity;
 import com.jobsearcher.android.network.SyncManager;
@@ -83,11 +84,13 @@ public class FacebookPostsFragment extends Fragment {
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         db = AppDatabase.get(requireContext());
+        TranslationCacheDatabase translationCache = TranslationCacheDatabase.get(requireContext());
         syncManager = new SyncManager(requireContext());
         prefs = new SyncPreferences(requireContext());
         executor = Executors.newSingleThreadExecutor();
+        executor.execute(translationCache::purgeExpired);
 
-        adapter = new FacebookPostAdapter(db.facebookPostTranslationDao(), executor, new FacebookPostAdapter.PostActionListener() {
+        adapter = new FacebookPostAdapter(translationCache.facebookPostTranslationDao(), executor, new FacebookPostAdapter.PostActionListener() {
             @Override
             public void onMarkUseful(long postId) {
                 executor.execute(() -> db.facebookPostDao().markUseful(postId));

@@ -17,7 +17,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.stream.StreamSupport;
 
 /**
@@ -34,8 +33,6 @@ public class RocketJobsScraperService implements JobScraper {
     private static final String OFFERS_URL = BASE_URL + "/api/candidate-api/offers";
     private static final int    PAGE_SIZE  = 50;
     private static final int    MAX_PAGES  = 10;   // cap at 500 offers per run
-
-    private static final Set<String> RELEVANT_TERMS = Set.of("java", "kotlin", "spring", "backend");
 
     private final JobSearcherProperties properties;
     private final RestTemplate restTemplate;
@@ -126,15 +123,9 @@ public class RocketJobsScraperService implements JobScraper {
     }
 
     private boolean isRelevant(JsonNode node) {
-        String title = node.path("title").asText("").toLowerCase();
-        for (String term : RELEVANT_TERMS) {
-            if (title.contains(term)) return true;
-        }
+        if (TechRelevance.matches(node.path("title").asText(""))) return true;
         for (JsonNode skill : node.path("requiredSkills")) {
-            String name = skill.path("name").asText("").toLowerCase();
-            for (String term : RELEVANT_TERMS) {
-                if (name.contains(term)) return true;
-            }
+            if (TechRelevance.matches(skill.path("name").asText(""))) return true;
         }
         return false;
     }

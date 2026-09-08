@@ -270,6 +270,11 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     }
 
     private void reloadWithKeyword(String keyword) {
+        // requestSync(Runnable)'s pull-to-refresh callback runs on a raw background Thread +
+        // runOnUiThread with no fragment-lifecycle awareness — if the view (and dbExecutor, torn
+        // down in onDestroyView) was already destroyed by the time the sync finishes, submitting
+        // here would hit a RejectedExecutionException instead of a no-op.
+        if (getView() == null) return;
         dbExecutor.execute(() -> {
             List<VacancyEntity> vacancies = db.vacancyDao().searchOnce(keyword);
             Set<String> applied = new HashSet<>(db.vacancyDao().findAppliedCompaniesLower());

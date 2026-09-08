@@ -21,7 +21,7 @@
   <div id="agentModePanel" class="agent-mode-panel">
     <label class="agent-mode-option">
       <input type="radio" name="agentMode" id="agentModeAuto" value="auto">
-      <span>Auto mode — scan and reply to all unanswered messages; Start/managed-contact replies auto-send after 1 minute</span>
+      <span>Auto mode — full control handed to an external LLM/MCP client; this app's own auto-reply is disabled, chat history keeps logging</span>
     </label>
     <label class="agent-mode-option">
       <input type="radio" name="agentMode" id="agentModeCurrentUser" value="currentUser">
@@ -32,7 +32,7 @@
       <span>Manual — click Start, review, hit Send yourself</span>
     </label>
   </div>
-  <div id="linkedinExternalAutoModeBanner" class="status" style="display:none; font-weight:600;">🤖 MCP-controlled Auto mode active — an external client is driving LinkedIn replies; this app's own auto-reply is disabled, chat history keeps logging</div>
+  <div id="linkedinExternalAutoModeBanner" class="status" style="display:none; font-weight:600;">🤖 Auto mode active — an external client is expected to drive LinkedIn replies; this app's own auto-reply is disabled, chat history keeps logging</div>
 
   <div id="agentPanel" class="linkedin-panel">
     <div class="group-title">Browser Agent</div>
