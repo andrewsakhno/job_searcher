@@ -180,6 +180,9 @@ public class FreeHireScraperService implements JobScraper {
         String description = node.path("description").asText(null);
 
         List<String> locations = parseLocations(node.path("location").asText("").trim());
+        if (locations.isEmpty()) {
+            locations = parseLocations(String.join(", ", fallbackLocationTokens(node)));
+        }
 
         JsonNode skillsNode = node.path("skills");
         String skills = null;
@@ -238,6 +241,40 @@ public class FreeHireScraperService implements JobScraper {
         if (host != null) return host;
         String source = node.path("source").asText(null);
         return (source == null || source.isBlank()) ? null : source.toLowerCase();
+    }
+
+    /**
+     * Some sources (e.g. successfactors — see its {@code Provider()} comment in the FreeHire
+     * codebase) never populate the free-text {@code location} field; FreeHire still derives
+     * {@code cities}/{@code countries}/{@code regions} for these via its own LLM enrichment, so
+     * fall back to those structured facets — cities first (human-readable, e.g. "Gdańsk"), then
+     * countries, then regions (both terse ISO-ish codes, e.g. "pl"/"eu", uppercased for display).
+     */
+    private List<String> fallbackLocationTokens(JsonNode node) {
+        List<String> cities = textArray(node.path("cities"));
+        if (!cities.isEmpty()) return cities;
+
+        List<String> countries = textArray(node.path("countries"));
+        if (!countries.isEmpty()) return upperCased(countries);
+
+        return upperCased(textArray(node.path("regions")));
+    }
+
+    private List<String> textArray(JsonNode arrayNode) {
+        List<String> out = new ArrayList<>();
+        if (arrayNode.isArray()) {
+            for (JsonNode n : arrayNode) {
+                String t = n.asText("").trim();
+                if (!t.isBlank()) out.add(t);
+            }
+        }
+        return out;
+    }
+
+    private List<String> upperCased(List<String> tokens) {
+        List<String> out = new ArrayList<>(tokens.size());
+        for (String t : tokens) out.add(t.toUpperCase(java.util.Locale.ROOT));
+        return out;
     }
 
     private List<String> parseLocations(String raw) {
