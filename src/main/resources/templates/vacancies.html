@@ -356,11 +356,24 @@
                                 <button class="btn btn-sm btn-outline-warning mark-btn"
                                         th:attr="data-id=${job.jobId}"
                                         th:text="${job.marked} ? 'Unmark' : 'Mark'"></button>
+                                <span th:if="${activeFlowJobIds.contains(job.jobId)}" class="badge flow-ready-badge"
+                                      title="A working recorded apply flow exists for this platform — one-click auto-apply is available.">⚡ Ready</span>
+                                <span th:if="${brokenFlowJobIds.contains(job.jobId)}" class="badge flow-broken-badge"
+                                      title="This platform's recorded apply flow broke on a previous replay — needs a quick repair recording.">⚠️ Needs Repair</span>
                                 <button class="btn btn-sm btn-outline-primary flow-btn"
                                         th:attr="data-id=${job.jobId}, data-url=${job.url}"
-                                        th:classappend="${job.flowStatus == 'NEEDS_INPUT'} ? ' btn-warning' : (${job.flowStatus == 'DONE'} ? ' btn-success' : (${job.flowStatus == 'ERROR'} ? ' btn-danger' : ''))"
+                                        th:classappend="${(activeFlowJobIds.contains(job.jobId) ? ' flow-btn-ready' : '') + (job.flowStatus == 'NEEDS_INPUT' ? ' btn-warning' : (job.flowStatus == 'DONE' ? ' btn-success' : (job.flowStatus == 'ERROR' ? ' btn-danger' : '')))}"
                                         th:text="${job.flowStatus == null} ? 'Flow' : job.flowStatus"
                                         title="Auto-fill this vacancy's application form via the Job Searcher Helper extension"></button>
+                                <button class="btn btn-sm btn-outline-secondary record-flow-btn"
+                                        th:if="${!brokenFlowJobIds.contains(job.jobId)}"
+                                        th:attr="data-id=${job.jobId}, data-url=${job.url}"
+                                        th:classappend="${noFlowJobIds.contains(job.jobId)} ? ' record-flow-btn-no-flow' : ''"
+                                        th:title="${noFlowJobIds.contains(job.jobId)} ? 'This platform has no working apply flow (auto-apply gave up) — record it manually' : 'Record this platform\'s ATS apply flow by filling out the real form yourself — replayed automatically on every other vacancy on the same platform'">🔴 Record</button>
+                                <button class="btn btn-sm record-flow-btn record-flow-btn-broken"
+                                        th:if="${brokenFlowJobIds.contains(job.jobId)}"
+                                        th:attr="data-id=${job.jobId}, data-url=${job.url}, data-resume-from-step-index=${brokenFlowStepIndexByJobId.get(job.jobId)}"
+                                        title="This platform's apply flow broke on a previous replay — click to repair it (resumes recording from the broken step)">🔧 Repair</button>
                             </div>
                             <div class="d-flex flex-wrap gap-1 mt-1">
                                 <button class="btn btn-sm cv-gen-btn"
@@ -637,6 +650,10 @@
     window._preferredTitleMatchJobIds = /*[[${preferredTitleMatchJobIds}]]*/ [];
     window._appliedCompanies          = /*[[${appliedCompanies}]]*/ [];
     window._deviationQueuedJobIds     = /*[[${deviationQueuedJobIds}]]*/ [];
+    window._noFlowJobIds              = /*[[${noFlowJobIds}]]*/ [];
+    window._activeFlowJobIds          = /*[[${activeFlowJobIds}]]*/ [];
+    window._brokenFlowJobIds          = /*[[${brokenFlowJobIds}]]*/ [];
+    window._brokenFlowStepIndexByJobId = /*[[${brokenFlowStepIndexByJobId}]]*/ {};
     window._refreshableSources     = /*[[${refreshableSources}]]*/ [];
     window._cvMatchQueuedJobIds    = /*[[${cvMatchQueuedJobIds}]]*/ [];
     window._cvMatchQueueTooltips   = /*[[${cvMatchQueueTooltips}]]*/ {};

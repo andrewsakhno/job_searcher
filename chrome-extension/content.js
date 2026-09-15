@@ -7,7 +7,11 @@
   let lastHighlightedOutline = '';
 
   function computeXPath(el) {
+    if (!el) return '';
     if (el.id) return `//*[@id="${el.id}"]`;
+    if (el.name && ['input', 'select', 'textarea'].includes(el.tagName.toLowerCase())) {
+      return `//${el.tagName.toLowerCase()}[@name="${el.name}"]`;
+    }
     const parts = [];
     let node = el;
     while (node && node.nodeType === Node.ELEMENT_NODE) {
@@ -18,7 +22,16 @@
         sibling = sibling.previousElementSibling;
       }
       parts.unshift(`${node.nodeName.toLowerCase()}[${index}]`);
-      node = node.parentElement;
+      if (node.parentElement) {
+        node = node.parentElement;
+      } else {
+        const root = node.getRootNode && node.getRootNode();
+        if (root && root.host) {
+          node = root.host;
+        } else {
+          break;
+        }
+      }
     }
     return '/' + parts.join('/');
   }
@@ -75,12 +88,27 @@
 
   /** Drops a base64-encoded file into a file input via DataTransfer — the only way script can populate `input.files`, since assigning a path is blocked by browsers. */
   function insertFile(xpath, base64, filename, mime) {
-    const el = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
-    if (!(el instanceof HTMLInputElement) || el.type !== 'file') return false;
+    let el = null;
+    if (xpath) {
+      try {
+        el = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+      } catch (e) {}
+      if (!el) {
+        try { el = document.querySelector(xpath); } catch (e) {}
+      }
+    }
+    if (!(el instanceof HTMLInputElement) || el.type !== 'file') {
+      el = document.querySelector('#file-input, input[type="file"], spl-dropzone input, oc-apply-with-resume input');
+      if (!(el instanceof HTMLInputElement) || el.type !== 'file') {
+        const deepInputs = Array.from(document.querySelectorAll('*')).flatMap(n => n.shadowRoot ? Array.from(n.shadowRoot.querySelectorAll('input[type="file"], #file-input')) : []);
+        if (deepInputs.length > 0) el = deepInputs[0];
+      }
+      if (!(el instanceof HTMLInputElement) || el.type !== 'file') return false;
+    }
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    const file = new File([bytes], filename, { type: mime });
+    const file = new File([bytes], filename || 'ANDREI SAKHNO - CV.pdf', { type: mime || 'application/pdf' });
     const dt = new DataTransfer();
     dt.items.add(file);
     el.files = dt.files;
@@ -781,6 +809,18 @@
   // named "feed", which then overrides every post's real per-post group with the feed page itself.
   const FACEBOOK_GROUPS_RESERVED_SEGMENTS = new Set(['feed', 'discover', 'joins', 'create', 'notifications', 'moderation']);
 
+  /** Guards every SCRAPE_FACEBOOK_ and FACEBOOK_SCROLL_LOAD_MORE handler below against running on a frame
+   * that isn't actually facebook.com — manifest.json's `matches: ["<all_urls>"]` + `all_frames: true`
+   * means this exact content.js also runs inside every ad/chat iframe on a Facebook tab (see the
+   * frame-targeting fix in chrome-extension/ARCHITECTURE.md) and, in principle, inside any other page's
+   * frames too if one of these message types were ever sent to the wrong tab. Callers already gate on
+   * the tab's URL before sending (sidepanel.js's isFacebookUrl checks, FacebookCollectRun always
+   * navigating its own tab to facebook.com first), so this is defense-in-depth, not the only guard —
+   * same "don't trust the caller alone" posture as the Browser Agent's own risky-click keyword gate. */
+  function isFacebookPage() {
+    return /(^|\.)facebook\.com$/.test(location.hostname);
+  }
+
   /** Group identity when the open page IS a single group's own feed (not the aggregated cross-group feed) — read once from the page itself since it isn't repeated per-post the way it is on the aggregated feed. */
   function currentFacebookGroupFromPage() {
     const match = location.pathname.match(/^\/groups\/([^/]+)\/?$/);
@@ -1103,8 +1143,30 @@
     return { url: location.href, title: document.title, elements };
   }
 
-  function findAgentElement(targetId) {
-    return document.querySelector(`[data-agent-id="${CSS.escape(String(targetId))}"]`);
+  /** targetId (an id stamped by the most recent readAgentPage) is used when given; selector (an XPath computed by computeXPath at recording time) is the fallback a deterministic ApplyFlow replay uses instead, since a replay never calls readAgentPage first. */
+  function findAgentElement(targetId, selector) {
+    if (targetId) {
+      const el = document.querySelector(`[data-agent-id="${CSS.escape(String(targetId))}"]`);
+      if (el) return el;
+    }
+    if (selector) {
+      try {
+        return document.evaluate(selector, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+      } catch (e) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  async function findAgentElementAsync(targetId, selector, maxWaitMs = 5000) {
+    const start = Date.now();
+    while (Date.now() - start < maxWaitMs) {
+      const el = findAgentElement(targetId, selector);
+      if (el) return el;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return null;
   }
 
   /** Writes text into either a plain input/textarea or a contenteditable box — same execCommand idiom as insertLinkedInReply above, since that's the only way to inject text that also fires the native input events a rich-text editor listens for. */
@@ -1125,9 +1187,50 @@
     }
   }
 
-  /** Executes one decided action against this page. `navigate` only accepts http(s) URLs (never javascript:/data: etc). Every other action targets an element stamped by the most recent readAgentPage() call. */
-  function executeAgentAction(action) {
-    const { type, targetId, value } = action || {};
+  const APPLY_FLOW_CAPTCHA_SELECTORS = [
+    'iframe[src*="captcha-delivery"]', '#ddv1-captcha-container', // DataDome
+    'iframe[src*="challenges.cloudflare.com"]', '.cf-turnstile', // Cloudflare Turnstile
+    'iframe[src*="hcaptcha.com"]', '.h-captcha', // hCaptcha
+    'iframe[src*="recaptcha"]', '.g-recaptcha' // reCAPTCHA v2
+  ];
+
+  const APPLY_FLOW_SUCCESS_URL_RE = /\/(success|thank-?you|confirmation|applied)(\/|$|[?#])|[?&]step=success/i;
+
+  const APPLY_FLOW_SUCCESS_PHRASES = [
+    // EN
+    'thank you for your application', 'application submitted successfully', 'your application has been received',
+    // PL
+    'dziękujemy za przesłanie aplikacji', 'twoja aplikacja została wysłana', 'dziękujemy za złożenie aplikacji'
+  ];
+
+  /**
+   * Best-effort post-submission verification for the ApplyFlow replay engine (background.js's
+   * ApplyFlowRun) — called once after the last recorded step executes, since a clicked "Submit" element
+   * having been clickable is not evidence the ATS actually accepted the application (client-side
+   * validation error, silent captcha block, etc). `confirmed` only reflects the DOM/text side; the caller
+   * additionally checks the tab's URL against APPLY_FLOW_SUCCESS_URL_RE itself since background.js already
+   * has that URL without asking the content script for it.
+   */
+  function checkApplySubmissionState() {
+    const captcha = APPLY_FLOW_CAPTCHA_SELECTORS.some((sel) => {
+      try { return !!document.querySelector(sel); } catch (e) { return false; }
+    });
+    const bodyText = (document.body && document.body.innerText || '').toLowerCase();
+    const confirmed = APPLY_FLOW_SUCCESS_PHRASES.some((phrase) => bodyText.includes(phrase));
+    return { confirmed, captcha };
+  }
+
+  /**
+   * Executes one decided action against this page. `navigate` only accepts http(s) URLs (never
+   * javascript:/data: etc). Every other action targets an element found either by `targetId` (stamped
+   * by the most recent readAgentPage() call — a live LLM-driven single-step decision) or `selector` (an
+   * XPath computed by computeXPath at recording time — a deterministic ApplyFlow replay, which never
+   * calls readAgentPage first). A successful click/type echoes back the acted-on element's own XPath as
+   * `selector` so a caller that's currently recording (see ExtensionMcpConfig#applyFlowExecuteStepTool)
+   * can persist it as that step's locator.
+   */
+  async function executeAgentAction(action) {
+    const { type, targetId, selector, value } = action || {};
     if (type === 'navigate') {
       if (!/^https?:\/\//i.test(value || '')) return { ok: false, error: 'invalid url' };
       location.href = value;
@@ -1137,22 +1240,163 @@
       window.scrollBy(0, value === 'up' ? -700 : 700);
       return { ok: true };
     }
-    if (type === 'wait') return { ok: true };
-    const el = findAgentElement(targetId);
+    if (type === 'evaluate') {
+      try {
+        const res = eval(value);
+        return { ok: true, value: JSON.stringify(res) };
+      } catch (e) {
+        return { ok: false, error: e.message };
+      }
+    }
+    if (type === 'uploadFile') {
+      const targetSelector = selector || '//input[@type="file"]';
+      const start = Date.now();
+      let ok = false;
+      while (Date.now() - start < 6000) {
+        ok = insertFile(targetSelector, value && value.base64, value && value.filename, value && value.mime);
+        if (ok) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      return ok ? { ok: true, selector: targetSelector } : { ok: false, error: 'file input not found at selector, or not a file input' };
+    }
+    const el = await findAgentElementAsync(targetId, selector, 6000);
     if (!el) return { ok: false, error: 'target not found (page likely changed since the last read)' };
+    const resolvedSelector = selector || computeXPath(el);
     if (type === 'click') {
       el.scrollIntoView({ block: 'center' });
       el.click();
-      return { ok: true };
+      return { ok: true, selector: resolvedSelector };
     }
     if (type === 'type') {
       agentTypeInto(el, value);
-      return { ok: true };
+      return { ok: true, selector: resolvedSelector };
     }
     return { ok: false, error: 'unknown action type' };
   }
 
+  // ---- Manual (user-driven) apply-flow recorder -----------------------------------------------------
+  // Passively observes a human filling out a real application form themselves, reporting each action to
+  // background.js as it happens — the manual counterpart to the Browser Agent layer above, which only
+  // ever acts on explicit AGENT_EXECUTE_ACTION commands from an MCP-driving model. Gated by
+  // applyFlowRecordingActive exactly like pickModeActive above: listeners are always registered, the
+  // handler just no-ops when recording isn't active, so a fresh page load in a still-recording tab picks
+  // back up the moment background.js re-sends SET_APPLY_FLOW_RECORDING after its own onUpdated check.
+  let applyFlowRecordingActive = false;
+
+  const APPLY_FLOW_CLICK_SELECTOR = 'button, a, input[type="checkbox"], input[type="radio"], ' +
+      'input[type="submit"], input[type="button"], [role="button"], [role="checkbox"], ' +
+      '[role="tab"], [role="menuitem"], summary';
+  const APPLY_FLOW_TEXT_INPUT_TYPES = new Set(['text', 'email', 'tel', 'number', 'url', 'search', 'password', undefined, '']);
+
+  function reportRecordedStep(action, el, recordedValue) {
+    chrome.runtime.sendMessage({
+      type: 'APPLY_FLOW_RECORDED_STEP',
+      action,
+      selectorPrimary: computeXPath(el),
+      recordedValue: recordedValue == null ? undefined : recordedValue
+    });
+  }
+
+  function handleApplyFlowClick(e) {
+    if (!applyFlowRecordingActive) return;
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    const el = path.find(n => n instanceof HTMLElement && n.matches && n.matches(APPLY_FLOW_CLICK_SELECTOR)) || (e.target instanceof HTMLElement ? e.target.closest(APPLY_FLOW_CLICK_SELECTOR) : null);
+    if (!el) return;
+    reportRecordedStep('CLICK', el);
+  }
+
+  function handleApplyFlowChange(e) {
+    if (!applyFlowRecordingActive) return;
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    const el = path.find(n => n instanceof HTMLElement && (n instanceof HTMLInputElement || n instanceof HTMLSelectElement || n instanceof HTMLTextAreaElement)) || (e.target instanceof HTMLElement ? e.target : null);
+    if (!(el instanceof HTMLElement)) return;
+    if (el instanceof HTMLInputElement && el.type === 'file') {
+      reportRecordedStep('UPLOAD_FILE', el);
+      return;
+    }
+    if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
+      // Already recorded as a CLICK by handleApplyFlowClick — el.click() replays a toggle correctly,
+      // there's no separate value semantics worth a second step here.
+      return;
+    }
+    if (el instanceof HTMLSelectElement) {
+      reportRecordedStep('TYPE', el, el.value);
+      return;
+    }
+    if ((el instanceof HTMLInputElement && APPLY_FLOW_TEXT_INPUT_TYPES.has(el.type)) || el instanceof HTMLTextAreaElement) {
+      reportRecordedStep('TYPE', el, el.value);
+    }
+  }
+
+  // contenteditable rich-text boxes (some ATS "cover letter" fields) never fire 'change' — 'blur' (with
+  // capture, since blur doesn't bubble) is the only reliable "user is done editing this" signal for them.
+  function handleApplyFlowBlur(e) {
+    if (!applyFlowRecordingActive) return;
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    const el = path.find(n => n instanceof HTMLElement && (n instanceof HTMLInputElement || n instanceof HTMLTextAreaElement || n.isContentEditable)) || (e.target instanceof HTMLElement ? e.target : null);
+    if (!el) return;
+    if (el.isContentEditable) {
+      reportRecordedStep('TYPE', el, (el.innerText || el.textContent || '').trim());
+      return;
+    }
+    if ((el instanceof HTMLInputElement && APPLY_FLOW_TEXT_INPUT_TYPES.has(el.type)) || el instanceof HTMLTextAreaElement) {
+      if (el.value) {
+        reportRecordedStep('TYPE', el, el.value);
+      }
+    }
+  }
+
+  // A real <form> submit is a best-effort "the human just finished" signal for background.js's
+  // auto-finish (see APPLY_FLOW_FORM_SUBMITTED there) — additive to the side panel's own manual
+  // Finish/Cancel buttons, which stay the reliable fallback for SPA forms with no real submit event.
+  function handleApplyFlowSubmit(e) {
+    if (!applyFlowRecordingActive) return;
+    chrome.runtime.sendMessage({ type: 'APPLY_FLOW_FORM_SUBMITTED' });
+  }
+
+  document.addEventListener('click', handleApplyFlowClick, true);
+  document.addEventListener('change', handleApplyFlowChange, true);
+  document.addEventListener('blur', handleApplyFlowBlur, true);
+  document.addEventListener('submit', handleApplyFlowSubmit, true);
+
+  // ---- Replay-failure human takeover: draw attention + detect the human taking over -----------------
+  // Arms the moment a replay failure flags this tab (AWAIT_HUMAN_TAKEOVER, from background.js's
+  // ApplyFlowRun) — a blinking window plus a title prefix, until the first real sign the candidate is
+  // looking at this tab, at which point background.js is told once and auto-arms the recorder above from
+  // the broken step onward (see APPLY_FLOW_HUMAN_TOOK_OVER there).
+  let applyFlowOriginalTitle = null;
+
+  function restoreApplyFlowTitle() {
+    if (applyFlowOriginalTitle != null) {
+      document.title = applyFlowOriginalTitle;
+      applyFlowOriginalTitle = null;
+    }
+  }
+
+  function handleApplyFlowHumanActivity() {
+    document.removeEventListener('focus', handleApplyFlowHumanActivity, true);
+    document.removeEventListener('pointerdown', handleApplyFlowHumanActivity, true);
+    document.removeEventListener('keydown', handleApplyFlowHumanActivity, true);
+    restoreApplyFlowTitle();
+    chrome.runtime.sendMessage({ type: 'APPLY_FLOW_HUMAN_TOOK_OVER' });
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg.type === 'AWAIT_HUMAN_TAKEOVER') {
+      if (applyFlowOriginalTitle == null) {
+        applyFlowOriginalTitle = document.title;
+        document.title = '🔴 [Needs help] ' + document.title;
+      }
+      document.addEventListener('focus', handleApplyFlowHumanActivity, true);
+      document.addEventListener('pointerdown', handleApplyFlowHumanActivity, true);
+      document.addEventListener('keydown', handleApplyFlowHumanActivity, true);
+      return;
+    }
+    if (msg.type === 'SET_APPLY_FLOW_RECORDING') {
+      applyFlowRecordingActive = !!msg.active;
+      restoreApplyFlowTitle(); // safety net in case recording got armed without the activity listeners above ever firing
+      return;
+    }
     if (msg.type === 'SET_PICK_MODE') {
       pickModeActive = msg.active;
       document.documentElement.style.cursor = pickModeActive ? 'crosshair' : '';
@@ -1201,18 +1445,22 @@
       return;
     }
     if (msg.type === 'SCRAPE_FACEBOOK_POSTS') {
+      if (!isFacebookPage()) { sendResponse({ posts: [], error: 'not a facebook.com page' }); return; }
       scrapeFacebookPosts(msg.maxAgeHours).then((posts) => sendResponse({ posts }));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'DEBUG_SCRAPE_FACEBOOK_POSTS') {
+      if (!isFacebookPage()) { sendResponse({ error: 'not a facebook.com page', url: location.href }); return; }
       debugScrapeFacebookPosts().then(sendResponse);
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'SCRAPE_FACEBOOK_GROUP_LIST') {
+      if (!isFacebookPage()) { sendResponse({ groups: [], error: 'not a facebook.com page' }); return; }
       sendResponse({ groups: scrapeFacebookGroupList() });
       return;
     }
     if (msg.type === 'FACEBOOK_SCROLL_LOAD_MORE') {
+      if (!isFacebookPage()) { sendResponse({ done: false, error: 'not a facebook.com page' }); return; }
       scrollToLoadMorePosts(msg.rounds).then(() => sendResponse({ done: true }));
       return true; // async — keep the message channel open for the sendResponse above
     }
@@ -1249,11 +1497,27 @@
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'AGENT_READ_PAGE') {
+      if (window !== window.top) {
+        const page = readAgentPage();
+        if (page && page.elements && page.elements.length > 2) {
+          sendResponse(page);
+        }
+        return;
+      }
       sendResponse(readAgentPage());
       return;
     }
     if (msg.type === 'AGENT_EXECUTE_ACTION') {
-      sendResponse(executeAgentAction(msg.action));
+      executeAgentAction(msg.action).then((res) => {
+        if (!res.ok && window !== window.top) {
+          return; // Let top frame or matching frame answer
+        }
+        sendResponse(res);
+      });
+      return true; // async
+    }
+    if (msg.type === 'APPLY_FLOW_CHECK_SUBMISSION') {
+      sendResponse(checkApplySubmissionState());
       return;
     }
     // Batched apply for the "Flow" auto-apply button (see background.js): background.js resolves
@@ -1282,6 +1546,25 @@
   // checkbox below relays VACANCY_SELECTED, so the page never needs to know the extension exists.
   document.addEventListener('job-searcher-flow-start', (e) => {
     chrome.runtime.sendMessage({ type: 'FLOW_START', jobId: e.detail.jobId, url: e.detail.url });
+  });
+
+  // "Record"/"Repair" button (vacancies.html only) — same page-never-needs-to-know-the-extension-exists
+  // bridge, for starting a manual (user-driven) apply-flow recording session on this vacancy instead.
+  // resumeFromStepIndex (set only by the "Repair" variant, for a BROKEN platform) is forwarded as-is.
+  document.addEventListener('job-searcher-apply-flow-record-start', (e) => {
+    chrome.runtime.sendMessage({
+      type: 'APPLY_FLOW_RECORD_START', jobId: e.detail.jobId, url: e.detail.url,
+      resumeFromStepIndex: e.detail.resumeFromStepIndex
+    });
+  });
+
+  // Relayed from background.js once a recording session started via the button above finishes and
+  // saves successfully (see background.js's recordOriginPageTabs) — lets main.js refresh the table so
+  // every vacancy on the (re)recorded platform picks up its updated Ready/Needs Repair badge live.
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg.type === 'APPLY_FLOW_RECORDING_FINISHED_FOR_PAGE') {
+      document.dispatchEvent(new CustomEvent('job-searcher-apply-flow-record-finished'));
+    }
   });
 
   // Vacancies list "id" column checkbox: checking it sends the vacancy's jobId to the side panel

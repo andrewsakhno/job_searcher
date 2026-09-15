@@ -255,6 +255,47 @@ th .col-filter-btn.active { color: #ffc107; }
 .vector-match-btn.score-green { background: #198754; }
 .vector-match-btn.score-yellow { background: #ffc107; color: #212529; }
 .vector-match-btn.score-red { background: #dc3545; }
+.record-flow-btn-no-flow {
+    background-color: red;
+    border-color: red;
+    color: black;
+}
+.record-flow-btn-no-flow:hover {
+    background-color: #cc0000;
+    border-color: #cc0000;
+    color: black;
+}
+/* Apply-flow readiness badges — sit next to the Flow/Record buttons so it's obvious at a glance
+   whether one-click auto-apply is available (ACTIVE), needs a repair recording (BROKEN), or has
+   never been recorded (neither badge shown, plain "Record" button below). */
+.flow-ready-badge {
+    background-color: #198754;
+    color: #fff;
+    font-size: 0.7rem;
+    align-self: center;
+    cursor: default;
+}
+.flow-broken-badge {
+    background-color: #fd7e14;
+    color: #212529;
+    font-size: 0.7rem;
+    align-self: center;
+    cursor: default;
+}
+.flow-btn-ready {
+    box-shadow: 0 0 0 2px #198754 inset;
+    font-weight: 600;
+}
+.record-flow-btn-broken {
+    background-color: #fd7e14;
+    border-color: #fd7e14;
+    color: #212529;
+}
+.record-flow-btn-broken:hover {
+    background-color: #e8590c;
+    border-color: #e8590c;
+    color: #212529;
+}
 .deviation-btn {
     font-size: 0.85rem;
     padding: 2px 6px;

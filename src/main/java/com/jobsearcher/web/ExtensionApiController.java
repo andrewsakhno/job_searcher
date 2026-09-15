@@ -1,9 +1,12 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.manager.AppliedVacancyManager;
+import com.jobsearcher.manager.ApplyFlowManager;
 import com.jobsearcher.manager.BrowserAgentLogManager;
 import com.jobsearcher.manager.ExtensionFieldSelectorManager;
 import com.jobsearcher.manager.ExtensionSiteManager;
 import com.jobsearcher.manager.FacebookPostManager;
+import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.manager.LinkedinBotLogManager;
 import com.jobsearcher.manager.LinkedinChatAttachmentManager;
@@ -12,6 +15,8 @@ import com.jobsearcher.manager.LinkedinContactClassificationManager;
 import com.jobsearcher.manager.LinkedinManagedContactManager;
 import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.manager.MarkupManager;
+import com.jobsearcher.model.ApplyFlow;
+import com.jobsearcher.model.ApplyFlowStepAction;
 import com.jobsearcher.model.BrowserAgentLog;
 import com.jobsearcher.model.ChatControlCommand;
 import com.jobsearcher.model.ExtensionFieldSelector;
@@ -24,9 +29,12 @@ import com.jobsearcher.model.LinkedinChatMessage;
 import com.jobsearcher.model.LinkedinContactClassification;
 import com.jobsearcher.model.LinkedinManagedContact;
 import com.jobsearcher.model.LinkedinMessageStatus;
+import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.LinkedinReadyDraft;
 import com.jobsearcher.model.Markup;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jobsearcher.service.ApplyFlowBridgeService;
+import com.jobsearcher.service.AtsPlatformDetector;
 import com.jobsearcher.service.BrowserAgentService;
 import com.jobsearcher.service.ChatControlBridgeService;
 import com.jobsearcher.service.ExtensionDataService;
@@ -52,9 +60,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -100,6 +110,11 @@ public class ExtensionApiController {
     private final FacebookPostManager facebookPostManager;
     private final FacebookPostRelevanceService facebookPostRelevanceService;
     private final FacebookPostSummaryService facebookPostSummaryService;
+    private final ApplyFlowBridgeService applyFlowBridgeService;
+    private final ApplyFlowManager applyFlowManager;
+    private final AtsPlatformDetector atsPlatformDetector;
+    private final JobPostingManager jobPostingManager;
+    private final AppliedVacancyManager appliedVacancyManager;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public ExtensionApiController(ExtensionDataService extensionDataService,
@@ -125,7 +140,12 @@ public class ExtensionApiController {
                                    LinkedinChatSendService chatSendService,
                                    FacebookPostManager facebookPostManager,
                                    FacebookPostRelevanceService facebookPostRelevanceService,
-                                   FacebookPostSummaryService facebookPostSummaryService) {
+                                   FacebookPostSummaryService facebookPostSummaryService,
+                                   ApplyFlowBridgeService applyFlowBridgeService,
+                                   ApplyFlowManager applyFlowManager,
+                                   AtsPlatformDetector atsPlatformDetector,
+                                   JobPostingManager jobPostingManager,
+                                   AppliedVacancyManager appliedVacancyManager) {
         this.extensionDataService = extensionDataService;
         this.selectorManager = selectorManager;
         this.siteManager = siteManager;
@@ -150,6 +170,203 @@ public class ExtensionApiController {
         this.facebookPostManager = facebookPostManager;
         this.facebookPostRelevanceService = facebookPostRelevanceService;
         this.facebookPostSummaryService = facebookPostSummaryService;
+        this.applyFlowBridgeService = applyFlowBridgeService;
+        this.applyFlowManager = applyFlowManager;
+        this.atsPlatformDetector = atsPlatformDetector;
+        this.jobPostingManager = jobPostingManager;
+        this.appliedVacancyManager = appliedVacancyManager;
+    }
+
+    /** Single source of truth for the ATS host-suffix table (AtsPlatformDetector) — background.js's batch runner asks here instead of keeping its own copy, so the two can never drift. */
+    @GetMapping("/api/extension/apply-flow/platform-key")
+    public Map<String, String> applyFlowPlatformKey(@RequestParam String host) {
+        return Map.of("platformKey", atsPlatformDetector.resolvePlatformKey(host));
+    }
+
+    public record ApplyFlowView(String platformKey, String domain, String status, int version,
+                                 Integer brokenStepIndex, boolean variant, List<com.jobsearcher.model.ApplyFlowStep> steps) {}
+
+    /**
+     * Read side for {@code background.js}'s {@code ApplyFlowRun} replay engine — deliberately plain
+     * REST rather than the apply-flow MCP bridge above: replaying a flow is a pure DB read plus direct
+     * {@code AGENT_EXECUTE_ACTION} messages the batch runner already sends itself, with no MCP client or
+     * external model in the loop, so there's nothing here for the bridge's claim/SSE dance to add.
+     *
+     * <p>{@code domain} (the page's actual landing host) is optional for backward compatibility but
+     * should always be passed once known — it's the "signature" {@link ApplyFlowManager#findByPlatformKeyAndDomain}
+     * uses to pick a matching {@code ApplyFlowVariant} over the platform's default flow.
+     */
+    @GetMapping("/api/extension/apply-flow")
+    public ResponseEntity<ApplyFlowView> getApplyFlow(@RequestParam String platformKey,
+                                                        @RequestParam(required = false) String domain) {
+        ApplyFlowManager.ResolvedFlow flow = applyFlowManager.findByPlatformKeyAndDomain(platformKey, domain).orElse(null);
+        if (flow == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok(new ApplyFlowView(flow.platformKey(), flow.domain(), flow.status().name(),
+                flow.version(), flow.brokenStepIndex(), flow.variant(), applyFlowManager.deserializeSteps(flow.stepsJson())));
+    }
+
+    /** The replay engine's own failure report: a step's selector no longer resolves, so this platform's flow needs a repair recording session before the batch runner will try it again. */
+    @PatchMapping("/api/extension/apply-flow/broken")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void markApplyFlowBroken(@RequestParam String platformKey, @RequestParam int stepIndex,
+                                     @RequestParam(required = false) String domain) {
+        applyFlowManager.markBroken(platformKey, domain, stepIndex);
+    }
+
+    /** The replay engine's own success report — bumps lastUsedAt for visibility, nothing branches on it yet. */
+    @PatchMapping("/api/extension/apply-flow/touched")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void touchApplyFlow(@RequestParam String platformKey, @RequestParam(required = false) String domain) {
+        applyFlowManager.touchUsed(platformKey, domain);
+    }
+
+    // ---- Manual (user-driven) apply-flow recording -------------------------------------------------
+    // Called directly by background.js while a human fills out a real application form themselves —
+    // content.js's passive DOM recorder reports each observed action here. Deliberately plain REST, no
+    // MCP bridge involved: unlike the apply_flow_* MCP tools below, no external model is ever in this
+    // loop. Persists into the exact same ApplyFlow/ApplyFlowManager the MCP-driven recording path uses,
+    // so replay (ApplyFlowRun) and repair don't need to know which path recorded a given flow.
+
+    public record ApplyFlowRecordStartRequest(Long tabId, String jobId, String host, Integer resumeFromStepIndex) {}
+
+    @PostMapping("/api/extension/apply-flow/record/start")
+    public ResponseEntity<Map<String, Object>> startApplyFlowRecording(@RequestBody ApplyFlowRecordStartRequest request) {
+        String platformKey = atsPlatformDetector.resolvePlatformKey(request.host());
+        applyFlowManager.openSession(request.tabId(), request.jobId(), platformKey, request.host());
+        applyFlowManager.startRecording(request.tabId(), request.resumeFromStepIndex());
+        Map<String, Object> existingFlowView = applyFlowManager.findByPlatformKey(platformKey)
+                .<Map<String, Object>>map(flow -> Map.of(
+                        "status", flow.getStatus().name(),
+                        "stepCount", applyFlowManager.deserializeSteps(flow.getStepsJson()).size(),
+                        "brokenStepIndex", flow.getBrokenStepIndex() == null ? -1 : flow.getBrokenStepIndex()))
+                .orElse(null);
+        Map<String, Object> result = new HashMap<>();
+        result.put("platformKey", platformKey);
+        result.put("domain", request.host());
+        result.put("existingFlow", existingFlowView);
+        return ResponseEntity.ok(result);
+    }
+
+    public record ApplyFlowRecordTransferRequest(Long oldTabId, Long newTabId) {}
+
+    /** Called when the recording tab spawns a new tab (e.g. "Apply" opens the ATS's form via target="_blank") so the session — and everything typed afterward — keeps being captured. */
+    @PostMapping("/api/extension/apply-flow/record/transfer")
+    public ResponseEntity<Map<String, Object>> transferApplyFlowRecording(@RequestBody ApplyFlowRecordTransferRequest request) {
+        applyFlowManager.transferSession(request.oldTabId(), request.newTabId());
+        return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    public record ApplyFlowRecordStepRequest(Long tabId, String action, String selectorPrimary, String recordedValue) {}
+
+    /** action is an {@link ApplyFlowStepAction} name — content.js only ever sends CLICK/TYPE/UPLOAD_FILE, never NAVIGATE/WAIT (those are MCP-driven-recording-only). */
+    @PostMapping("/api/extension/apply-flow/record/step")
+    public ResponseEntity<Map<String, Object>> recordApplyFlowStep(@RequestBody ApplyFlowRecordStepRequest request) {
+        ApplyFlowStepAction action;
+        try {
+            action = ApplyFlowStepAction.valueOf(request.action());
+        } catch (IllegalArgumentException | NullPointerException e) {
+            return ResponseEntity.badRequest().build();
+        }
+        applyFlowManager.appendRecordedStep(request.tabId(), action, request.selectorPrimary(), request.recordedValue());
+        ApplyFlowManager.RecordingSession session = applyFlowManager.getSession(request.tabId());
+        return ResponseEntity.ok(Map.of("stepCount", session == null ? 0 : session.draftSteps.size()));
+    }
+
+    /**
+     * {@code finalUrl} (the tab's URL when recording finished, if known) decides repair-vs-variant in
+     * {@link ApplyFlowManager#finishRecording} — see that method's javadoc. {@code jobId}/{@code
+     * markAppliedOnFinish} are set only by the human-takeover path (a replay failure that auto-armed this
+     * recording session, see {@code background.js}'s {@code ApplyFlowRun}): when {@code true} and the
+     * recording succeeded, this vacancy is marked applied exactly like a successful {@code REPLAY_FLOW}
+     * would have, via the same {@link #markJobApplied} helper {@link #completeApplyFlowCommand} uses —
+     * the ordinary candidate-triggered "Record"/"Repair" button flow never sets this, since recording a
+     * flow there doesn't itself mean the candidate finished applying to that specific vacancy.
+     */
+    public record ApplyFlowRecordFinishRequest(Long tabId, boolean success, String finalUrl,
+                                                 String jobId, boolean markAppliedOnFinish) {}
+
+    @PostMapping("/api/extension/apply-flow/record/finish")
+    public ResponseEntity<Map<String, Object>> finishApplyFlowRecording(@RequestBody ApplyFlowRecordFinishRequest request) {
+        boolean ok = applyFlowManager.finishRecording(request.tabId(), request.success(), request.finalUrl());
+        if (ok && request.success() && request.markAppliedOnFinish() && request.jobId() != null) {
+            markJobApplied(request.jobId());
+        }
+        return ResponseEntity.ok(Map.of("ok", ok));
+    }
+
+    // ---- Apply-flow bridge (apply_flow_* MCP tools -> side panel) ----------------------------------
+    // Structural twin of the chat-control endpoints above (see ChatControlBridgeService), routed by
+    // tabId instead of a LinkedIn threadId — see ApplyFlowCommand's javadoc for why.
+
+    @GetMapping(path = "/api/extension/apply-flow/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter applyFlowStream() {
+        return applyFlowBridgeService.subscribe();
+    }
+
+    @GetMapping("/api/extension/apply-flow/pending")
+    public ResponseEntity<List<Map<String, Object>>> pendingApplyFlowCommands() {
+        List<Map<String, Object>> views = applyFlowBridgeService.pendingCatchup().stream()
+                .map(c -> {
+                    Map<String, Object> view = new HashMap<>();
+                    view.put("id", c.getId());
+                    view.put("type", c.getType());
+                    view.put("tabId", c.getTabId());
+                    try {
+                        view.put("payload", objectMapper.readValue(c.getPayloadJson(), Map.class));
+                    } catch (Exception e) {
+                        view.put("payload", Map.of());
+                    }
+                    return view;
+                })
+                .toList();
+        return ResponseEntity.ok(views);
+    }
+
+    @PostMapping("/api/extension/apply-flow/claim/{id}")
+    public ResponseEntity<Void> claimApplyFlowCommand(@PathVariable Long id) {
+        return applyFlowBridgeService.claim(id)
+                ? ResponseEntity.noContent().build()
+                : ResponseEntity.status(HttpStatus.CONFLICT).build();
+    }
+
+    /**
+     * Reports an apply-flow command's result back, completing the MCP tool call blocked on {@link
+     * ApplyFlowBridgeService#dispatchAndWait}. A REPLAY_FLOW command's own successful result (the only
+     * command type that ever carries {@code jobId}) additionally drives the vacancy's own state forward
+     * here, server-side, so an external MCP client driving {@code apply_flow_execute_marked} never needs
+     * a second round-trip: {@code marked=false}/{@code appliedAt=now} on {@link JobPosting} (mirroring
+     * {@code JobApiController#applyJob}), plus {@link ApplyFlowManager#touchUsed} on the platform's flow.
+     */
+    @PostMapping("/api/extension/apply-flow/result/{id}")
+    public ResponseEntity<Void> completeApplyFlowCommand(@PathVariable Long id, @RequestBody Map<String, Object> result) {
+        boolean error = Boolean.TRUE.equals(result.get("error")) || result.get("errorMessage") != null;
+        boolean completed = applyFlowBridgeService.complete(id, result, error);
+        if (completed && !error && Boolean.TRUE.equals(result.get("ok")) && result.get("jobId") instanceof String jobId) {
+            markJobApplied(jobId);
+            if (result.get("platformKey") instanceof String platformKey) {
+                applyFlowManager.touchUsed(platformKey, result.get("domain") instanceof String d ? d : null);
+            }
+        }
+        return completed ? ResponseEntity.noContent().build() : ResponseEntity.notFound().build();
+    }
+
+    /**
+     * Marks one vacancy applied+unmarked the same way a successful auto-apply always has ({@code
+     * marked=false}, {@code appliedAt=now}, mirroring {@code JobApiController#applyJob}) — shared by
+     * both places auto-apply can finish successfully: a clean {@code REPLAY_FLOW} ({@link
+     * #completeApplyFlowCommand}) and a human-takeover recording that resolved a broken one ({@link
+     * #finishApplyFlowRecording}).
+     */
+    private void markJobApplied(String jobId) {
+        jobPostingManager.findByJobId(jobId).ifPresent(job -> {
+            job.setMarked(false);
+            job.setAppliedAt(LocalDateTime.now());
+            job.setLastModifiedAt(LocalDateTime.now());
+            jobPostingManager.save(job);
+            appliedVacancyManager.recordApplication(job);
+        });
     }
 
     public record MarkupFieldView(String xpath, String label, String value) {}

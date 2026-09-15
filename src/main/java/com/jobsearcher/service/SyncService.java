@@ -261,17 +261,24 @@ public class SyncService {
     }
 
     private void applyFilterChanges(List<FilterEntryDto> adds, List<FilterEntryDto> removes) {
+        boolean changed = false;
         if (removes != null) {
             for (FilterEntryDto r : removes) {
                 filterStateManager.deleteByNameAndValue(r.getFilterType(), r.getValue());
+                changed = true;
             }
         }
         if (adds != null) {
             for (FilterEntryDto a : adds) {
                 filterStateManager.addOrUpdateEntry(
                     a.getFilterType(), a.getValue(), a.isPreferred(), parseDateTime(a.getAddedAt()));
+                changed = true;
             }
         }
+        // buildFilterEntries() below reads back via a raw JdbcTemplate query, which won't see these
+        // writes until flushed — without this, a filter Android just asked to delete gets echoed
+        // straight back in this same response and silently revived on the device.
+        if (changed) filterStateManager.flush();
     }
 
     private void applyNoteChanges(List<NoteDto> upserts, List<Long> deletes) {

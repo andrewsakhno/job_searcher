@@ -1762,13 +1762,24 @@ function waitForFacebookTabLoad(tabId, timeoutMs = 20000) {
   });
 }
 
-/** chrome.tabs.update's target reaching status:'complete' doesn't guarantee content.js has finished injecting and registered its onMessage listener yet, especially on a page as script-heavy as Facebook — a message sent right after can fail with "Could not establish connection. Receiving end does not exist." (observed live while debugging this). Retries a few times with a short wait rather than treating that as "0 posts", which would otherwise silently drop a whole group's worth of real content. Resolves to null (not a throw) only once every attempt has failed. */
-function sendTabMessageWithRetry(tabId, message, retries = 3, delayMs = 1000) {
+/** chrome.tabs.update's target reaching status:'complete' doesn't guarantee content.js has finished injecting and registered its onMessage listener yet, especially on a page as script-heavy as Facebook — a message sent right after can fail with "Could not establish connection. Receiving end does not exist." (observed live while debugging this). Retries a few times with a short wait rather than treating that as "0 posts", which would otherwise silently drop a whole group's worth of real content. Resolves to null (not a throw) only once every attempt has failed.
+ *
+ * `frameId`, when given, targets one specific frame instead of chrome.tabs.sendMessage's default
+ * broadcast-to-every-frame behavior — needed since manifest.json's `all_frames: true` (added for an
+ * unrelated ApplyFlow/SmartRecruiters iframe bug) means a Facebook tab's own ad/chat iframes each run
+ * their own content.js instance too, and Chrome resolves a frameId-less send with whichever frame's
+ * sendResponse lands first. A trivial iframe answering `{groups: []}`/`{posts: []}` near-instantly can
+ * silently beat the real top-frame content.js still mid-querySelectorAll on a large Facebook DOM,
+ * making a scrape look like it found nothing even though the real page has plenty. Facebook itself never
+ * renders group/post content inside a sub-frame, so frameId 0 (the top frame) is always the right target
+ * for those message types. */
+function sendTabMessageWithRetry(tabId, message, retries = 3, delayMs = 1000, frameId) {
+  const options = frameId === undefined ? undefined : { frameId };
   return new Promise((resolve) => {
     let attempt = 0;
     const tryOnce = () => {
       attempt++;
-      chrome.tabs.sendMessage(tabId, message).then(resolve).catch(() => {
+      chrome.tabs.sendMessage(tabId, message, options).then(resolve).catch(() => {
         if (attempt >= retries) { resolve(null); return; }
         setTimeout(tryOnce, delayMs);
       });
@@ -1789,6 +1800,486 @@ async function fetchExcludedFacebookGroupNames() {
   }
 }
 
+// ---- ApplyFlow replay engine ---------------------------------------------------------------------
+// Deterministic replay of a recorded ApplyFlow (see ApplyFlowManager/ExtensionMcpConfig's apply_flow_*
+// MCP tools, which record/repair a flow via an external model driving the same AGENT_EXECUTE_ACTION
+// primitive this replay uses) against one marked vacancy — no LLM/model call anywhere on this path.
+// One ApplyFlowRun per jobId, run one at a time via the REPLAY_FLOW command handler below — each
+// dispatch from apply_flow_execute_marked (ExtensionMcpConfig) is awaited sequentially server-side, so
+// only one run is ever in flight, since a run needs the tab to itself.
+
+const ApplyFlowRunState = Object.freeze({
+  LOADING: 'LOADING',
+  RUNNING: 'RUNNING',
+  DONE: 'DONE',
+  ERROR: 'ERROR',
+  // No flow recorded yet for this vacancy's ATS platform — recording only ever happens through an
+  // external model via the apply_flow_* MCP tools, never automatically from this batch.
+  SITE_UNKNOWN: 'SITE_UNKNOWN',
+  // A step's selector no longer resolves — the platform's ApplyFlow is now BROKEN server-side and
+  // needs a repair recording session (apply_flow_start_recording with resumeFromStepIndex) before
+  // this or any other vacancy on the same platform will replay again.
+  NEEDS_REPAIR: 'NEEDS_REPAIR',
+  // Every recorded step executed, but a blocking captcha (DataDome/Turnstile/hCaptcha/reCAPTCHA) is
+  // present on the page afterwards — the click that "succeeded" almost certainly didn't submit
+  // anything. Never marks applied; hands off to a human exactly like NEEDS_REPAIR does, but doesn't
+  // mark the platform's flow BROKEN since the recording itself isn't at fault.
+  CAPTCHA_BLOCKED: 'CAPTCHA_BLOCKED',
+  // Every recorded step executed and no captcha was found, but neither the URL nor the page text
+  // matched any known success confirmation — this is the false-positive gap a clickable "Submit"
+  // element doesn't actually prove: it may have failed silent client-side validation. Treated the
+  // same as CAPTCHA_BLOCKED: hand off to a human rather than trust the click alone.
+  UNCONFIRMED: 'UNCONFIRMED'
+});
+
+// Mirrors content.js's own copy (used there for the URL it doesn't have) — kept in sync by inspection.
+const APPLY_FLOW_SUCCESS_URL_RE = /\/(success|thank-?you|confirmation|applied)(\/|$|[?#])|[?&]step=success/i;
+
+const APPLY_FLOW_SERVER_STATUS_BY_STATE = Object.freeze({
+  [ApplyFlowRunState.LOADING]: 'IN_PROGRESS',
+  [ApplyFlowRunState.RUNNING]: 'IN_PROGRESS',
+  [ApplyFlowRunState.DONE]: 'DONE',
+  [ApplyFlowRunState.ERROR]: 'ERROR',
+  [ApplyFlowRunState.SITE_UNKNOWN]: 'SITE_UNKNOWN',
+  [ApplyFlowRunState.NEEDS_REPAIR]: 'NEEDS_REPAIR',
+  [ApplyFlowRunState.CAPTCHA_BLOCKED]: 'CAPTCHA_BLOCKED',
+  [ApplyFlowRunState.UNCONFIRMED]: 'UNCONFIRMED'
+});
+
+/** JS action-type string (content.js#executeAgentAction) for each recorded ApplyFlowStep.action — server-side mirror is ExtensionMcpConfig#stepActionFor, kept in sync by inspection since the two sides never call into each other. */
+const APPLY_FLOW_JS_ACTION_TYPE = Object.freeze({
+  NAVIGATE: 'navigate',
+  CLICK: 'click',
+  TYPE: 'type',
+  UPLOAD_FILE: 'uploadFile',
+  WAIT: 'wait'
+});
+
+class ApplyFlowRun extends RunFSM {
+  constructor(jobId, url) {
+    super(ApplyFlowRunState.LOADING, ApplyFlowRunState.ERROR);
+    this.jobId = jobId;
+    this.url = url;
+    this.tabId = null;
+  }
+
+  async onStateChange(state) {
+    await fetch(`${API_BASE}/api/jobs/flow/status?jobId=${encodeURIComponent(this.jobId)}&status=${encodeURIComponent(APPLY_FLOW_SERVER_STATUS_BY_STATE[state])}`,
+        { method: 'PATCH' }).catch(() => {});
+  }
+
+  async fail(error) {
+    await super.fail(error, `ApplyFlow ${this.jobId}`);
+  }
+
+  async closeTab() {
+    if (this.tabId != null) {
+      await chrome.tabs.remove(this.tabId).catch(() => {});
+    }
+  }
+
+  /** Blocks until the human resolves the takeover (see beginApplyFlowHumanTakeover/takeoverWaiters), then
+   * folds the real outcome back into this run's own terminal state — a successful hand-off becomes DONE
+   * so apply_flow_execute_marked reports this vacancy as APPLIED rather than NEEDS_REPAIR/UNCONFIRMED,
+   * matching what the backend already recorded via markJobApplied. */
+  async awaitTakeover(stepIndex) {
+    const outcome = await beginApplyFlowHumanTakeover(this.tabId, this.jobId, stepIndex);
+    if (outcome && outcome.applied) {
+      await this.setState(ApplyFlowRunState.DONE);
+    }
+  }
+
+  async reportBroken(platformKey, domain, stepIndex) {
+    await fetch(`${API_BASE}/api/extension/apply-flow/broken?platformKey=${encodeURIComponent(platformKey)}&domain=${encodeURIComponent(domain)}&stepIndex=${stepIndex}`,
+        { method: 'PATCH' }).catch(() => {});
+  }
+
+  /** Resolves one step's value: the generated CV PDF for dataKey 'cv.pdf', this vacancy's own data block for any other dataKey, staticValue verbatim, or nothing for a plain click/wait/navigate. Mirrors ExtensionMcpConfig#applyFlowExecuteStepTool's server-side resolution — kept here too since replay never goes through that MCP tool. */
+  async resolveStepValue(step, blocks) {
+    if (step.dataKey === 'cv.pdf') {
+      const url = this.jobId
+        ? `${API_BASE}/cv-generate/pdf?jobId=${encodeURIComponent(this.jobId)}`
+        : `${API_BASE}/cv-generate/pdf`;
+      let pdfRes = await fetch(url);
+      if (!pdfRes.ok && this.jobId) {
+        pdfRes = await fetch(`${API_BASE}/cv-generate/pdf`);
+      }
+      if (!pdfRes.ok) return { error: 'no generated CV for this vacancy yet' };
+      const buffer = await pdfRes.arrayBuffer();
+      return { value: { base64: arrayBufferToBase64(buffer), filename: 'Andrei_Sakhno_CV.pdf', mime: 'application/pdf' } };
+    }
+    if (step.dataKey) {
+      const block = blocks.find((b) => b.key === step.dataKey);
+      if (!block) return { error: `unknown dataKey '${step.dataKey}'` };
+      return { value: block.value };
+    }
+    if (step.staticValue != null) return { value: step.staticValue };
+    return { value: undefined };
+  }
+
+  async run() {
+    try {
+      // Active + focused, not backgrounded: the candidate must be able to see and take over the vacancy
+      // currently being processed at any moment, not just once something goes wrong.
+      const tab = await chrome.tabs.create({ url: this.url, active: true });
+      this.tabId = tab.id;
+      if (tab.windowId != null) {
+        chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      }
+      await waitForFacebookTabLoad(this.tabId); // generic tab-load wait despite the name — see its own comment
+      await new Promise((r) => setTimeout(r, 2000)); // SPA hydration wait
+      const finalTab = await chrome.tabs.get(this.tabId).catch(() => null);
+      const finalUrl = (finalTab && finalTab.url) || this.url;
+      const host = new URL(finalUrl).hostname;
+      const keyRes = await fetch(`${API_BASE}/api/extension/apply-flow/platform-key?host=${encodeURIComponent(host)}`);
+      const platformKey = keyRes.ok ? (await keyRes.json()).platformKey : host;
+
+      this.platformKey = platformKey;
+      this.domain = host;
+      const flowRes = await fetch(`${API_BASE}/api/extension/apply-flow?platformKey=${encodeURIComponent(platformKey)}&domain=${encodeURIComponent(host)}`);
+      if (!flowRes.ok) {
+        await this.setState(ApplyFlowRunState.SITE_UNKNOWN);
+        await this.closeTab();
+        return;
+      }
+      const flow = await flowRes.json();
+      if (flow.status === 'BROKEN') {
+        // Already known broken going into this run (e.g. a previous vacancy on this same platform already
+        // failed and is awaiting a human) — don't open an interactive takeover for every single marked
+        // vacancy on the platform, just report and move on. A human resolves it once via the takeover
+        // triggered by whichever run hits the failure live, or via apply_flow_list_broken/repair.
+        await this.setState(ApplyFlowRunState.NEEDS_REPAIR);
+        await this.closeTab();
+        return;
+      }
+
+      const vacancyRes = await fetch(`${API_BASE}/api/extension/vacancy-data?jobId=${encodeURIComponent(this.jobId)}`);
+      const blocks = vacancyRes.ok ? (await vacancyRes.json()).blocks || [] : [];
+
+      await this.setState(ApplyFlowRunState.RUNNING);
+      for (let i = 0; i < flow.steps.length; i++) {
+        const step = flow.steps[i];
+        const resolved = await this.resolveStepValue(step, blocks);
+        if (resolved.error) {
+          await this.reportBroken(platformKey, host, i);
+          await this.setState(ApplyFlowRunState.NEEDS_REPAIR);
+          await this.awaitTakeover(i);
+          return;
+        }
+        const action = { type: APPLY_FLOW_JS_ACTION_TYPE[step.action], selector: step.selectorPrimary, value: resolved.value };
+        const res = await sendTabMessageWithRetry(this.tabId, { type: 'AGENT_EXECUTE_ACTION', action });
+        if (!res || !res.ok) {
+          await this.reportBroken(platformKey, host, i);
+          await this.setState(ApplyFlowRunState.NEEDS_REPAIR);
+          await this.awaitTakeover(i);
+          return;
+        }
+      }
+      // Every step ran, but a clickable "Submit" doesn't prove the ATS accepted the application (silent
+      // validation error, captcha block) — verify before marking this vacancy applied. See
+      // content.js#checkApplySubmissionState and ARCHITECTURE.md "Submission verification".
+      await new Promise((r) => setTimeout(r, 1500)); // let the post-submit page settle
+      const submitTab = await chrome.tabs.get(this.tabId).catch(() => null);
+      const submitUrl = (submitTab && submitTab.url) || finalUrl;
+      const urlConfirmed = APPLY_FLOW_SUCCESS_URL_RE.test(submitUrl);
+      const domCheck = await sendTabMessageWithRetry(this.tabId, { type: 'APPLY_FLOW_CHECK_SUBMISSION' });
+
+      if (domCheck && domCheck.captcha) {
+        await this.setState(ApplyFlowRunState.CAPTCHA_BLOCKED);
+        await this.awaitTakeover(flow.steps.length);
+        return;
+      }
+      if (!urlConfirmed && !(domCheck && domCheck.confirmed)) {
+        await this.setState(ApplyFlowRunState.UNCONFIRMED);
+        await this.awaitTakeover(flow.steps.length);
+        return;
+      }
+
+      await fetch(`${API_BASE}/api/extension/apply-flow/touched?platformKey=${encodeURIComponent(platformKey)}&domain=${encodeURIComponent(host)}`, { method: 'PATCH' }).catch(() => {});
+      await this.setState(ApplyFlowRunState.DONE);
+    } catch (e) {
+      await this.fail(e);
+      await this.closeTab();
+    }
+  }
+}
+
+// ---- MCP-driven auto-apply (REPLAY_FLOW) -----------------------------------------------------------
+// Runs one ApplyFlowRun on demand, dispatched exclusively via the apply-flow command bridge (see
+// sidepanel.js's executeApplyFlowCommand, REPLAY_FLOW branch) as a result of an external model calling
+// the apply_flow_execute_marked MCP tool — there is no candidate-facing button for this any more (see
+// ARCHITECTURE.md: "100% external control"). The side panel owns claiming/completing the command itself;
+// this handler only runs the replay and reports back the outcome it needs to post.
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === 'APPLY_FLOW_REPLAY_ONE') {
+    (async () => {
+      const run = new ApplyFlowRun(msg.jobId, msg.url);
+      await run.run();
+      sendResponse({ ok: run.state === ApplyFlowRunState.DONE, state: run.state, platformKey: run.platformKey });
+    })();
+    return true; // async sendResponse
+  }
+});
+
+// ---- Replay-failure human takeover -------------------------------------------------------------------
+// When ApplyFlowRun hits a step it can't execute, instead of closing the tab and leaving the vacancy
+// stuck until someone manually reopens it via the side panel's "Repair" link, the tab is kept open and
+// visibly flagged — the candidate can just switch to it and keep filling the form by hand. The moment
+// they do, this auto-arms the exact same manual DOM recorder (see "Manual (user-driven) apply-flow
+// recording" below) a candidate-triggered "Record"/"Repair" click already arms, prefilled from the
+// broken step via resumeFromStepIndex — no separate recording mechanism.
+
+// tabId -> {jobId, brokenStepIndex}, from the moment a replay failure flags a tab until either the human
+// takes over (removed, see APPLY_FLOW_HUMAN_TOOK_OVER below) or the tab is closed/navigated away first.
+const pendingHumanTakeovers = new Map();
+// tabId -> jobId, only while a recording session currently running on that tab originated from a
+// takeover above (as opposed to the candidate's own manual "Record" button) — the one thing that decides
+// whether finishing it should also mark the vacancy applied, see APPLY_FLOW_RECORD_FINISH below.
+const takeoverOriginTabs = new Map();
+// tabId -> resolve fn for the Promise beginApplyFlowHumanTakeover hands back. apply_flow_execute_marked
+// processes one vacancy at a time server-side (awaits each REPLAY_FLOW command before dispatching the
+// next) — so ApplyFlowRun.run() must not resolve the moment a takeover *starts*, or the batch would open
+// the next vacancy's tab while this one still sits there waiting on a human. Resolved by whichever event
+// actually ends the takeover: the recorder's Finish/Cancel, or the tab being closed first.
+const takeoverWaiters = new Map();
+
+function resolveTakeoverWaiter(tabId, outcome) {
+  const resolve = takeoverWaiters.get(tabId);
+  if (!resolve) return;
+  takeoverWaiters.delete(tabId);
+  resolve(outcome);
+}
+
+/** Brings the stuck tab to the front (active + focused, not just a taskbar flash) and returns a Promise
+ * that only resolves once the human actually finishes or abandons the takeover — see takeoverWaiters. */
+async function beginApplyFlowHumanTakeover(tabId, jobId, brokenStepIndex) {
+  pendingHumanTakeovers.set(tabId, { jobId, brokenStepIndex });
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) {
+    pendingHumanTakeovers.delete(tabId);
+    return { applied: false };
+  }
+  await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+  if (tab.windowId != null) {
+    chrome.windows.update(tab.windowId, { focused: true, drawAttention: true }).catch(() => {});
+  }
+  chrome.tabs.sendMessage(tabId, { type: 'AWAIT_HUMAN_TAKEOVER' }).catch(() => {});
+  return new Promise((resolve) => { takeoverWaiters.set(tabId, resolve); });
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === 'APPLY_FLOW_HUMAN_TOOK_OVER') {
+    const tabId = sender.tab && sender.tab.id;
+    if (tabId == null) return;
+    const pending = pendingHumanTakeovers.get(tabId);
+    if (!pending) return; // already picked up, or the run moved on (e.g. batch's own timeout) before the human got here
+    pendingHumanTakeovers.delete(tabId);
+    takeoverOriginTabs.set(tabId, pending.jobId);
+    (async () => {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!tab) { takeoverOriginTabs.delete(tabId); return; }
+      await startApplyFlowRecordingSession(tabId, tab.url, pending.jobId, pending.brokenStepIndex);
+    })();
+    return;
+  }
+  if (msg.type === 'APPLY_FLOW_FORM_SUBMITTED') {
+    const tabId = sender.tab && sender.tab.id;
+    if (tabId == null || !recordingTabs.has(tabId)) return;
+    // Best-effort auto-finish signal — give any last click/input a beat to be reported and persisted
+    // before finishing, then finish exactly as if "Finish & Save" had been clicked. The side panel's
+    // manual Finish/Cancel buttons stay available throughout as the reliable fallback for SPA forms that
+    // never fire a real <form> submit event.
+    setTimeout(() => finishApplyFlowRecordingSession(tabId, true), 1500);
+    return;
+  }
+});
+
+// ---- Manual (user-driven) apply-flow recording ------------------------------------------------------
+// Lets a candidate personally click through a real application form once, with content.js's passive DOM
+// recorder (see content.js's "Manual apply-flow recorder" section) reporting each observed action here —
+// the reliable alternative to the apply_flow_* MCP tools above, which depend on an external model
+// correctly deciding every click/type itself. Persists into the exact same ApplyFlow the MCP-driven path
+// uses (POST /api/extension/apply-flow/record/*, plain REST — no MCP bridge, no external model involved),
+// so ApplyFlowRun's replay above doesn't need to know which path recorded a given platform's flow.
+
+// tabId -> {jobId, platformKey}, only while that tab's recording session is live.
+const recordingTabs = new Map();
+// tabId -> {jobId, resumeFromStepIndex}, cleared the moment the freshly opened tab finishes its first
+// load — mirrors pendingTabLoads above (FlowRun's own version of this same "wait for the tab to be ready"
+// race).
+const pendingApplyFlowRecordStarts = new Map();
+// recording tabId -> the vacancies.html tab that clicked "Record"/"Repair" to start it (the button's
+// own sender.tab.id), so a successful finish can tell that page to refresh its Ready/Needs Repair
+// badges live — see APPLY_FLOW_RECORDING_FINISHED_FOR_PAGE below. Absent for MCP/takeover-originated
+// sessions, which have no such page to notify.
+const recordOriginPageTabs = new Map();
+
+async function startApplyFlowRecordingSession(tabId, url, jobId, resumeFromStepIndex) {
+  const host = new URL(url).hostname;
+  let data;
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/apply-flow/record/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tabId, jobId, host, resumeFromStepIndex: resumeFromStepIndex ?? null })
+    });
+    data = res.ok ? await res.json() : null;
+  } catch (e) {
+    data = null;
+  }
+  const platformKey = (data && data.platformKey) || host;
+  recordingTabs.set(tabId, { jobId, platformKey });
+  chrome.tabs.sendMessage(tabId, { type: 'SET_APPLY_FLOW_RECORDING', active: true }).catch(() => {});
+  chrome.runtime.sendMessage({
+    type: 'APPLY_FLOW_RECORDING_STARTED',
+    tabId, jobId, platformKey,
+    existingFlow: data && data.existingFlow
+  }).catch(() => {});
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status !== 'complete') return;
+  const pending = pendingApplyFlowRecordStarts.get(tabId);
+  if (pending) {
+    pendingApplyFlowRecordStarts.delete(tabId);
+    startApplyFlowRecordingSession(tabId, tab.url, pending.jobId, pending.resumeFromStepIndex);
+    return;
+  }
+  // Same tab, still recording, just navigated (a multi-page apply wizard) — content.js's own recorder
+  // flag is reset by the fresh page load, so it needs to be told again.
+  if (recordingTabs.has(tabId)) {
+    chrome.tabs.sendMessage(tabId, { type: 'SET_APPLY_FLOW_RECORDING', active: true }).catch(() => {});
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  pendingHumanTakeovers.delete(tabId);
+  resolveTakeoverWaiter(tabId, { applied: false }); // closed before/without finishing — not applied
+  if (!recordingTabs.has(tabId)) return;
+  recordingTabs.delete(tabId);
+  const takeoverJobId = takeoverOriginTabs.get(tabId);
+  takeoverOriginTabs.delete(tabId);
+  recordOriginPageTabs.delete(tabId); // closed without finishing — nothing to notify the page about
+  fetch(`${API_BASE}/api/extension/apply-flow/record/finish`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tabId, success: false, jobId: takeoverJobId || null, markAppliedOnFinish: false })
+  }).catch(() => {});
+});
+
+// "Apply" very often opens the real application form in a brand-new tab (an <a target="_blank"> or
+// window.open to the ATS) rather than navigating the recording tab itself. Without this, the recorder
+// stays armed on a tab the human has abandoned and every field they fill in the new tab is invisible to
+// it. openerTabId is Chrome's own link between the two tabs, so this transfers the live session there —
+// the onUpdated listener above then arms recording on it as soon as it finishes loading.
+chrome.tabs.onCreated.addListener((tab) => {
+  const openerId = tab.openerTabId;
+  if (openerId == null || !recordingTabs.has(openerId)) return;
+  const info = recordingTabs.get(openerId);
+  recordingTabs.delete(openerId);
+  recordingTabs.set(tab.id, info);
+  if (takeoverOriginTabs.has(openerId)) {
+    takeoverOriginTabs.set(tab.id, takeoverOriginTabs.get(openerId));
+    takeoverOriginTabs.delete(openerId);
+  }
+  if (recordOriginPageTabs.has(openerId)) {
+    recordOriginPageTabs.set(tab.id, recordOriginPageTabs.get(openerId));
+    recordOriginPageTabs.delete(openerId);
+  }
+  chrome.tabs.sendMessage(openerId, { type: 'SET_APPLY_FLOW_RECORDING', active: false }).catch(() => {});
+  fetch(`${API_BASE}/api/extension/apply-flow/record/transfer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ oldTabId: openerId, newTabId: tab.id })
+  }).catch(() => {});
+  chrome.runtime.sendMessage({ type: 'APPLY_FLOW_TAB_CHANGED', oldTabId: openerId, newTabId: tab.id }).catch(() => {});
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === 'APPLY_FLOW_RECORD_START') {
+    const { jobId, url, resumeFromStepIndex } = msg;
+    const originPageTabId = sender.tab?.id ?? null;
+    // Must run before any await — Chrome only allows sidePanel.open() in direct response to a user gesture.
+    if (originPageTabId != null) {
+      chrome.sidePanel.open({ tabId: originPageTabId }).catch(() => {});
+    }
+    (async () => {
+      const tab = await chrome.tabs.create({ url });
+      pendingApplyFlowRecordStarts.set(tab.id, { jobId, resumeFromStepIndex });
+      if (originPageTabId != null) {
+        recordOriginPageTabs.set(tab.id, originPageTabId);
+      }
+    })();
+    return;
+  }
+  if (msg.type === 'APPLY_FLOW_RECORDED_STEP') {
+    const tabId = sender.tab && sender.tab.id;
+    if (tabId == null || !recordingTabs.has(tabId)) return;
+    (async () => {
+      let data = null;
+      try {
+        const res = await fetch(`${API_BASE}/api/extension/apply-flow/record/step`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tabId, action: msg.action, selectorPrimary: msg.selectorPrimary, recordedValue: msg.recordedValue })
+        });
+        data = res.ok ? await res.json() : null;
+      } catch (e) {
+        // best-effort — a step that fails to persist just means Finish & Save saves one fewer step
+      }
+      chrome.runtime.sendMessage({ type: 'APPLY_FLOW_STEP_RECORDED', tabId, stepCount: data && data.stepCount }).catch(() => {});
+    })();
+    return;
+  }
+  if (msg.type === 'APPLY_FLOW_RECORD_FINISH') {
+    finishApplyFlowRecordingSession(msg.tabId, msg.success);
+    return;
+  }
+});
+
+/**
+ * Ends a recording session (candidate-clicked Finish/Cancel, or the auto-finish-on-submit signal above),
+ * persisting it via /record/finish. For a takeover-originated session (see takeoverOriginTabs above),
+ * also passes the tab's current URL as finalUrl (so ApplyFlowManager#finishRecording can tell a same-
+ * domain repair from a different-domain new variant) and marks the vacancy applied on success, exactly
+ * like a successful REPLAY_FLOW would have — the ordinary candidate-triggered Record/Repair button flow
+ * never sends jobId/markAppliedOnFinish here, since recording a flow there doesn't itself mean the
+ * candidate finished applying to this specific vacancy.
+ */
+async function finishApplyFlowRecordingSession(tabId, success) {
+  if (!recordingTabs.has(tabId)) return;
+  recordingTabs.delete(tabId);
+  chrome.tabs.sendMessage(tabId, { type: 'SET_APPLY_FLOW_RECORDING', active: false }).catch(() => {});
+  const takeoverJobId = takeoverOriginTabs.get(tabId);
+  takeoverOriginTabs.delete(tabId);
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  let ok = false;
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/apply-flow/record/finish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tabId, success,
+        finalUrl: tab ? tab.url : null,
+        jobId: takeoverJobId || null,
+        markAppliedOnFinish: !!takeoverJobId
+      })
+    });
+    const data = res.ok ? await res.json() : null;
+    ok = !!(data && data.ok);
+  } catch (e) {
+    // best-effort — the side panel just reports "failed to save" below
+  }
+  chrome.runtime.sendMessage({ type: 'APPLY_FLOW_RECORDING_FINISHED', tabId, ok }).catch(() => {});
+  const originPageTabId = recordOriginPageTabs.get(tabId);
+  recordOriginPageTabs.delete(tabId);
+  if (originPageTabId != null && ok) {
+    chrome.tabs.sendMessage(originPageTabId, { type: 'APPLY_FLOW_RECORDING_FINISHED_FOR_PAGE' }).catch(() => {});
+  }
+  resolveTakeoverWaiter(tabId, { applied: !!(takeoverJobId && ok) });
+}
+
 class FacebookCollectRun {
   constructor(tabId) {
     this.tabId = tabId;
@@ -1807,7 +2298,7 @@ class FacebookCollectRun {
   }
 
   async scrollTab(rounds) {
-    await sendTabMessageWithRetry(this.tabId, { type: 'FACEBOOK_SCROLL_LOAD_MORE', rounds }, 2, 1000);
+    await sendTabMessageWithRetry(this.tabId, { type: 'FACEBOOK_SCROLL_LOAD_MORE', rounds }, 2, 1000, 0);
   }
 
   /** Fixed pause after a navigation's status:'complete' before messaging the tab — see sendTabMessageWithRetry's own comment for why 'complete' alone isn't a safe enough signal on Facebook. Cheap insurance layered on top of the retry itself, not a replacement for it. */
@@ -1830,7 +2321,7 @@ class FacebookCollectRun {
       if (this.cancelled) return this.finish();
       await this.settle();
       await this.scrollTab(2);
-      const listRes = await sendTabMessageWithRetry(this.tabId, { type: 'SCRAPE_FACEBOOK_GROUP_LIST' });
+      const listRes = await sendTabMessageWithRetry(this.tabId, { type: 'SCRAPE_FACEBOOK_GROUP_LIST' }, 3, 1000, 0);
       const allGroups = (listRes && listRes.groups) || [];
       const excludedGroupNames = await fetchExcludedFacebookGroupNames();
       const maxAgeHours = await fetchFacebookMaxAgeHours();
@@ -1855,7 +2346,7 @@ class FacebookCollectRun {
           if (this.cancelled) break;
           await this.settle();
           await this.scrollTab(FACEBOOK_COLLECT_SCROLL_ROUNDS);
-          const scraped = await sendTabMessageWithRetry(this.tabId, { type: 'SCRAPE_FACEBOOK_POSTS', maxAgeHours });
+          const scraped = await sendTabMessageWithRetry(this.tabId, { type: 'SCRAPE_FACEBOOK_POSTS', maxAgeHours }, 3, 1000, 0);
           if (scraped === null) {
             this.broadcast({ phase: 'group-error', groupName: group.groupName, error: 'content script did not respond' });
             continue;
@@ -1895,11 +2386,18 @@ const activeFacebookCollectRuns = new Map();
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'START_FACEBOOK_COLLECT') {
-    if (!activeFacebookCollectRuns.has(msg.tabId)) {
-      const run = new FacebookCollectRun(msg.tabId);
-      activeFacebookCollectRuns.set(msg.tabId, run);
-      run.run();
-    }
+    // sidepanel.js's startFacebookCollectAll already checks isFacebookUrl before sending this, but that's
+    // a UI-side gate only — re-check here too (same "don't trust the caller alone" posture as content.js's
+    // own isFacebookPage guards) so a stray/late message can never make this crawl hijack and navigate a
+    // tab the candidate wasn't actually on Facebook with.
+    chrome.tabs.get(msg.tabId).then((tab) => {
+      if (!tab?.url || !/(^|\.)facebook\.com$/.test(new URL(tab.url).hostname)) return;
+      if (!activeFacebookCollectRuns.has(msg.tabId)) {
+        const run = new FacebookCollectRun(msg.tabId);
+        activeFacebookCollectRuns.set(msg.tabId, run);
+        run.run();
+      }
+    }).catch(() => {});
     return;
   }
   if (msg.type === 'STOP_FACEBOOK_COLLECT') {

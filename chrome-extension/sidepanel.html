@@ -82,6 +82,24 @@
     <div id="linkedinIntervalStatus" class="status"></div>
   </div>
 
+  <div id="applyFlowStatusPanel" class="linkedin-panel">
+    <div class="group-title">Auto-apply (MCP-controlled)</div>
+    <div class="row" style="align-items:center; gap:6px">
+      <span id="applyFlowStatusDot" class="connection-dot"></span>
+      <span id="applyFlowStatusLabel" class="status">Connecting…</span>
+    </div>
+    <div class="status">Fully driven by an external model via the apply_flow_execute_marked MCP tool — no manual trigger here. Each marked vacancy is opened and replayed against its ATS platform's recorded flow with no LLM call on this path; a platform with no recorded flow yet, or a broken one, is skipped (NEEDS_REPAIR/SITE_UNKNOWN) rather than blocking the rest — click "Repair" below, or "Record" on a vacancy row, to record/repair one yourself.</div>
+    <div id="applyFlowActivityLog" class="agent-history"></div>
+  </div>
+
+  <div id="applyFlowRecordPanel" class="linkedin-panel" style="display:none">
+    <div class="group-title">Recording apply flow</div>
+    <div id="applyFlowRecordStatus" class="status"></div>
+    <div id="applyFlowRecordWarning" class="status" style="display:none"></div>
+    <button id="applyFlowRecordFinishBtn" class="apply-btn">⏹ Finish &amp; Save</button>
+    <button id="applyFlowRecordCancelBtn" class="apply-btn">❌ Cancel</button>
+  </div>
+
   <div id="linkedinPendingQuestionsPanel" class="linkedin-panel" style="display:none">
     <div class="group-title">Waiting for your answer</div>
     <div id="linkedinPendingQuestionsList"></div>

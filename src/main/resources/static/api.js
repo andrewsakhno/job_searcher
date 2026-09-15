@@ -68,7 +68,11 @@ let lastRowContext = typeof window._columnVisibility !== 'undefined'
         errorCoverLetterJobIds:       new Set(window._errorCoverLetterJobIds || []),
         atsWarningCoverLetterJobIds:  new Set(window._atsWarningCoverLetterJobIds || []),
         appliedCompanies:             new Set(window._appliedCompanies || []),
-        deviationQueuedJobIds:        new Set(window._deviationQueuedJobIds || [])
+        deviationQueuedJobIds:        new Set(window._deviationQueuedJobIds || []),
+        noFlowJobIds:                 new Set(window._noFlowJobIds || []),
+        activeFlowJobIds:             new Set(window._activeFlowJobIds || []),
+        brokenFlowJobIds:             new Set(window._brokenFlowJobIds || []),
+        brokenFlowStepIndexByJobId:   window._brokenFlowStepIndexByJobId || {}
       }
     : null;
 export function getLastRowContext() { return lastRowContext; }
@@ -1165,7 +1169,11 @@ function extractRowContextSets(data) {
         errorCoverLetterJobIds:       new Set(data.errorCoverLetterJobIds || []),
         atsWarningCoverLetterJobIds:  new Set(data.atsWarningCoverLetterJobIds || []),
         appliedCompanies:             new Set(data.appliedCompanies || []),
-        deviationQueuedJobIds:        new Set(data.deviationQueuedJobIds || [])
+        deviationQueuedJobIds:        new Set(data.deviationQueuedJobIds || []),
+        noFlowJobIds:                 new Set(data.noFlowJobIds || []),
+        activeFlowJobIds:             new Set(data.activeFlowJobIds || []),
+        brokenFlowJobIds:             new Set(data.brokenFlowJobIds || []),
+        brokenFlowStepIndexByJobId:   data.brokenFlowStepIndexByJobId || {}
     };
 }
 
@@ -1176,7 +1184,8 @@ function appendJobRows(tbody, jobs, ctx, columnVisibility) {
                 ctx.preferredTitleJobIds, null, ctx.refreshableSources, ctx.cvMatchQueuedJobIds, ctx.cvMatchQueueTooltips,
                 ctx.generatedCvJobIds, ctx.errorCvJobIds, ctx.atsWarningCvJobIds, ctx.needsInputCvJobIds,
                 ctx.coverLetterJobIds, ctx.errorCoverLetterJobIds, ctx.atsWarningCoverLetterJobIds,
-                ctx.appliedCompanies, ctx.deviationQueuedJobIds));
+                ctx.appliedCompanies, ctx.deviationQueuedJobIds, ctx.noFlowJobIds,
+                ctx.activeFlowJobIds, ctx.brokenFlowJobIds, ctx.brokenFlowStepIndexByJobId));
             document.dispatchEvent(new CustomEvent('job-row-rendered', {detail: {jobId: job.jobId}}));
         } catch (e) {
             console.error('[vacancies] renderJobRow failed for job', job.jobId, e);

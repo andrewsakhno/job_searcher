@@ -17,6 +17,7 @@ import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.NoteEntity;
 
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -60,7 +61,11 @@ public class NotesFragment extends Fragment implements NoteAdapter.NoteListener 
             NoteEntity note = new NoteEntity();
             note.androidId = UUID.randomUUID().toString();
             note.text = "";
-            String now = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+            // UTC — the webapp's "newer wins" merge for note edits (SyncService#applyNoteChanges)
+            // compares this against its own UTC-based LocalDateTime.now() as a naive value with no
+            // zone info, so a device-local timestamp here would carry a permanent offset equal to
+            // the phone's UTC delta.
+            String now = LocalDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
             note.createdAt = now;
             note.updatedAt = now;
             note.pendingUpsert = true;
@@ -73,7 +78,8 @@ public class NotesFragment extends Fragment implements NoteAdapter.NoteListener 
     public void onSave(NoteEntity note, String text) {
         dbExecutor.execute(() -> {
             note.text = text;
-            note.updatedAt = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+            // UTC — see addNote() above for why this must match the server's clock.
+            note.updatedAt = LocalDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
             note.pendingUpsert = true;
             db.noteDao().update(note);
         });

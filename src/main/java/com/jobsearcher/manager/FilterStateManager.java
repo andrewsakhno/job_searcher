@@ -272,6 +272,25 @@ public class FilterStateManager {
         }
     }
 
+    /**
+     * Forces pending JPA writes (adds/removes above) out to the database immediately, instead of
+     * leaving them queued until transaction commit. {@link #loadAllForSync()} reads via a raw
+     * {@link JdbcTemplate} query on the same connection/transaction, which does NOT trigger
+     * Hibernate's auto-flush the way a JPQL/Criteria query would — so a sync round-trip that
+     * writes then immediately reads back the authoritative state (see SyncService#applyFilterChanges
+     * / #buildFilterEntries) would otherwise see stale pre-write rows, e.g. echoing back a value
+     * Android just asked to delete and silently reviving it on the device.
+     */
+    public void flush() {
+        titlesRepo.flush();
+        skillsRepo.flush();
+        locationsRepo.flush();
+        companiesRepo.flush();
+        sourcesRepo.flush();
+        subSourcesRepo.flush();
+        actionsRepo.flush();
+    }
+
     // Syncs the stored rows with the new set of values:
     // - rows whose value is no longer in the new set are deleted
     // - values not yet stored are inserted with the given preferred flag

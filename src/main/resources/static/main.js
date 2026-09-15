@@ -137,6 +137,12 @@ function initMarkButtons() {
 // Kicks off the Chrome extension's auto-apply flow: remembers the vacancy server-side, then hands
 // off to content.js via a bubbling DOM event — the page never talks to the extension directly, so
 // it works identically whether or not the extension is installed (the event just goes unheard).
+//
+// Guards against blind automation: a platform with no recorded ACTIVE flow can't safely auto-fill a
+// form it's never seen, so this asks the candidate to record one first instead of opening a tab and
+// discovering that server-side (see ApplyFlowRun's own SITE_UNKNOWN handling, which is the fallback
+// for whenever this client-side check is stale/unavailable — e.g. right after a filter change before
+// activeFlowJobIds has been refetched).
 function initFlowButtons() {
     document.addEventListener('click', async (e) => {
         const btn = e.target.closest('.flow-btn');
@@ -144,6 +150,20 @@ function initFlowButtons() {
 
         const jobId = btn.dataset.id;
         const row = document.getElementById('row-' + jobId);
+        const ctx = getLastRowContext();
+        if (ctx && !ctx.activeFlowJobIds?.has(jobId)) {
+            const shouldRecord = confirm(
+                'No working apply flow is recorded yet for this platform — auto-apply can\'t run blind.\n\n' +
+                'Click OK to record the flow now (fills out this application yourself once, replayed automatically afterwards), or Cancel to do nothing.'
+            );
+            if (shouldRecord) {
+                row.dispatchEvent(new CustomEvent('job-searcher-apply-flow-record-start', {
+                    bubbles: true,
+                    detail: { jobId, url: row.dataset.url }
+                }));
+            }
+            return;
+        }
         try {
             const resp = await startFlow(jobId);
             if (!resp.ok) throw new Error('Status ' + resp.status);
@@ -159,6 +179,37 @@ function initFlowButtons() {
         } catch (e) {
             alert('Failed to start flow: ' + e.message);
         }
+    });
+}
+
+// Per-row "Record"/"Repair" button: same page-never-needs-to-know-the-extension-exists bridge as the
+// Flow button above, but starts a manual (user-driven) apply-flow recording session instead of
+// replaying one — no server-side "remember this vacancy" call needed first, recording only ever
+// touches the ApplyFlow table. The "Repair" variant (rendered for a BROKEN platform, see
+// renderJobRow/vacancies.html's brokenFlowJobIds) carries data-resume-from-step-index so the session
+// prefills from the existing flow's steps up to the break instead of re-recording from scratch.
+function initRecordFlowButtons() {
+    document.addEventListener('click', (e) => {
+        const btn = e.target.closest('.record-flow-btn');
+        if (!btn) return;
+        const row = document.getElementById('row-' + btn.dataset.id);
+        const resumeRaw = btn.dataset.resumeFromStepIndex;
+        const resumeFromStepIndex = resumeRaw ? parseInt(resumeRaw, 10) : undefined;
+        row.dispatchEvent(new CustomEvent('job-searcher-apply-flow-record-start', {
+            bubbles: true,
+            detail: { jobId: btn.dataset.id, url: row.dataset.url, resumeFromStepIndex }
+        }));
+    });
+}
+
+// Fired by content.js once background.js learns a recording session it started for this page (via the
+// Record/Repair button above) has finished and saved successfully — see background.js's
+// recordOriginPageTabs and finishApplyFlowRecordingSession. Refreshes the visible page so every
+// vacancy on the newly-(re)recorded platform picks up its updated Ready/Needs Repair badge without a
+// full page reload.
+function initApplyFlowRecordFinishedSync() {
+    document.addEventListener('job-searcher-apply-flow-record-finished', () => {
+        refreshVacanciesTable();
     });
 }
 
@@ -373,7 +424,11 @@ function initRefreshButtons() {
                     ctx?.errorCoverLetterJobIds      ?? new Set(),
                     ctx?.atsWarningCoverLetterJobIds ?? new Set(),
                     ctx?.appliedCompanies            ?? new Set(),
-                    ctx?.deviationQueuedJobIds       ?? new Set()
+                    ctx?.deviationQueuedJobIds       ?? new Set(),
+                    ctx?.noFlowJobIds                ?? new Set(),
+                    ctx?.activeFlowJobIds            ?? new Set(),
+                    ctx?.brokenFlowJobIds            ?? new Set(),
+                    ctx?.brokenFlowStepIndexByJobId  ?? {}
                 );
                 existingRow.replaceWith(newRow);
             }
@@ -493,6 +548,8 @@ document.addEventListener('DOMContentLoaded', function () {
     initDeleteButtons();
     initMarkButtons();
     initFlowButtons();
+    initRecordFlowButtons();
+    initApplyFlowRecordFinishedSync();
     initRefreshButtons();
     initCompactButton();
     initPurgeArchiveButton();

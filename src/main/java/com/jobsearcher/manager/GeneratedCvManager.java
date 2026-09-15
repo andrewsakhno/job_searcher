@@ -22,6 +22,18 @@ public class GeneratedCvManager {
         return repository.findByJobId(jobId);
     }
 
+    @Transactional(readOnly = true)
+    public Optional<GeneratedCv> findLatestWorking() {
+        return repository.findAll().stream()
+                .filter(c -> isOk(c.getStatus()) && c.getPdfBytes() != null && c.getPdfBytes().length > 0)
+                .max((a, b) -> {
+                    if (a.getUpdatedAt() == null && b.getUpdatedAt() == null) return 0;
+                    if (a.getUpdatedAt() == null) return -1;
+                    if (b.getUpdatedAt() == null) return 1;
+                    return a.getUpdatedAt().compareTo(b.getUpdatedAt());
+                });
+    }
+
     /**
      * Inserts or overwrites the single generated CV for {@code jobId}. Any previously stored
      * rendered HTML/PDF is cleared — it belongs to the old JSON; the caller re-renders and stores

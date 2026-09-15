@@ -682,7 +682,18 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         private String formatDiscovered(String discoveredAt) {
             if (discoveredAt == null) return "";
             try {
-                return discoveredAt.substring(0, 10);
+                LocalDateTime dt = LocalDateTime.parse(discoveredAt, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+                long minutes = java.time.Duration.between(dt, LocalDateTime.now()).toMinutes();
+                long days = minutes / (60 * 24);
+
+                if (days > 0) {
+                    return days == 1 ? "1 day ago" : days + " days ago";
+                }
+                if (minutes >= 0 && minutes <= 30) return "today just now";
+                if (minutes < 60) return "today " + minutes + "m ago";
+                long hours = minutes / 60;
+                long mins = minutes % 60;
+                return mins == 0 ? "today " + hours + "h ago" : "today " + hours + "h " + mins + "m ago";
             } catch (Exception e) {
                 return discoveredAt;
             }

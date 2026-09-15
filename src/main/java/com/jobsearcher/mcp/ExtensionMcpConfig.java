@@ -1,13 +1,25 @@
 package com.jobsearcher.mcp;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jobsearcher.manager.ApplyFlowManager;
+import com.jobsearcher.manager.GeneratedCvManager;
+import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.LinkedinChatAttachmentManager;
 import com.jobsearcher.manager.LinkedinChatMessageManager;
 import com.jobsearcher.manager.LinkedinManagedContactManager;
+import com.jobsearcher.model.ApplyFlow;
+import com.jobsearcher.model.ApplyFlowStatus;
+import com.jobsearcher.model.ApplyFlowStep;
+import com.jobsearcher.model.ApplyFlowStepAction;
+import com.jobsearcher.model.GeneratedCv;
+import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.LinkedinChatAttachment;
 import com.jobsearcher.model.LinkedinChatMessage;
 import com.jobsearcher.model.LinkedinManagedContact;
+import com.jobsearcher.service.ApplyFlowBridgeService;
+import com.jobsearcher.service.AtsPlatformDetector;
 import com.jobsearcher.service.ChatControlBridgeService;
+import com.jobsearcher.service.ExtensionDataService;
 import com.jobsearcher.service.ExtensionDebugCommandService;
 import com.jobsearcher.service.LinkedinChatSendService;
 import io.modelcontextprotocol.server.McpServer;
@@ -107,13 +119,21 @@ public class ExtensionMcpConfig {
                                         LinkedinManagedContactManager managedContactManager,
                                         LinkedinChatMessageManager chatMessageManager,
                                         LinkedinChatAttachmentManager chatAttachmentManager,
-                                        LinkedinChatSendService chatSendService) {
+                                        LinkedinChatSendService chatSendService,
+                                        ApplyFlowBridgeService applyFlowBridgeService,
+                                        ApplyFlowManager applyFlowManager,
+                                        AtsPlatformDetector atsPlatformDetector,
+                                        JobPostingManager jobPostingManager,
+                                        ExtensionDataService extensionDataService,
+                                        GeneratedCvManager generatedCvManager) {
         McpSyncServer server = McpServer.sync(transportProvider)
                 .serverInfo("job-searcher", "0.1.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
                 .build();
         registerTools(server, debugCommandService, databaseAccessService, chatControlBridgeService,
-                managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService);
+                managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService,
+                applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager,
+                extensionDataService, generatedCvManager);
         return server;
     }
 
@@ -129,13 +149,21 @@ public class ExtensionMcpConfig {
                                                  LinkedinManagedContactManager managedContactManager,
                                                  LinkedinChatMessageManager chatMessageManager,
                                                  LinkedinChatAttachmentManager chatAttachmentManager,
-                                                 LinkedinChatSendService chatSendService) {
+                                                 LinkedinChatSendService chatSendService,
+                                                 ApplyFlowBridgeService applyFlowBridgeService,
+                                                 ApplyFlowManager applyFlowManager,
+                                                 AtsPlatformDetector atsPlatformDetector,
+                                                 JobPostingManager jobPostingManager,
+                                                 ExtensionDataService extensionDataService,
+                                                 GeneratedCvManager generatedCvManager) {
         McpSyncServer server = McpServer.sync(legacyTransportProvider)
                 .serverInfo("job-searcher", "0.1.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
                 .build();
         registerTools(server, debugCommandService, databaseAccessService, chatControlBridgeService,
-                managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService);
+                managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService,
+                applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager,
+                extensionDataService, generatedCvManager);
         return server;
     }
 
@@ -146,7 +174,13 @@ public class ExtensionMcpConfig {
                                 LinkedinManagedContactManager managedContactManager,
                                 LinkedinChatMessageManager chatMessageManager,
                                 LinkedinChatAttachmentManager chatAttachmentManager,
-                                LinkedinChatSendService chatSendService) {
+                                LinkedinChatSendService chatSendService,
+                                ApplyFlowBridgeService applyFlowBridgeService,
+                                ApplyFlowManager applyFlowManager,
+                                AtsPlatformDetector atsPlatformDetector,
+                                JobPostingManager jobPostingManager,
+                                ExtensionDataService extensionDataService,
+                                GeneratedCvManager generatedCvManager) {
         server.addTool(linkedinDebugScrapeTool(debugCommandService));
         server.addTool(linkedinDebugActionTool(debugCommandService));
         server.addTool(facebookDebugScrapeTool(debugCommandService));
@@ -160,6 +194,16 @@ public class ExtensionMcpConfig {
         server.addTool(linkedinListUnreadConversationsTool(chatControlBridgeService));
         server.addTool(linkedinListConversationsTool(chatControlBridgeService));
         server.addTool(linkedinOpenConversationTool(chatControlBridgeService, managedContactManager));
+        server.addTool(applyFlowOpenVacancyTool(applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager, extensionDataService));
+        server.addTool(applyFlowReadPageTool(applyFlowBridgeService));
+        server.addTool(applyFlowStartRecordingTool(applyFlowManager));
+        server.addTool(applyFlowExecuteStepTool(applyFlowBridgeService, applyFlowManager, extensionDataService, generatedCvManager));
+        server.addTool(applyFlowFinishRecordingTool(applyFlowManager));
+        server.addTool(applyFlowGetTool(applyFlowManager));
+        server.addTool(applyFlowListVariantsTool(applyFlowManager));
+        server.addTool(applyFlowListBrokenTool(applyFlowManager));
+        server.addTool(applyFlowMarkNoFlowTool(applyFlowManager));
+        server.addTool(applyFlowExecuteMarkedTool(applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager));
     }
 
     /**
@@ -666,6 +710,603 @@ public class ExtensionMcpConfig {
                     }
                     return toResult(Map.of("sent", true, "attachmentResults", outcome.attachmentResults()));
                 })
+                .build();
+    }
+
+    private static final long APPLY_FLOW_TIMEOUT_SECONDS = 45;
+    /** A REPLAY_FLOW command covers a whole application (open tab, run every recorded step, close tab) and,
+     * on a broken step/captcha/unconfirmed submission, background.js now blocks for as long as it takes a
+     * human to finish the human-takeover hand-off (see ApplyFlowRun.awaitTakeover) rather than returning
+     * immediately — apply_flow_execute_marked must not move on to the next vacancy while this one is still
+     * waiting on the candidate. 30 minutes comfortably covers manual form-filling while still bounding a
+     * genuinely abandoned tab so the batch call itself can't hang forever. */
+    private static final long APPLY_FLOW_REPLAY_TIMEOUT_SECONDS = 1800;
+
+    /**
+     * Opens a marked vacancy's URL in a new background tab and starts an {@link ApplyFlowManager}
+     * session for it — the entry point for the {@code apply_flow_*} tool family below (recording a new
+     * platform's apply flow, or repairing/replaying an existing one). Detects the ATS platform from the
+     * tab's own *final* URL host (post-redirect, same reasoning {@code FlowRun} already uses — the
+     * vacancy's stored URL and the host the apply form actually lands on can differ), and reports back
+     * whether a flow already exists for that platform so the caller knows whether it's recording from
+     * scratch or about to repair/replay one.
+     */
+    private McpServerFeatures.SyncToolSpecification applyFlowOpenVacancyTool(ApplyFlowBridgeService bridgeService,
+                                                                               ApplyFlowManager applyFlowManager,
+                                                                               AtsPlatformDetector atsPlatformDetector,
+                                                                               JobPostingManager jobPostingManager,
+                                                                               ExtensionDataService extensionDataService) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("apply_flow_open_vacancy")
+                .description("Opens a vacancy's URL in a new background browser tab, ready for apply_flow_read_page/"
+                        + "execute_step to drive it. Returns {tabId, url, platformKey, domain, existingFlow, dataBlocks} — "
+                        + "platformKey is the detected ATS platform (e.g. 'greenhouse') or the raw domain if unrecognized; "
+                        + "existingFlow is null if no flow is recorded for this platform yet (record one with "
+                        + "apply_flow_start_recording), or {status, stepCount, brokenStepIndex} if one exists (BROKEN means "
+                        + "a previous replay failed at brokenStepIndex — resume recording from there to repair it). "
+                        + "dataBlocks are this vacancy's available fill values ({key, label, value, group}), the same set "
+                        + "the side panel itself uses — pass a block's key as execute_step's dataKey to fill it. Requires the "
+                        + "extension's side panel to be open in Chrome.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "jobId", Map.of("type", "string", "description", "The vacancy's jobId, e.g. from database_query against job_postings")
+                ), "required", List.of("jobId"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object jobIdArg = arguments.get("jobId");
+                    if (!(jobIdArg instanceof String) || ((String) jobIdArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("jobId is required").build();
+                    }
+                    String jobId = (String) jobIdArg;
+                    JobPosting job = jobPostingManager.findByJobId(jobId).orElse(null);
+                    if (job == null || job.getUrl() == null || job.getUrl().isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("No vacancy with a URL for jobId " + jobId).build();
+                    }
+                    CompletableFuture<Map<String, Object>> future = bridgeService.dispatchAndWait(
+                            "OPEN_VACANCY", null, Map.of("url", job.getUrl()), APPLY_FLOW_TIMEOUT_SECONDS);
+                    Map<String, Object> opened;
+                    try {
+                        opened = future.get();
+                    } catch (ExecutionException e) {
+                        return applyFlowTimeoutOrFailure(e);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("Interrupted").build();
+                    }
+                    if (opened.get("error") != null) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent(String.valueOf(opened.get("error"))).build();
+                    }
+                    Object tabIdRaw = opened.get("tabId");
+                    if (!(tabIdRaw instanceof Number)) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("Extension did not report a tabId").build();
+                    }
+                    Long tabId = ((Number) tabIdRaw).longValue();
+                    String finalUrl = String.valueOf(opened.getOrDefault("finalUrl", job.getUrl()));
+                    String host = hostOf(finalUrl);
+                    String platformKey = atsPlatformDetector.resolvePlatformKey(host);
+                    applyFlowManager.openSession(tabId, jobId, platformKey, host);
+                    Map<String, Object> existingFlowView = applyFlowManager.findByPlatformKey(platformKey)
+                            .<Map<String, Object>>map(flow -> Map.of(
+                                    "status", flow.getStatus().name(),
+                                    "stepCount", applyFlowManager.deserializeSteps(flow.getStepsJson()).size(),
+                                    "brokenStepIndex", flow.getBrokenStepIndex() == null ? -1 : flow.getBrokenStepIndex()))
+                            .orElse(null);
+                    Map<String, Object> result = new HashMap<>();
+                    result.put("tabId", tabId);
+                    result.put("url", finalUrl);
+                    result.put("platformKey", platformKey);
+                    result.put("domain", host);
+                    result.put("existingFlow", existingFlowView);
+                    result.put("dataBlocks", extensionDataService.buildBlocks(jobId));
+                    return toResult(result);
+                })
+                .build();
+    }
+
+    private String hostOf(String url) {
+        try {
+            String host = java.net.URI.create(url).getHost();
+            return host == null ? "" : host;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Relays {@code AGENT_READ_PAGE} to one specific tab (unlike linkedin_debug_action's "whichever tab is active" relay) — see content.js#readAgentPage. */
+    private McpServerFeatures.SyncToolSpecification applyFlowReadPageTool(ApplyFlowBridgeService bridgeService) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("apply_flow_read_page")
+                .description("Reads the current interactive elements on one specific tab opened via apply_flow_open_vacancy "
+                        + "— returns {url, title, elements: [{id, tag, role, text, href, editable}]}. Pass an element's id as "
+                        + "targetId into apply_flow_execute_step's action to click/type into it. ids are only valid until the "
+                        + "next read of this same tab (the page may have changed).")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "tabId", Map.of("type", "integer", "description", "From apply_flow_open_vacancy's result")
+                ), "required", List.of("tabId"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Long tabId = requireTabId(request);
+                    if (tabId == null) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("tabId is required").build();
+                    }
+                    CompletableFuture<Map<String, Object>> future = bridgeService.dispatchAndWait("READ_PAGE", tabId, Map.of(), APPLY_FLOW_TIMEOUT_SECONDS);
+                    return awaitApplyFlowResult(future);
+                })
+                .build();
+    }
+
+    /**
+     * Starts (or restarts) recording on a tab already opened via apply_flow_open_vacancy — every
+     * apply_flow_execute_step call on this tab is appended as a step until apply_flow_finish_recording.
+     * Pass resumeFromStepIndex to repair a BROKEN flow instead of recording from scratch: the draft is
+     * prefilled with the existing flow's own steps up to that index, so finishing only replaces the
+     * broken tail.
+     */
+    private McpServerFeatures.SyncToolSpecification applyFlowStartRecordingTool(ApplyFlowManager applyFlowManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("apply_flow_start_recording")
+                .description("Starts recording apply_flow_execute_step calls on this tab as a reusable flow for its ATS "
+                        + "platform. Omit resumeFromStepIndex to record a brand-new flow; pass it (from apply_flow_get's "
+                        + "brokenStepIndex on a BROKEN flow) to repair one instead — the draft is prefilled with that flow's "
+                        + "own steps before the broken one, so apply_flow_finish_recording only replaces the broken tail.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "tabId", Map.of("type", "integer", "description", "From apply_flow_open_vacancy's result"),
+                        "resumeFromStepIndex", Map.of("type", "integer", "description", "Optional — repair mode, from a BROKEN flow's brokenStepIndex")
+                ), "required", List.of("tabId"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Long tabId = requireTabId(request);
+                    if (tabId == null) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("tabId is required").build();
+                    }
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object resumeArg = arguments.get("resumeFromStepIndex");
+                    Integer resumeFrom = resumeArg instanceof Number ? ((Number) resumeArg).intValue() : null;
+                    ApplyFlowManager.RecordingSession session = applyFlowManager.startRecording(tabId, resumeFrom);
+                    if (session == null) {
+                        return McpSchema.CallToolResult.builder().isError(true)
+                                .addTextContent("No open session for tabId " + tabId + " — call apply_flow_open_vacancy first").build();
+                    }
+                    return toResult(Map.of("recording", true, "prefilledSteps", session.draftSteps.size()));
+                })
+                .build();
+    }
+
+    /** JS action-type string (content.js#executeAgentAction) -> the enum a recorded ApplyFlowStep stores. Returns null for a type this flow format doesn't persist (e.g. 'scroll' — a reading aid, not a replayable step). */
+    private ApplyFlowStepAction stepActionFor(String jsType) {
+        if (jsType == null) return null;
+        return switch (jsType) {
+            case "click" -> ApplyFlowStepAction.CLICK;
+            case "type" -> ApplyFlowStepAction.TYPE;
+            case "uploadFile" -> ApplyFlowStepAction.UPLOAD_FILE;
+            case "navigate" -> ApplyFlowStepAction.NAVIGATE;
+            case "wait" -> ApplyFlowStepAction.WAIT;
+            default -> null;
+        };
+    }
+
+    /**
+     * Executes one browser action on an already-open tab and, if that tab is currently recording,
+     * appends it as a flow step. {@code dataKey} resolves the action's value server-side from this
+     * vacancy's own data blocks (or, for {@code "cv.pdf"}, its generated CV PDF) instead of the caller
+     * needing to know or carry the actual candidate data — the same "server resolves values, the
+     * browser only ever sees the result" split the old Flow auto-apply button already used. Recording a
+     * step with a dataKey means every future replay for a different vacancy re-resolves that key fresh,
+     * which is the entire point of recording once and reusing across vacancies.
+     */
+    private McpServerFeatures.SyncToolSpecification applyFlowExecuteStepTool(ApplyFlowBridgeService bridgeService,
+                                                                               ApplyFlowManager applyFlowManager,
+                                                                               ExtensionDataService extensionDataService,
+                                                                               GeneratedCvManager generatedCvManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("apply_flow_execute_step")
+                .description("Executes one action against an already-open tab: click/type/navigate/wait against an element "
+                        + "(action.targetId from apply_flow_read_page, or action.selector — an XPath) or uploadFile (needs "
+                        + "action.selector pointing at a file input). If dataKey is set, the value actually used is resolved "
+                        + "server-side from this vacancy's data ('cv.pdf' for the generated CV, or any key from "
+                        + "apply_flow_open_vacancy's dataBlocks, e.g. 'cover_letter') instead of action.value — pass "
+                        + "staticValue instead for a value that never varies by vacancy (e.g. a fixed dropdown choice). If "
+                        + "this tab is currently recording (apply_flow_start_recording), the step is appended to the draft "
+                        + "flow automatically. Returns {ok, error?, selector?} — selector is the resolved XPath of the acted-on "
+                        + "element, for reference.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "tabId", Map.of("type", "integer", "description", "From apply_flow_open_vacancy's result"),
+                        "action", Map.of("type", "object", "description", "{type: 'click'|'type'|'navigate'|'wait'|'uploadFile', targetId?, selector?, value?}",
+                                "properties", Map.of(
+                                        "type", Map.of("type", "string"),
+                                        "targetId", Map.of("type", "string"),
+                                        "selector", Map.of("type", "string"),
+                                        "value", Map.of("type", "string")
+                                ), "required", List.of("type")),
+                        "dataKey", Map.of("type", "string", "description", "Optional — resolve action.value from this vacancy's data instead of taking it literally"),
+                        "staticValue", Map.of("type", "string", "description", "Optional — a fixed value to record instead of dataKey, for vacancy-independent fields")
+                ), "required", List.of("tabId", "action"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Long tabId = requireTabId(request);
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object actionArg = arguments.get("action");
+                    if (tabId == null || !(actionArg instanceof Map)) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("tabId and action are required").build();
+                    }
+                    ApplyFlowManager.RecordingSession session = applyFlowManager.getSession(tabId);
+                    if (session == null) {
+                        return McpSchema.CallToolResult.builder().isError(true)
+                                .addTextContent("No open session for tabId " + tabId + " — call apply_flow_open_vacancy first").build();
+                    }
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> action = new HashMap<>((Map<String, Object>) actionArg);
+                    Object dataKeyArg = arguments.get("dataKey");
+                    String dataKey = dataKeyArg instanceof String && !((String) dataKeyArg).isBlank() ? (String) dataKeyArg : null;
+                    Object staticValueArg = arguments.get("staticValue");
+                    String staticValue = staticValueArg instanceof String ? (String) staticValueArg : null;
+                    if (dataKey != null) {
+                        if ("cv.pdf".equals(dataKey)) {
+                            GeneratedCv cv = generatedCvManager.findByJobId(session.jobId).orElse(null);
+                            if (cv == null || cv.getPdfBytes() == null || cv.getPdfBytes().length == 0) {
+                                return McpSchema.CallToolResult.builder().isError(true)
+                                        .addTextContent("No generated CV PDF yet for this vacancy — generate one before recording this step").build();
+                            }
+                            action.put("type", "uploadFile");
+                            Map<String, Object> fileValue = new HashMap<>();
+                            fileValue.put("base64", java.util.Base64.getEncoder().encodeToString(cv.getPdfBytes()));
+                            fileValue.put("filename", "cv.pdf");
+                            fileValue.put("mime", "application/pdf");
+                            action.put("value", fileValue);
+                        } else {
+                            String resolved = extensionDataService.buildBlocks(session.jobId).stream()
+                                    .filter(b -> dataKey.equals(b.key()))
+                                    .map(ExtensionDataService.DataBlock::value)
+                                    .findFirst()
+                                    .orElse(null);
+                            if (resolved == null) {
+                                return McpSchema.CallToolResult.builder().isError(true)
+                                        .addTextContent("Unknown dataKey '" + dataKey + "' — check apply_flow_open_vacancy's dataBlocks").build();
+                            }
+                            action.put("value", resolved);
+                        }
+                    } else if (staticValue != null) {
+                        action.put("value", staticValue);
+                    }
+                    CompletableFuture<Map<String, Object>> future = bridgeService.dispatchAndWait(
+                            "EXECUTE_STEP", tabId, Map.of("action", action), APPLY_FLOW_TIMEOUT_SECONDS);
+                    Map<String, Object> result;
+                    try {
+                        result = future.get();
+                    } catch (ExecutionException e) {
+                        return applyFlowTimeoutOrFailure(e);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("Interrupted").build();
+                    }
+                    boolean ok = Boolean.TRUE.equals(result.get("ok"));
+                    if (ok && session.recording) {
+                        ApplyFlowStepAction stepAction = stepActionFor(String.valueOf(action.get("type")));
+                        if (stepAction != null) {
+                            String selector = result.get("selector") != null ? String.valueOf(result.get("selector"))
+                                    : (action.get("selector") != null ? String.valueOf(action.get("selector")) : null);
+                            applyFlowManager.appendStepIfRecording(tabId,
+                                    new ApplyFlowStep(stepAction, selector, dataKey, dataKey == null ? staticValue : null));
+                        }
+                    }
+                    return toResult(result);
+                })
+                .build();
+    }
+
+    /** Finishes a recording session started by apply_flow_start_recording, persisting the draft as the platform's new ApplyFlow (upsert) if success and non-empty, discarding it otherwise. Either way the session is removed. */
+    private McpServerFeatures.SyncToolSpecification applyFlowFinishRecordingTool(ApplyFlowManager applyFlowManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("apply_flow_finish_recording")
+                .description("Finishes recording on this tab. success=true persists the recorded steps as this platform's "
+                        + "ApplyFlow (creating it, or replacing the whole flow — including any earlier steps kept from "
+                        + "resumeFromStepIndex — if one already existed), ready for background.js's replay engine to reuse "
+                        + "on every other marked vacancy on the same platform. success=false discards the draft without "
+                        + "touching whatever was already persisted for this platform.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "tabId", Map.of("type", "integer", "description", "From apply_flow_open_vacancy's result"),
+                        "success", Map.of("type", "boolean", "description", "true to persist the recorded steps, false to discard them")
+                ), "required", List.of("tabId", "success"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Long tabId = requireTabId(request);
+                    if (tabId == null) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("tabId is required").build();
+                    }
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    boolean success = Boolean.TRUE.equals(arguments.get("success"));
+                    // No finalUrl here (unlike the manual-recorder's record/finish) — an MCP-driven recording
+                    // session never reports a landing URL back through this tool, so this always resolves to
+                    // the platform's default flow, matching this tool's pre-existing behavior.
+                    boolean saved = applyFlowManager.finishRecording(tabId, success, null);
+                    return toResult(Map.of("saved", saved));
+                })
+                .build();
+    }
+
+    /** Inspects one platform's recorded flow — used before repairing a BROKEN one, or just to see what's there. */
+    private McpServerFeatures.SyncToolSpecification applyFlowGetTool(ApplyFlowManager applyFlowManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("apply_flow_get")
+                .description("Returns the recorded ApplyFlow for one ATS platform key (from apply_flow_open_vacancy's "
+                        + "platformKey): {platformKey, domain, status, version, brokenStepIndex, steps}. Errors if none is "
+                        + "recorded yet for this platform.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "platformKey", Map.of("type", "string")
+                ), "required", List.of("platformKey"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object platformKeyArg = arguments.get("platformKey");
+                    if (!(platformKeyArg instanceof String) || ((String) platformKeyArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("platformKey is required").build();
+                    }
+                    ApplyFlow flow = applyFlowManager.findByPlatformKey((String) platformKeyArg).orElse(null);
+                    if (flow == null) {
+                        return McpSchema.CallToolResult.builder().isError(true)
+                                .addTextContent("No flow recorded yet for platform '" + platformKeyArg + "'").build();
+                    }
+                    Map<String, Object> view = new HashMap<>();
+                    view.put("platformKey", flow.getPlatformKey());
+                    view.put("domain", flow.getDomain());
+                    view.put("status", flow.getStatus().name());
+                    view.put("version", flow.getVersion());
+                    view.put("brokenStepIndex", flow.getBrokenStepIndex());
+                    view.put("steps", applyFlowManager.deserializeSteps(flow.getStepsJson()));
+                    return toResult(view);
+                })
+                .build();
+    }
+
+    /**
+     * Lists every additional domain-keyed variant recorded for a platform alongside its default flow —
+     * e.g. a platform that sometimes stays on an internal 1-click modal and sometimes redirects to a
+     * different ATS domain ends up with one default flow plus one variant per distinct redirect domain
+     * (see {@code ApplyFlowManager#finishRecording}'s repair-vs-variant split). Replay always picks
+     * whichever one matches the page's actual landing domain on its own — this tool is for visibility
+     * into what's been recorded so far, not for choosing which one gets used.
+     */
+    private McpServerFeatures.SyncToolSpecification applyFlowListVariantsTool(ApplyFlowManager applyFlowManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("apply_flow_list_variants")
+                .description("Returns the default ApplyFlow plus every additional domain-keyed ApplyFlowVariant recorded "
+                        + "for one ATS platform key: {default: {domain, status, version, brokenStepIndex, stepCount} | null, "
+                        + "variants: [{domain, status, version, brokenStepIndex, stepCount}]}. A variant exists when a "
+                        + "repair/recording session finished on a different domain than it started on (e.g. an internal "
+                        + "1-click modal vs. a redirect to a different external ATS).")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "platformKey", Map.of("type", "string")
+                ), "required", List.of("platformKey"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object platformKeyArg = arguments.get("platformKey");
+                    if (!(platformKeyArg instanceof String) || ((String) platformKeyArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("platformKey is required").build();
+                    }
+                    String platformKey = (String) platformKeyArg;
+                    Map<String, Object> defaultView = applyFlowManager.findByPlatformKey(platformKey)
+                            .<Map<String, Object>>map(flow -> Map.of(
+                                    "domain", flow.getDomain(),
+                                    "status", flow.getStatus().name(),
+                                    "version", flow.getVersion(),
+                                    "brokenStepIndex", flow.getBrokenStepIndex() == null ? -1 : flow.getBrokenStepIndex(),
+                                    "stepCount", applyFlowManager.deserializeSteps(flow.getStepsJson()).size()))
+                            .orElse(null);
+                    List<Map<String, Object>> variantViews = applyFlowManager.listVariants(platformKey).stream()
+                            .map(v -> {
+                                Map<String, Object> view = new HashMap<>();
+                                view.put("domain", v.getDomain());
+                                view.put("status", v.getStatus().name());
+                                view.put("version", v.getVersion());
+                                view.put("brokenStepIndex", v.getBrokenStepIndex());
+                                view.put("stepCount", applyFlowManager.deserializeSteps(v.getStepsJson()).size());
+                                return view;
+                            })
+                            .toList();
+                    Map<String, Object> result = new HashMap<>();
+                    result.put("default", defaultView);
+                    result.put("variants", variantViews);
+                    return toResult(result);
+                })
+                .build();
+    }
+
+    /** Every ApplyFlow currently BROKEN — the batch runner's own worklist for what needs a repair recording session before those marked vacancies can proceed. */
+    private McpServerFeatures.SyncToolSpecification applyFlowListBrokenTool(ApplyFlowManager applyFlowManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("apply_flow_list_broken")
+                .description("Lists every ApplyFlow whose last replay failed (status BROKEN), oldest-broken first: "
+                        + "{platformKey, domain, brokenStepIndex, lastBrokenAt, stepCount}. Pass platformKey into "
+                        + "apply_flow_get for the full step list, open a marked vacancy on that platform via "
+                        + "apply_flow_open_vacancy, then apply_flow_start_recording(tabId, resumeFromStepIndex=brokenStepIndex) "
+                        + "to repair it.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    List<Map<String, Object>> views = applyFlowManager.findBroken().stream()
+                            .map(flow -> {
+                                Map<String, Object> view = new HashMap<>();
+                                view.put("platformKey", flow.getPlatformKey());
+                                view.put("domain", flow.getDomain());
+                                view.put("brokenStepIndex", flow.getBrokenStepIndex());
+                                view.put("lastBrokenAt", flow.getLastBrokenAt());
+                                view.put("stepCount", applyFlowManager.deserializeSteps(flow.getStepsJson()).size());
+                                return view;
+                            })
+                            .toList();
+                    return toResult(views);
+                })
+                .build();
+    }
+
+    /**
+     * Lets an external model give up auto-applying on a marked vacancy's platform: no flow was ever
+     * recorded for it, or the recorded/broken one can't be salvaged from this session. Marks that
+     * platform's ApplyFlow (creating one if none exists yet) as NO_FLOW so the vacancies page can flag
+     * it — its "Record" button turns red — for a human to record from scratch. Closes the session on
+     * this tab, same as apply_flow_finish_recording.
+     */
+    private McpServerFeatures.SyncToolSpecification applyFlowMarkNoFlowTool(ApplyFlowManager applyFlowManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("apply_flow_mark_no_flow")
+                .description("Marks this tab's platform as NO_FLOW: use when a marked vacancy's apply form can't be "
+                        + "automated from this session (no flow was ever recorded for its platform, or an existing one "
+                        + "is broken beyond repair here) — e.g. after apply_flow_open_vacancy/apply_flow_read_page show "
+                        + "the form isn't something you can drive. This flags the platform on the vacancies page (its "
+                        + "\"Record\" button turns red) so a human records it manually instead. Closes the session on "
+                        + "this tab, same as apply_flow_finish_recording(success=false).")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "tabId", Map.of("type", "integer", "description", "From apply_flow_open_vacancy's result")
+                ), "required", List.of("tabId"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Long tabId = requireTabId(request);
+                    if (tabId == null) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("tabId is required").build();
+                    }
+                    ApplyFlowManager.RecordingSession session = applyFlowManager.getSession(tabId);
+                    if (session == null) {
+                        return McpSchema.CallToolResult.builder().isError(true)
+                                .addTextContent("No open session for tabId " + tabId + " — call apply_flow_open_vacancy first").build();
+                    }
+                    applyFlowManager.markNoFlow(session.platformKey, session.domain);
+                    applyFlowManager.closeSession(tabId);
+                    return toResult(Map.of("marked", true, "platformKey", session.platformKey));
+                })
+                .build();
+    }
+
+    /**
+     * The entry point for 100% external-controlled auto-apply: dispatches one REPLAY_FLOW command per
+     * marked vacancy whose ATS platform has an ACTIVE recorded {@link ApplyFlow}, sequentially (one tab
+     * at a time — the extension has no way to drive two tabs' worth of form-filling concurrently),
+     * skipping anything without a usable flow instead of failing the whole batch. Each dispatch reuses
+     * {@link ApplyFlowBridgeService#dispatchAndWait} exactly like every other apply_flow_* tool — the
+     * side panel picks up the SSE command, opens the vacancy's tab, runs {@code background.js}'s existing
+     * {@code ApplyFlowRun} replay engine against it, and posts the outcome back to {@code
+     * POST /api/extension/apply-flow/result/{commandId}}, which is also where the resulting {@code
+     * job_postings}/{@code apply_flows} updates happen (see {@code
+     * ExtensionApiController#completeApplyFlowCommand}) — this tool only orchestrates, it never touches
+     * either table directly.
+     */
+    private McpServerFeatures.SyncToolSpecification applyFlowExecuteMarkedTool(ApplyFlowBridgeService bridgeService,
+                                                                                  ApplyFlowManager applyFlowManager,
+                                                                                  AtsPlatformDetector atsPlatformDetector,
+                                                                                  JobPostingManager jobPostingManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("apply_flow_execute_marked")
+                .description("Auto-applies to every marked vacancy (marked=true) whose ATS platform already has an ACTIVE "
+                        + "recorded apply flow — no LLM call, no per-vacancy decision-making, purely a deterministic replay of "
+                        + "each platform's recorded step sequence. Runs one vacancy at a time (opens its tab, replays the flow, "
+                        + "closes the tab) and, on success, the backend itself sets marked=false/appliedAt=now on that vacancy "
+                        + "and bumps the flow's lastUsedAt — no follow-up call needed. A vacancy whose platform has no flow yet, "
+                        + "or a BROKEN/NO_FLOW one, is skipped and reported rather than blocking the rest — use "
+                        + "apply_flow_list_broken / apply_flow_open_vacancy+apply_flow_start_recording to record or repair one, "
+                        + "or apply_flow_mark_no_flow to give up on it. Returns {processed, applied, failed, skipped, results: "
+                        + "[{jobId, platformKey, status}]}. Requires the extension's side panel to be open in Chrome.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    int applied = 0;
+                    int failed = 0;
+                    int skipped = 0;
+                    List<Map<String, Object>> results = new ArrayList<>();
+                    for (JobPosting job : jobPostingManager.findMarked()) {
+                        String jobId = job.getJobId();
+                        String url = job.getUrl();
+                        if (url == null || url.isBlank()) {
+                            skipped++;
+                            results.add(Map.of("jobId", jobId, "status", "SKIPPED_NO_URL"));
+                            continue;
+                        }
+                        String host = hostOf(url);
+                        String platformKey = atsPlatformDetector.resolvePlatformKey(host);
+                        // The vacancy's stored URL may not be where the apply form actually lands (a redirect could put
+                        // it on a different domain, matching an ApplyFlowVariant instead of the default flow) — that's
+                        // only known once ApplyFlowRun opens the tab, so this just checks *something* is ACTIVE for the
+                        // platform and lets the replay itself resolve the exact variant against the true landing domain.
+                        if (!applyFlowManager.hasAnyActive(platformKey)) {
+                            ApplyFlow flow = applyFlowManager.findByPlatformKey(platformKey).orElse(null);
+                            skipped++;
+                            String reason = flow == null ? "SKIPPED_NO_FLOW" : "SKIPPED_" + flow.getStatus().name();
+                            results.add(Map.of("jobId", jobId, "platformKey", platformKey, "status", reason));
+                            continue;
+                        }
+                        Map<String, Object> payload = Map.of("jobId", jobId, "url", url, "platformKey", platformKey);
+                        CompletableFuture<Map<String, Object>> future = bridgeService.dispatchAndWait(
+                                "REPLAY_FLOW", null, payload, APPLY_FLOW_REPLAY_TIMEOUT_SECONDS);
+                        Map<String, Object> outcome;
+                        try {
+                            outcome = future.get();
+                        } catch (ExecutionException | InterruptedException e) {
+                            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+                            outcome = Map.of("ok", false, "error", String.valueOf(e.getMessage()));
+                        }
+                        boolean ok = Boolean.TRUE.equals(outcome.get("ok"));
+                        if (ok) applied++; else failed++;
+                        results.add(Map.of("jobId", jobId, "platformKey", platformKey,
+                                "status", ok ? "APPLIED" : String.valueOf(outcome.getOrDefault("state", "FAILED"))));
+                    }
+                    Map<String, Object> summary = new HashMap<>();
+                    summary.put("processed", applied + failed + skipped);
+                    summary.put("applied", applied);
+                    summary.put("failed", failed);
+                    summary.put("skipped", skipped);
+                    summary.put("results", results);
+                    return toResult(summary);
+                })
+                .build();
+    }
+
+    private Long requireTabId(McpSchema.CallToolRequest request) {
+        Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+        Object tabIdArg = arguments.get("tabId");
+        return tabIdArg instanceof Number ? ((Number) tabIdArg).longValue() : null;
+    }
+
+    private McpSchema.CallToolResult awaitApplyFlowResult(CompletableFuture<Map<String, Object>> future) {
+        try {
+            Map<String, Object> result = future.get();
+            if (result.get("error") != null) {
+                return McpSchema.CallToolResult.builder().isError(true).addTextContent(String.valueOf(result.get("error"))).build();
+            }
+            return toResult(result);
+        } catch (ExecutionException e) {
+            return applyFlowTimeoutOrFailure(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return McpSchema.CallToolResult.builder().isError(true).addTextContent("Interrupted").build();
+        }
+    }
+
+    private McpSchema.CallToolResult applyFlowTimeoutOrFailure(ExecutionException e) {
+        boolean timedOut = e.getCause() instanceof TimeoutException;
+        return McpSchema.CallToolResult.builder().isError(true)
+                .addTextContent(timedOut
+                        ? "No response from the extension within " + APPLY_FLOW_TIMEOUT_SECONDS
+                                + "s. Is the side panel open in Chrome?"
+                        : "Failed: " + e.getCause())
                 .build();
     }
 

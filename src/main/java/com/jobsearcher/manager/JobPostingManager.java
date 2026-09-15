@@ -43,6 +43,12 @@ public class JobPostingManager {
         return repository.existsByMarkedTrue();
     }
 
+    /** Backs the "Auto-apply marked" batch runner — see {@code JobPostingRepository#findByMarkedTrueOrderByMarkedAtAsc}. */
+    @Transactional(readOnly = true)
+    public List<JobPosting> findMarked() {
+        return repository.findByMarkedTrueOrderByMarkedAtAsc();
+    }
+
     /** Every vacancy the user has applied to ({@code appliedAt} set), newest application first — for the `/applications` page. */
     @Transactional(readOnly = true)
     public List<JobPosting> findApplied() {

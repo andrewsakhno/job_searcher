@@ -165,7 +165,7 @@ function renderCoverLetterButton(job, coverLetterJobIds, errorCoverLetterJobIds,
         + ` data-generated="${generated}" data-error="${errored}" data-ats-warning="${atsWarn}" title="${title}"><i class="bi ${icon}"></i></button>`;
 }
 
-export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null, cvMatchQueuedJobIds = null, cvMatchQueueTooltips = null, generatedCvJobIds = null, errorCvJobIds = null, atsWarningCvJobIds = null, needsInputCvJobIds = null, coverLetterJobIds = null, errorCoverLetterJobIds = null, atsWarningCoverLetterJobIds = null, appliedCompanies = null, deviationQueuedJobIds = null) {
+export function renderJobRow(job, preferredHighlightSet = null, preferredNames = null, columnVisibility = null, preferredTitleJobIds = null, excludedTitleJobIds = null, refreshableSources = null, cvMatchQueuedJobIds = null, cvMatchQueueTooltips = null, generatedCvJobIds = null, errorCvJobIds = null, atsWarningCvJobIds = null, needsInputCvJobIds = null, coverLetterJobIds = null, errorCoverLetterJobIds = null, atsWarningCoverLetterJobIds = null, appliedCompanies = null, deviationQueuedJobIds = null, noFlowJobIds = null, activeFlowJobIds = null, brokenFlowJobIds = null, brokenFlowStepIndexByJobId = null) {
     const tr = document.createElement('tr');
     tr.id = 'row-' + job.jobId;
     tr.dataset.url = job.url || '';
@@ -245,6 +245,16 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
                 <button class="btn btn-sm btn-outline-success apply-btn" data-id="${escapeAttr(job.jobId)}" ${job.appliedAt || job.dismissed ? 'disabled' : ''}>Apply</button>
                 <button class="btn btn-sm btn-outline-danger delete-btn" data-id="${escapeAttr(job.jobId)}" ${job.appliedAt || job.dismissed ? 'disabled' : ''}>Delete</button>
                 <button class="btn btn-sm btn-outline-warning mark-btn" data-id="${escapeAttr(job.jobId)}">${job.marked ? 'Unmark' : 'Mark'}</button>
+                ${activeFlowJobIds?.has(job.jobId) ? `<span class="badge flow-ready-badge" title="A working recorded apply flow exists for this platform — one-click auto-apply is available.">⚡ Ready</span>` : ''}
+                ${brokenFlowJobIds?.has(job.jobId) ? `<span class="badge flow-broken-badge" title="This platform's recorded apply flow broke on a previous replay — needs a quick repair recording.">⚠️ Needs Repair</span>` : ''}
+                <button class="btn btn-sm btn-outline-primary flow-btn${activeFlowJobIds?.has(job.jobId) ? ' flow-btn-ready' : ''}${job.flowStatus === 'NEEDS_INPUT' ? ' btn-warning' : (job.flowStatus === 'DONE' ? ' btn-success' : (job.flowStatus === 'ERROR' ? ' btn-danger' : ''))}"
+                        data-id="${escapeAttr(job.jobId)}" data-url="${escapeAttr(job.url || '')}"
+                        title="Auto-fill this vacancy's application form via the Job Searcher Helper extension">${job.flowStatus == null ? 'Flow' : escapeHtml(job.flowStatus)}</button>
+                ${brokenFlowJobIds?.has(job.jobId)
+                    ? `<button class="btn btn-sm record-flow-btn record-flow-btn-broken" data-id="${escapeAttr(job.jobId)}" data-url="${escapeAttr(job.url || '')}" data-resume-from-step-index="${escapeAttr(String(brokenFlowStepIndexByJobId?.[job.jobId] ?? ''))}"
+                        title="This platform's apply flow broke on a previous replay — click to repair it (resumes recording from the broken step)">🔧 Repair</button>`
+                    : `<button class="btn btn-sm btn-outline-secondary record-flow-btn${noFlowJobIds?.has(job.jobId) ? ' record-flow-btn-no-flow' : ''}" data-id="${escapeAttr(job.jobId)}" data-url="${escapeAttr(job.url || '')}"
+                        title="${noFlowJobIds?.has(job.jobId) ? 'This platform has no working apply flow (auto-apply gave up) — record it manually' : "Record this platform's ATS apply flow by filling out the real form yourself — replayed automatically on every other vacancy on the same platform"}">🔴 Record</button>`}
             </div>
             <div class="d-flex flex-wrap gap-1 mt-1">
                 ${renderCvGenButton(job, generatedCvJobIds, errorCvJobIds, atsWarningCvJobIds, needsInputCvJobIds)}

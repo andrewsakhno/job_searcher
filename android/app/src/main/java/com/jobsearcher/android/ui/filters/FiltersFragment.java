@@ -35,9 +35,11 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
@@ -60,14 +62,16 @@ public class FiltersFragment extends Fragment {
      *  full backing list for the type, while {@code chips}/{@code chipEntries} only cover the
      *  prefix that has actually been materialized as views so far. */
     private static class SectionViews {
+        final String type;
         final View sectionView;
         final ChipGroup chipGroup;
-        final List<FilterEntryEntity> entries;
+        List<FilterEntryEntity> entries;
         final List<Chip> chips = new ArrayList<>();
         final List<FilterEntryEntity> chipEntries = new ArrayList<>();
         int loadedCount = 0;
         boolean loading = false;
-        SectionViews(View sectionView, ChipGroup chipGroup, List<FilterEntryEntity> entries) {
+        SectionViews(String type, View sectionView, ChipGroup chipGroup, List<FilterEntryEntity> entries) {
+            this.type = type;
             this.sectionView = sectionView;
             this.chipGroup = chipGroup;
             this.entries = entries;
@@ -149,9 +153,10 @@ public class FiltersFragment extends Fragment {
      * Regroups every entry by filter type — expensive (this table can hold thousands of entries
      * across titles/locations/skills) — so it only runs when the underlying data actually
      * changed (a filter add/remove reaching Room), and the grouping itself happens off the UI
-     * thread. Section skeletons are then created on the main thread, but each section's chips
-     * are filled in lazily by {@link #loadNextBatch}, not all at once. Typing in the search box
-     * must NOT go through here: see {@link #applySearchFilter} for that path.
+     * thread. The result is then diffed against what's on screen by
+     * {@link #reconcileGroupedEntries}, not used to tear everything down — see that method for
+     * why. Typing in the search box must NOT go through here: see {@link #applySearchFilter} for
+     * that path.
      */
     private void rebuildAllChips(List<FilterEntryEntity> entries) {
         lazyLoadExecutor.execute(() -> {
@@ -162,21 +167,68 @@ public class FiltersFragment extends Fragment {
                 .collect(Collectors.groupingBy(e -> e.filterType));
             mainHandler.post(() -> {
                 if (getView() == null) return;
-                applyGroupedEntries(grouped);
+                reconcileGroupedEntries(grouped);
             });
         });
     }
 
-    private void applyGroupedEntries(Map<String, List<FilterEntryEntity>> grouped) {
-        container.removeAllViews();
-        sections.clear();
+    /**
+     * Diffs the latest DB snapshot against what's on screen instead of tearing every section
+     * down and lazily rebuilding it — most emissions here are just the LiveData echo of a single
+     * chip's own optimistic removal (see {@link #removeChipAnimated}), which has already been
+     * applied locally, so this is normally a no-op. Only a genuinely new entry (e.g. added via
+     * the dialog, or synced in) triggers a refresh, and it's scoped to that one section.
+     */
+    private void reconcileGroupedEntries(Map<String, List<FilterEntryEntity>> grouped) {
         for (String type : FILTER_TYPES) {
-            List<FilterEntryEntity> section = grouped.getOrDefault(type, List.of());
-            if (!section.isEmpty()) {
-                addSection(type, section);
+            List<FilterEntryEntity> newEntries = grouped.getOrDefault(type, List.of());
+            SectionViews section = sections.get(type);
+            if (section == null) {
+                if (!newEntries.isEmpty()) addSection(type, newEntries);
+                continue;
             }
+            if (newEntries.isEmpty()) {
+                sections.remove(type);
+                container.removeView(section.sectionView);
+                continue;
+            }
+            reconcileSection(section, newEntries);
         }
         applySearchFilter();
+    }
+
+    private static String entryKey(FilterEntryEntity e) {
+        return e.filterType + " " + e.value;
+    }
+
+    private void reconcileSection(SectionViews section, List<FilterEntryEntity> newEntries) {
+        Set<String> oldKeys = new HashSet<>();
+        for (FilterEntryEntity e : section.entries) oldKeys.add(entryKey(e));
+        boolean hasAddition = false;
+        for (FilterEntryEntity e : newEntries) {
+            if (!oldKeys.contains(entryKey(e))) { hasAddition = true; break; }
+        }
+        if (hasAddition) {
+            // Not the hot "single removal" path — cheap enough to refresh just this section
+            // fresh, without touching any other section already on screen.
+            sections.remove(section.type);
+            container.removeView(section.sectionView);
+            addSection(section.type, newEntries);
+            return;
+        }
+
+        Set<String> newKeys = new HashSet<>();
+        for (FilterEntryEntity e : newEntries) newKeys.add(entryKey(e));
+        for (int i = section.chipEntries.size() - 1; i >= 0; i--) {
+            FilterEntryEntity e = section.chipEntries.get(i);
+            if (!newKeys.contains(entryKey(e))) {
+                Chip chip = section.chips.remove(i);
+                section.chipEntries.remove(i);
+                section.loadedCount--;
+                removeWithReflow(section.chipGroup, chip);
+            }
+        }
+        section.entries = new ArrayList<>(newEntries);
     }
 
     /** Creates a section's header/ChipGroup only; its chips are filled in by loadNextBatch. */
@@ -188,7 +240,7 @@ public class FiltersFragment extends Fragment {
         tvTitle.setText(FilterTypeLabels.forType(requireContext(), title));
 
         ChipGroup chipGroup = sectionView.findViewById(R.id.chip_group);
-        SectionViews sectionViews = new SectionViews(sectionView, chipGroup, entries);
+        SectionViews sectionViews = new SectionViews(title, sectionView, chipGroup, new ArrayList<>(entries));
         sections.put(title, sectionViews);
         container.addView(sectionView);
 
@@ -229,7 +281,7 @@ public class FiltersFragment extends Fragment {
                     Chip chip = built.get(i);
                     FilterEntryEntity entry = batch.get(i);
                     chip.setOnCloseIconClickListener(
-                        v -> removeChipAnimated(section.sectionView, section.chipGroup, chip, entry));
+                        v -> removeChipAnimated(section, chip, entry));
                     section.chipGroup.addView(chip);
                     section.chips.add(chip);
                     section.chipEntries.add(entry);
@@ -296,20 +348,32 @@ public class FiltersFragment extends Fragment {
      * chips into the freed space; if it was the last chip in its section, the whole section
      * collapses the same way. The DB write happens in the background alongside the animation.
      */
-    private void removeChipAnimated(View sectionView, ChipGroup chipGroup, Chip chip, FilterEntryEntity entry) {
+    private void removeChipAnimated(SectionViews section, Chip chip, FilterEntryEntity entry) {
         chip.setCloseIconVisible(false);
         chip.setEnabled(false);
         removeFilter(entry);
+
+        // Apply the removal to this section's bookkeeping now, optimistically, so that when the
+        // LiveData observer echoes this same change back (see reconcileSection), it sees nothing
+        // new to do instead of re-deriving the removal a second time.
+        int idx = section.chipEntries.indexOf(entry);
+        if (idx >= 0) {
+            section.chips.remove(idx);
+            FilterEntryEntity removed = section.chipEntries.remove(idx);
+            section.loadedCount--;
+            section.entries.remove(removed);
+        }
 
         chip.animate()
             .alpha(0f).scaleX(0.6f).scaleY(0.6f)
             .setDuration(180)
             .withEndAction(() -> {
                 if (getView() == null) return;
-                if (chipGroup.getChildCount() <= 1) {
-                    removeWithReflow(container, sectionView);
+                if (section.chipGroup.getChildCount() <= 1) {
+                    sections.remove(section.type);
+                    removeWithReflow(container, section.sectionView);
                 } else {
-                    removeWithReflow(chipGroup, chip);
+                    removeWithReflow(section.chipGroup, chip);
                 }
             })
             .start();

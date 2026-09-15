@@ -343,26 +343,29 @@ public class CvGenerateController {
     }
 
     @GetMapping("/cv-generate/pdf")
-    public ResponseEntity<byte[]> downloadPdf(@RequestParam String jobId) {
-        GeneratedCv cv = generatedCvManager.findByJobId(jobId).orElse(null);
+    public ResponseEntity<byte[]> downloadPdf(@RequestParam(required = false) String jobId) {
+        GeneratedCv cv = (jobId != null && !jobId.isBlank())
+                ? generatedCvManager.findByJobId(jobId).orElse(null)
+                : null;
+        if (cv == null || "ERROR".equals(cv.getStatus())) {
+            cv = generatedCvManager.findLatestWorking().orElse(null);
+        }
         if (cv == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(("No generated CV for " + jobId).getBytes(StandardCharsets.UTF_8));
-        }
-        if ("ERROR".equals(cv.getStatus())) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(("PDF unavailable — CV generation failed for this vacancy").getBytes(StandardCharsets.UTF_8));
+                    .body(("No generated CV available").getBytes(StandardCharsets.UTF_8));
         }
         try {
             byte[] pdf = cv.getPdfBytes();
             if (pdf == null || pdf.length == 0) {
                 // Row predates HTML/PDF persistence — render once and backfill the stored pair.
                 CvDocument doc = generationService.parse(cv.getContentJson());
-                generationService.renderAndStore(jobId, doc);
+                generationService.renderAndStore(cv.getJobId(), doc);
                 pdf = renderService.renderPdf(doc);
             }
             String candidateName = generationService.parse(cv.getContentJson()).name();
-            String vacancyTitle = jobPostingManager.findByJobId(jobId).map(JobPosting::getTitle).orElse("");
+            String vacancyTitle = (jobId != null && !jobId.isBlank())
+                    ? jobPostingManager.findByJobId(jobId).map(JobPosting::getTitle).orElse("")
+                    : "";
             String filename = sanitizeFilename(
                     (candidateName == null || candidateName.isBlank() ? "CV" : candidateName)
                             + " - CV"

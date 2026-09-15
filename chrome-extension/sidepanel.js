@@ -125,6 +125,14 @@ const facebookScrapeBtn = document.getElementById('facebookScrapeBtn');
 const facebookStatus = document.getElementById('facebookStatus');
 const facebookCollectAllBtn = document.getElementById('facebookCollectAllBtn');
 const facebookCollectStopBtn = document.getElementById('facebookCollectStopBtn');
+const applyFlowStatusDot = document.getElementById('applyFlowStatusDot');
+const applyFlowStatusLabel = document.getElementById('applyFlowStatusLabel');
+const applyFlowActivityLog = document.getElementById('applyFlowActivityLog');
+const applyFlowRecordPanel = document.getElementById('applyFlowRecordPanel');
+const applyFlowRecordStatus = document.getElementById('applyFlowRecordStatus');
+const applyFlowRecordWarning = document.getElementById('applyFlowRecordWarning');
+const applyFlowRecordFinishBtn = document.getElementById('applyFlowRecordFinishBtn');
+const applyFlowRecordCancelBtn = document.getElementById('applyFlowRecordCancelBtn');
 // Fallback only, used if the settings fetch fails — mirrors background.js's own constant of the same name.
 const FACEBOOK_POST_MAX_AGE_HOURS_FALLBACK = 24;
 const facebookCollectStatus = document.getElementById('facebookCollectStatus');
@@ -226,6 +234,12 @@ setInterval(refreshWebappConnection, 15000);
 // (GET next-command / POST result) rather than a push channel, matching every other extension<->backend
 // flow in this app.
 
+// content.js message types that only ever make sense answered by a Facebook tab's own top frame —
+// see the generic relay branch below for why these need frameId:0 pinned explicitly.
+const FACEBOOK_TOP_FRAME_DEBUG_MESSAGE_TYPES = new Set([
+  'SCRAPE_FACEBOOK_GROUP_LIST', 'SCRAPE_FACEBOOK_POSTS', 'DEBUG_SCRAPE_FACEBOOK_POSTS', 'FACEBOOK_SCROLL_LOAD_MORE'
+]);
+
 async function pollDebugCommand() {
   let command;
   try {
@@ -254,6 +268,19 @@ async function pollDebugCommand() {
       const entries = command.payload?.entries || {};
       await chrome.storage.local.set(entries);
       result = { ok: true, wrote: Object.keys(entries) };
+    } else if (command.type === 'DEBUG_PANEL_TAB_INFO') {
+      // Answered directly in this side panel's own context, no tab relay — for diagnosing "Could not
+      // establish connection" reports from every other debug command: confirms which window this panel
+      // is actually bound to (sidepanelWindowId, set once at panel-open time) and what getActiveTab()
+      // currently resolves to within it, since a stale/wrong window binding looks identical from the
+      // relayed side (every tab message just fails the same way) to "no content script in the tab".
+      const currentTab = await getActiveTab();
+      const allTabs = await chrome.tabs.query({});
+      result = {
+        sidepanelWindowId,
+        resolvedActiveTab: currentTab ? { id: currentTab.id, url: currentTab.url, windowId: currentTab.windowId } : null,
+        allTabs: allTabs.map((t) => ({ id: t.id, url: t.url, windowId: t.windowId, active: t.active }))
+      };
     } else {
       const tab = await getActiveTab();
       if (!tab?.id) {
@@ -264,7 +291,14 @@ async function pollDebugCommand() {
         // Generic relay (linkedin_debug_action MCP tool): command.type is itself a content.js runtime
         // message type (e.g. SEND_LINKEDIN_REPLY, INSERT_LINKEDIN_REPLY), command.payload its extra
         // fields — forwarded verbatim so a new debug action never needs a change on this side.
-        result = await chrome.tabs.sendMessage(tab.id, { type: command.type, ...(command.payload || {}) });
+        // Facebook's own scrape/list message types are pinned to frameId 0 for the same reason the
+        // real callers in background.js/scrapeAndIngestFacebookPosts are: manifest.json's
+        // all_frames:true gives every ad/chat iframe on the tab its own content.js instance too, and
+        // an untargeted send resolves from whichever frame answers first — a trivial empty iframe can
+        // beat the real top-frame content still scanning a large Facebook DOM, making a debug call
+        // silently report "0 groups"/"0 posts" even when the real page has plenty.
+        const options = FACEBOOK_TOP_FRAME_DEBUG_MESSAGE_TYPES.has(command.type) ? { frameId: 0 } : undefined;
+        result = await chrome.tabs.sendMessage(tab.id, { type: command.type, ...(command.payload || {}) }, options);
       }
     }
   } catch (e) {
@@ -417,6 +451,144 @@ function connectChatControlStream() {
 }
 
 connectChatControlStream();
+
+// ---- MCP apply-flow bridge --------------------------------------------------------------------------
+// Structural twin of the chat-control bridge above (com.jobsearcher.service.ApplyFlowBridgeService) —
+// backs the apply_flow_* MCP tools so an external model can record/replay a "fill out this application"
+// step sequence on a vacancy's own apply page. Routed by tabId rather than a LinkedIn threadId:
+// OPEN_VACANCY has no tab yet (this file creates one and reports its id back); every other command
+// already carries the tabId a prior OPEN_VACANCY returned, so — unlike chat-control's SEND_MESSAGE —
+// there's no need to search open tabs for a URL match.
+
+/** Local copies of background.js's own generic tab-load-wait/retry-send helpers (waitForFacebookTabLoad/sendTabMessageWithRetry) — separate unbundled scripts, no shared import, same "kept as a literal copy" precedent as linkedinThreadIdFromUrlForChatControl above. */
+function waitForApplyFlowTabLoad(tabId, timeoutMs = 20000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(listener); resolve(); } };
+    const timer = setTimeout(finish, timeoutMs);
+    function listener(id, changeInfo) {
+      if (id === tabId && changeInfo.status === 'complete') { clearTimeout(timer); finish(); }
+    }
+    chrome.tabs.onUpdated.addListener(listener);
+  });
+}
+
+function sendApplyFlowTabMessageWithRetry(tabId, message, retries = 3, delayMs = 1000) {
+  return new Promise((resolve) => {
+    let attempt = 0;
+    const tryOnce = () => {
+      attempt++;
+      chrome.tabs.sendMessage(tabId, message).then(resolve).catch(() => {
+        if (attempt >= retries) { resolve(null); return; }
+        setTimeout(tryOnce, delayMs);
+      });
+    };
+    tryOnce();
+  });
+}
+
+async function executeApplyFlowCommand(command) {
+  let result;
+  try {
+    const claimRes = await fetch(`${API_BASE}/api/extension/apply-flow/claim/${encodeURIComponent(command.id)}`, { method: 'POST' });
+    if (claimRes.status === 409) return; // another open side panel window already claimed this one
+    if (!claimRes.ok) return;
+    if (command.type === 'OPEN_VACANCY') {
+      const url = command.payload?.url;
+      if (!url) {
+        result = { error: 'payload.url is required' };
+      } else {
+        const tab = await chrome.tabs.create({ url, active: true });
+        await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        await waitForApplyFlowTabLoad(tab.id);
+        const finalTab = await chrome.tabs.get(tab.id).catch(() => null);
+        result = { tabId: tab.id, finalUrl: (finalTab && finalTab.url) || url };
+      }
+    } else if (command.type === 'READ_PAGE') {
+      const res = await sendApplyFlowTabMessageWithRetry(command.tabId, { type: 'AGENT_READ_PAGE' });
+      result = res || { error: `no response from tab ${command.tabId} — is it still open?` };
+    } else if (command.type === 'EXECUTE_STEP') {
+      const res = await sendApplyFlowTabMessageWithRetry(command.tabId, { type: 'AGENT_EXECUTE_ACTION', action: command.payload?.action });
+      result = res || { ok: false, error: `no response from tab ${command.tabId} — is it still open?` };
+    } else if (command.type === 'REPLAY_FLOW') {
+      const jobId = command.payload?.jobId;
+      const url = command.payload?.url;
+      logApplyFlowActivity(`Auto-applying ${jobId}…`);
+      const res = await chrome.runtime.sendMessage({ type: 'APPLY_FLOW_REPLAY_ONE', jobId, url }).catch(() => null);
+      result = res
+          ? { ok: res.ok, jobId, url, platformKey: res.platformKey, state: res.state }
+          : { ok: false, jobId, url, error: 'background.js gave no response' };
+      logApplyFlowActivity(`${jobId}: ${result.ok ? 'applied' : (result.state || result.error || 'failed')}`);
+      renderApplyFlowRepairLink(result);
+    } else {
+      result = { error: `unknown apply-flow command type: ${command.type}` };
+    }
+  } catch (e) {
+    result = { error: e.message };
+  }
+  try {
+    await fetch(`${API_BASE}/api/extension/apply-flow/result/${encodeURIComponent(command.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(result || {})
+    });
+  } catch (e) {
+    // best-effort — if this fails, the MCP tool call just times out with "no response" rather than hanging forever
+  }
+}
+
+/** Appends one line to the always-visible activity log (no manual trigger any more — see ARCHITECTURE.md "100% external control"), capped so a long-running MCP session doesn't grow the DOM unbounded. */
+const APPLY_FLOW_LOG_MAX_LINES = 50;
+function logApplyFlowActivity(text) {
+  if (!applyFlowActivityLog) return;
+  const line = document.createElement('div');
+  line.className = 'agent-history-row';
+  line.textContent = `${new Date().toLocaleTimeString()} — ${text}`;
+  applyFlowActivityLog.prepend(line);
+  while (applyFlowActivityLog.children.length > APPLY_FLOW_LOG_MAX_LINES) {
+    applyFlowActivityLog.removeChild(applyFlowActivityLog.lastChild);
+  }
+}
+
+/** Drives the always-visible "Auto-apply" status dot/label — reflects the polling loop below's own last fetch outcome (no manual trigger exists any more, see ARCHITECTURE.md's "100% external control" note). */
+function setApplyFlowStatus(online) {
+  if (applyFlowStatusDot) {
+    applyFlowStatusDot.classList.toggle('connected', online);
+    applyFlowStatusDot.classList.toggle('disconnected', !online);
+  }
+  if (applyFlowStatusLabel) {
+    applyFlowStatusLabel.textContent = online ? 'Online — ready for MCP commands' : 'Offline — reconnecting…';
+  }
+}
+
+const APPLY_FLOW_POLL_INTERVAL_MS = 2000;
+let applyFlowPollInFlight = false;
+
+/**
+ * Polls for pending apply-flow commands every 2s instead of an SSE stream (chat-control above still uses
+ * SSE) — the SSE connection to this endpoint was observed dropping without reliably reconnecting.
+ * executeApplyFlowCommand already claims each command itself (POST .../claim/{id}, 409 on a race with
+ * another open panel window), so running every pending command through it on each tick is a safe,
+ * naturally-deduped drop-in for what the stream's 'command' event used to do.
+ */
+async function pollApplyFlowCommands() {
+  if (applyFlowPollInFlight) return;
+  applyFlowPollInFlight = true;
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/apply-flow/pending`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    setApplyFlowStatus(true);
+    const commands = await res.json();
+    commands.forEach(executeApplyFlowCommand);
+  } catch (e) {
+    setApplyFlowStatus(false);
+  } finally {
+    applyFlowPollInFlight = false;
+  }
+}
+
+pollApplyFlowCommands();
+setInterval(pollApplyFlowCommands, APPLY_FLOW_POLL_INTERVAL_MS);
 
 // ---- LinkedIn Auto-Check ---------------------------------------------------------------------------
 // Always visible — configures background.js's periodic alarm and shows what it's found. The interval is persisted server-side
@@ -823,7 +995,11 @@ async function scrapeAndIngestFacebookPosts() {
     // Facebook virtualizes off-screen posts as empty [role="article"] placeholders until scrolled
     // into view, so scraping immediately misses anything below the fold — same reason
     // FacebookCollectRun scrolls before each scrape (background.js).
-    await chrome.tabs.sendMessage(tab.id, { type: 'FACEBOOK_SCROLL_LOAD_MORE', rounds: 3 });
+    // frameId: 0 — manifest.json's all_frames:true means this tab's own ad/chat iframes each run
+    // content.js too; without pinning to the top frame, chrome.tabs.sendMessage's default
+    // first-response-wins broadcast can resolve from an unrelated empty iframe instead (see
+    // background.js#sendTabMessageWithRetry's own comment for the full story).
+    await chrome.tabs.sendMessage(tab.id, { type: 'FACEBOOK_SCROLL_LOAD_MORE', rounds: 3 }, { frameId: 0 });
     facebookStatus.textContent = 'Scraping…';
     // Same window as the /fbgroups page's "За последние, ч" setting (ExtensionApiController#facebookMaxAgeHours),
     // so a manual scrape only keeps posts as recent as the webapp is currently configured to show —
@@ -835,7 +1011,7 @@ async function scrapeAndIngestFacebookPosts() {
     } catch (e) {
       // best-effort — an unreachable backend degrades to "no age filter" rather than blocking the scrape
     }
-    const scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_FACEBOOK_POSTS', maxAgeHours });
+    const scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_FACEBOOK_POSTS', maxAgeHours }, { frameId: 0 });
     const posts = scrapeRes?.posts || [];
     if (!posts.length) {
       facebookStatus.textContent = 'No posts found on this page';
@@ -907,6 +1083,89 @@ chrome.runtime.onMessage.addListener((msg) => {
     facebookCollectStatus.textContent = msg.error
       ? `Failed: ${msg.error}`
       : `Done — ${msg.current}/${msg.total} groups, ${msg.ingestedTotal} new, ${msg.skippedTotal} already seen`;
+  }
+});
+
+// ---- Manual apply-flow recording (side panel status/controls) ------------------------------------
+// The recording itself is started from vacancies.html's per-row "Record" button (or a "Repair" link
+// below), relayed through content.js/background.js exactly like the single-vacancy Flow button — this
+// panel only ever reflects state background.js already owns (recordingTabs), never starts one itself.
+let applyFlowRecordingTabId = null;
+
+/**
+ * One "Repair" link per REPLAY_FLOW result the apply_flow_execute_marked MCP tool reports back as
+ * NEEDS_REPAIR/SITE_UNKNOWN, appended to the activity log next to that vacancy's own line — resumes a
+ * manual recording session from that platform's own brokenStepIndex (fetched lazily on click, not for
+ * every result up front) instead of re-recording the whole flow from scratch. Additive (one call per
+ * REPLAY_FLOW completion) rather than replacing a whole batch's worth at once, since there is no more
+ * single "batch done" moment to render them all together.
+ */
+function renderApplyFlowRepairLink(result) {
+  if (result.state !== 'NEEDS_REPAIR' && result.state !== 'SITE_UNKNOWN') return;
+  const url = result.url;
+  if (!url) return;
+  const link = document.createElement('a');
+  link.className = 'agent-history-row agent-history-fail';
+  link.href = '#';
+  link.textContent = `Repair ${result.jobId} (${result.state})`;
+  link.style.display = 'block';
+  link.onclick = async (e) => {
+    e.preventDefault();
+    let resumeFromStepIndex;
+    try {
+      const host = new URL(url).hostname;
+      const keyRes = await fetch(`${API_BASE}/api/extension/apply-flow/platform-key?host=${encodeURIComponent(host)}`);
+      const { platformKey } = keyRes.ok ? await keyRes.json() : { platformKey: host };
+      const flowRes = await fetch(`${API_BASE}/api/extension/apply-flow?platformKey=${encodeURIComponent(platformKey)}`);
+      if (flowRes.ok) {
+        const flow = await flowRes.json();
+        if (flow.brokenStepIndex != null) resumeFromStepIndex = flow.brokenStepIndex;
+      }
+    } catch (err) {
+      // fall through with resumeFromStepIndex left undefined — a fresh recording is still useful
+    }
+    chrome.runtime.sendMessage({ type: 'APPLY_FLOW_RECORD_START', jobId: result.jobId, url, resumeFromStepIndex });
+  };
+  if (applyFlowActivityLog) applyFlowActivityLog.prepend(link);
+}
+
+applyFlowRecordFinishBtn.onclick = () => {
+  if (applyFlowRecordingTabId == null) return;
+  chrome.runtime.sendMessage({ type: 'APPLY_FLOW_RECORD_FINISH', tabId: applyFlowRecordingTabId, success: true });
+};
+
+applyFlowRecordCancelBtn.onclick = () => {
+  if (applyFlowRecordingTabId == null) return;
+  chrome.runtime.sendMessage({ type: 'APPLY_FLOW_RECORD_FINISH', tabId: applyFlowRecordingTabId, success: false });
+};
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === 'APPLY_FLOW_RECORDING_STARTED') {
+    applyFlowRecordingTabId = msg.tabId;
+    applyFlowRecordPanel.style.display = '';
+    applyFlowRecordStatus.textContent = `Recording for platform "${msg.platformKey}" — 0 steps`;
+    if (msg.existingFlow) {
+      applyFlowRecordWarning.style.display = '';
+      applyFlowRecordWarning.textContent = `This platform already has a ${msg.existingFlow.stepCount}-step ${msg.existingFlow.status} flow — Finish & Save will replace it.`;
+    } else {
+      applyFlowRecordWarning.style.display = 'none';
+    }
+    return;
+  }
+  if (msg.type === 'APPLY_FLOW_TAB_CHANGED') {
+    if (msg.oldTabId === applyFlowRecordingTabId) applyFlowRecordingTabId = msg.newTabId;
+    return;
+  }
+  if (msg.type === 'APPLY_FLOW_STEP_RECORDED') {
+    if (msg.tabId !== applyFlowRecordingTabId) return;
+    const count = msg.stepCount == null ? '?' : msg.stepCount;
+    applyFlowRecordStatus.textContent = applyFlowRecordStatus.textContent.replace(/\d+ steps$|\? steps$/, `${count} steps`);
+    return;
+  }
+  if (msg.type === 'APPLY_FLOW_RECORDING_FINISHED') {
+    if (msg.tabId !== applyFlowRecordingTabId) return;
+    applyFlowRecordingTabId = null;
+    applyFlowRecordPanel.style.display = 'none';
   }
 });
 

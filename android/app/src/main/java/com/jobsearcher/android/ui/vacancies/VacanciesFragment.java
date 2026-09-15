@@ -51,6 +51,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -414,7 +415,11 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         dbExecutor.execute(() -> {
             db.vacancyDao().dismissVacancy(vacancy.jobId);
             if (Boolean.TRUE.equals(vacancy.marked)) {
-                String nowIso = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+                // UTC, not the device zone: the webapp's "newer wins" merge for `marked`
+                // (SyncService#applyMarkedChanges) compares this against its own UTC-based
+                // LocalDateTime.now() as a naive value with no zone info, so a device-local
+                // timestamp here would carry a permanent offset equal to the phone's UTC delta.
+                String nowIso = LocalDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
                 db.vacancyDao().setMarked(vacancy.jobId, false, nowIso);
             }
             List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);
@@ -428,7 +433,8 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     @Override
     public void onMark(VacancyEntity vacancy, boolean marked) {
         String keyword = etSearch.getText().toString().trim();
-        String nowIso = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        // UTC — see onDismiss's setMarked(false) call for why this must match the server's clock.
+        String nowIso = LocalDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
         dbExecutor.execute(() -> {
             db.vacancyDao().setMarked(vacancy.jobId, marked, nowIso);
             List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);

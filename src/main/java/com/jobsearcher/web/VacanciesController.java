@@ -2,14 +2,17 @@ package com.jobsearcher.web;
 
 import com.jobsearcher.config.VacanciesColumnsConfig;
 import com.jobsearcher.manager.AppliedVacancyManager;
+import com.jobsearcher.manager.ApplyFlowManager;
 import com.jobsearcher.manager.FilterStateManager;
 import com.jobsearcher.manager.GeneratedCoverLetterManager;
 import com.jobsearcher.manager.GeneratedCvManager;
 import com.jobsearcher.manager.JobPostingManager;
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.model.ApplyFlow;
 import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.scraper.JobScraper;
+import com.jobsearcher.service.AtsPlatformDetector;
 import com.jobsearcher.service.CvMatchService;
 import com.jobsearcher.service.PreferredMatchService;
 import com.jobsearcher.service.RateLimiterService;
@@ -62,6 +65,8 @@ public class VacanciesController {
     private final GeneratedCvManager generatedCvManager;
     private final GeneratedCoverLetterManager generatedCoverLetterManager;
     private final RateLimiterService rateLimiterService;
+    private final ApplyFlowManager applyFlowManager;
+    private final AtsPlatformDetector atsPlatformDetector;
     private final Set<String> refreshableSources;
     private final Set<String> allScraperNames;
 
@@ -78,6 +83,8 @@ public class VacanciesController {
                                GeneratedCvManager generatedCvManager,
                                GeneratedCoverLetterManager generatedCoverLetterManager,
                                RateLimiterService rateLimiterService,
+                               ApplyFlowManager applyFlowManager,
+                               AtsPlatformDetector atsPlatformDetector,
                                List<JobScraper> scrapers) {
         this.jobPostingManager = jobPostingManager;
         this.appliedVacancyManager = appliedVacancyManager;
@@ -92,6 +99,8 @@ public class VacanciesController {
         this.generatedCvManager = generatedCvManager;
         this.generatedCoverLetterManager = generatedCoverLetterManager;
         this.rateLimiterService = rateLimiterService;
+        this.applyFlowManager = applyFlowManager;
+        this.atsPlatformDetector = atsPlatformDetector;
         this.refreshableSources = scrapers.stream()
                 .filter(JobScraper::isRefreshAvailable)
                 .map(JobScraper::getName)
@@ -148,6 +157,74 @@ public class VacanciesController {
             tooltips.put(item.jobId(), item.position() + " job(s) ahead, ~" + eta + " remaining");
         }
         return new CvMatchQueueInfo(queuedJobIds, tooltips);
+    }
+
+    /**
+     * jobIds whose apply page's ATS platform (resolved via {@link AtsPlatformDetector}) is one of
+     * {@code platformKeys} — the shared lookup behind every per-job apply-flow readiness set below
+     * (NO_FLOW/ACTIVE/BROKEN), so each only needs to say which platform keys it cares about.
+     */
+    private Set<String> computeJobIdsForPlatformKeys(List<JobPosting> jobs, Set<String> platformKeys) {
+        if (platformKeys.isEmpty()) return Set.of();
+        Set<String> jobIds = new java.util.HashSet<>();
+        for (JobPosting job : jobs) {
+            if (job.getUrl() == null) continue;
+            String host;
+            try {
+                host = java.net.URI.create(job.getUrl()).getHost();
+            } catch (Exception e) {
+                continue;
+            }
+            if (host != null && platformKeys.contains(atsPlatformDetector.resolvePlatformKey(host))) {
+                jobIds.add(job.getJobId());
+            }
+        }
+        return jobIds;
+    }
+
+    /**
+     * jobIds whose apply page's ATS platform is currently flagged {@code NO_FLOW} (an external model
+     * gave up auto-applying on it, or nothing was ever recorded) — drives the "Record" button's
+     * inverted red styling so it's obvious at a glance which vacancies need a manual recording.
+     */
+    private Set<String> computeNoFlowJobIds(List<JobPosting> jobs) {
+        Set<String> noFlowPlatformKeys = applyFlowManager.findNoFlow().stream()
+                .map(ApplyFlow::getPlatformKey)
+                .collect(Collectors.toSet());
+        return computeJobIdsForPlatformKeys(jobs, noFlowPlatformKeys);
+    }
+
+    /**
+     * jobIds whose apply page's ATS platform has a working (ACTIVE) recorded flow — drives the
+     * vacancies table's green "⚡ Ready" badge, the signal that one-click auto-apply is safe to run.
+     */
+    private Set<String> computeActiveFlowJobIds(List<JobPosting> jobs) {
+        return computeJobIdsForPlatformKeys(jobs, applyFlowManager.activePlatformKeys());
+    }
+
+    /**
+     * jobId -> the step index its platform's flow broke on. Drives the orange "⚠️ Needs Repair" badge;
+     * its keySet is the "which jobs are broken" set, and the value lets the badge's quick-repair action
+     * resume recording from the broken step instead of from scratch (see {@code
+     * ApplyFlowManager#startRecording}'s {@code resumeFromStepIndex}).
+     */
+    private Map<String, Integer> computeBrokenFlowStepIndexByJobId(List<JobPosting> jobs) {
+        Map<String, Integer> byPlatformKey = applyFlowManager.brokenPlatformKeysWithStepIndex();
+        if (byPlatformKey.isEmpty()) return Map.of();
+        Map<String, Integer> result = new java.util.HashMap<>();
+        for (JobPosting job : jobs) {
+            if (job.getUrl() == null) continue;
+            String host;
+            try {
+                host = java.net.URI.create(job.getUrl()).getHost();
+            } catch (Exception e) {
+                continue;
+            }
+            if (host == null) continue;
+            Integer stepIndex = byPlatformKey.get(atsPlatformDetector.resolvePlatformKey(host));
+            if (stepIndex != null) result.put(job.getJobId(), stepIndex);
+        }
+        return result;
     }
 
     private Set<String> computeDeviationQueuedJobIds() {
@@ -374,6 +451,11 @@ public class VacanciesController {
             jobPage.getContent(), rs.preferredTitleNames()));
         model.addAttribute("appliedCompanies", appliedVacancyManager.findAppliedCompaniesLower());
         model.addAttribute("deviationQueuedJobIds", computeDeviationQueuedJobIds());
+        model.addAttribute("noFlowJobIds", computeNoFlowJobIds(jobPage.getContent()));
+        model.addAttribute("activeFlowJobIds", computeActiveFlowJobIds(jobPage.getContent()));
+        Map<String, Integer> brokenFlowStepIndexByJobId = computeBrokenFlowStepIndexByJobId(jobPage.getContent());
+        model.addAttribute("brokenFlowJobIds", brokenFlowStepIndexByJobId.keySet());
+        model.addAttribute("brokenFlowStepIndexByJobId", brokenFlowStepIndexByJobId);
 
         Map<String, Boolean> columnVisibility = new java.util.HashMap<>();
         for (var col : columnsConfig.getColumns()) {
@@ -487,6 +569,7 @@ public class VacanciesController {
         }
 
         CvMatchQueueInfo cvMatchQueueInfo = computeCvMatchQueueInfo();
+        Map<String, Integer> brokenFlowStepIndexByJobId = computeBrokenFlowStepIndexByJobId(jobPage.getContent());
         return ResponseEntity.ok(new VacanciesPageResponse(
             PageData.of(jobPage),
             new FacetOptions(List.of(), List.of(), List.of(), List.of()),
@@ -513,7 +596,11 @@ public class VacanciesController {
             generatedCoverLetterManager.findErrorJobIds(),
             generatedCoverLetterManager.findAtsWarningJobIds(),
             rateLimiterService.queuedJobIds(RateLimiterService.RequestType.COVER_LETTER_GENERATE),
-            computeDeviationQueuedJobIds()
+            computeDeviationQueuedJobIds(),
+            computeNoFlowJobIds(jobPage.getContent()),
+            computeActiveFlowJobIds(jobPage.getContent()),
+            brokenFlowStepIndexByJobId.keySet(),
+            brokenFlowStepIndexByJobId
         ));
     }
 
@@ -550,6 +637,10 @@ public class VacanciesController {
         List<String> errorCoverLetterJobIds,
         List<String> atsWarningCoverLetterJobIds,
         Set<String> generatingCoverLetterJobIds,
-        Set<String> deviationQueuedJobIds
+        Set<String> deviationQueuedJobIds,
+        Set<String> noFlowJobIds,
+        Set<String> activeFlowJobIds,
+        Set<String> brokenFlowJobIds,
+        Map<String, Integer> brokenFlowStepIndexByJobId
     ) {}
 }

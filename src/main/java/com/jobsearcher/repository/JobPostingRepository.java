@@ -21,6 +21,9 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
 
     boolean existsByMarkedTrue();
 
+    /** Backs the "Auto-apply marked" batch runner (see {@code ApplyFlowManager}/{@code chrome-extension/background.js}) — oldest-marked first, so a candidate's earliest picks are attempted first. */
+    List<JobPosting> findByMarkedTrueOrderByMarkedAtAsc();
+
     Page<JobPosting> findByTitleContainingIgnoreCase(String title, Pageable pageable);
 
     /** {@code :csv} names must already exist in {@code skills} (see {@code SkillCanonicalizationService#resolveSkills}) — a name with no match, or one flagged {@code not_skill}, is silently skipped. */
