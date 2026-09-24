@@ -37,6 +37,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.google.android.material.color.MaterialColors;
+import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import com.jobsearcher.android.MainActivity;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
@@ -168,6 +169,22 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
         rv.setAdapter(adapter);
         shatterOverlay = view.findViewById(R.id.shatter_overlay);
         attachSwipeToDismiss(rv);
+
+        FloatingActionButton fabScrollTop = view.findViewById(R.id.fab_scroll_top);
+        fabScrollTop.setOnClickListener(v -> {
+            // A full smoothScroll from deep in a long list crawls item-by-item and feels laggy;
+            // jump close instantly first, then smooth-scroll the last stretch for a polished finish.
+            if (((LinearLayoutManager) rv.getLayoutManager()).findFirstVisibleItemPosition() > 30) {
+                rv.scrollToPosition(30);
+            }
+            rv.smoothScrollToPosition(0);
+        });
+        rv.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                fabScrollTop.setVisibility(recyclerView.canScrollVertically(-1) ? View.VISIBLE : View.GONE);
+            }
+        });
 
         tvBanner = view.findViewById(R.id.tv_new_vacancies_banner);
 

@@ -1,9 +1,12 @@
 package com.jobsearcher.service;
 
+import com.jobsearcher.manager.LinkedinBotLogManager;
 import com.jobsearcher.manager.LinkedinChatAttachmentManager;
 import com.jobsearcher.manager.LinkedinChatMessageManager;
 import com.jobsearcher.manager.LinkedinManagedContactManager;
+import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.model.LinkedinChatMessage;
+import com.jobsearcher.model.LinkedinReadyDraft;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -28,21 +31,31 @@ public class LinkedinChatSendService {
 
     /** Same cap {@code chat_download_attachment} inlines under — a file too big to inline both ways is rejected up front rather than blowing up the SSE payload or the chat_control_commands.payload_json column. */
     public static final long MAX_ATTACHMENT_BYTES = 15L * 1024 * 1024;
-    private static final long DEFAULT_TIMEOUT_SECONDS = 30;
+    /** 45s, not 30 — chat_send_message now navigates/opens the thread's tab first when it isn't already open (chrome-extension/sidepanel.js#ensureLinkedinThreadTab), and a full LinkedIn page load + SPA hydration can itself take 10-15s before the send even starts. */
+    private static final long DEFAULT_TIMEOUT_SECONDS = 45;
 
     private final ChatControlBridgeService chatControlBridgeService;
     private final LinkedinManagedContactManager managedContactManager;
     private final LinkedinChatMessageManager chatMessageManager;
     private final LinkedinChatAttachmentManager chatAttachmentManager;
+    private final LinkedinReadyDraftManager readyDraftManager;
+    private final LinkedinBotLogManager botLogManager;
+    private final LinkedinAgentStatusService agentStatusService;
 
     public LinkedinChatSendService(ChatControlBridgeService chatControlBridgeService,
                                     LinkedinManagedContactManager managedContactManager,
                                     LinkedinChatMessageManager chatMessageManager,
-                                    LinkedinChatAttachmentManager chatAttachmentManager) {
+                                    LinkedinChatAttachmentManager chatAttachmentManager,
+                                    LinkedinReadyDraftManager readyDraftManager,
+                                    LinkedinBotLogManager botLogManager,
+                                    LinkedinAgentStatusService agentStatusService) {
         this.chatControlBridgeService = chatControlBridgeService;
         this.managedContactManager = managedContactManager;
         this.chatMessageManager = chatMessageManager;
         this.chatAttachmentManager = chatAttachmentManager;
+        this.readyDraftManager = readyDraftManager;
+        this.botLogManager = botLogManager;
+        this.agentStatusService = agentStatusService;
     }
 
     /** One file to attach, as handed in by a caller — base64-encoded since it crosses the chat-control bridge (persisted JSON + an SSE event) the same way every other cross-boundary file transfer in this app does. */
@@ -117,6 +130,24 @@ public class LinkedinChatSendService {
             byte[] data = Base64.getDecoder().decode(a.dataBase64());
             chatAttachmentManager.save(threadId, saved.getId(), null, a.fileName(), a.contentType(), data);
         }
+        closeOutstandingReadyDraft(threadId);
         return new SendOutcome(true, null, attachmentResults);
+    }
+
+    /**
+     * This send path bypasses the extension's own "Approve & Send" flow entirely, so nothing else
+     * ever tells a still-outstanding {@link LinkedinReadyDraft} for this thread that its reply already
+     * went out — same {@code sent}/bot-log/agent-status cascade {@code ExtensionApiController#markSent}
+     * runs when the extension itself clicks Send, kept in sync here so a direct chat_send_message/webapp
+     * composer send closes the loop too instead of leaving the Android/webapp card stuck "actionable"
+     * forever.
+     */
+    private void closeOutstandingReadyDraft(String threadId) {
+        readyDraftManager.findOutstanding(threadId).ifPresent(draft -> {
+            readyDraftManager.markSent(draft.getId());
+            botLogManager.markSentByReadyDraftId(draft.getId(), draft.textToSend());
+            chatMessageManager.markSent(draft.getId());
+            agentStatusService.publish("sent", draft.getThreadId(), draft.getContactName(), draft.textToSend());
+        });
     }
 }

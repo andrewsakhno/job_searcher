@@ -246,6 +246,25 @@ public class JobApiController {
         return Map.of("purged", purged);
     }
 
+    /**
+     * Candidates for manual review only — same company + same normalized title under different URLs
+     * (likely reposts), not auto-merged. See {@code JobPostingRepository#findPossibleRepostDuplicates}.
+     */
+    @GetMapping("/possible-duplicates")
+    public List<Map<String, Object>> possibleDuplicates() {
+        return jobPostingManager.findPossibleRepostDuplicates().stream()
+                .map(p -> Map.<String, Object>of(
+                        "jobIdA", p.getJobIdA(),
+                        "jobIdB", p.getJobIdB(),
+                        "company", p.getCompany(),
+                        "title", p.getTitle(),
+                        "urlA", p.getUrlA(),
+                        "urlB", p.getUrlB(),
+                        "discoveredAtA", p.getDiscoveredAtA(),
+                        "discoveredAtB", p.getDiscoveredAtB()))
+                .toList();
+    }
+
     @PostMapping("/refresh")
     public JobPosting refreshJob(@RequestParam String jobId, @RequestParam String url) {
         JobPosting existing = jobPostingManager.findByJobId(jobId)

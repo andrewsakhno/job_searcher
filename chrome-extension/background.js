@@ -503,7 +503,7 @@ async function runLinkedinCheck() {
   if (!tab) return; // no matching tab open — skip this tick, never auto-opens one (see header comment)
   let conversations;
   try {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: 'CHECK_LINKEDIN_MESSAGES' });
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'CHECK_LINKEDIN_MESSAGES' }, { frameId: 0 });
     conversations = res?.conversations || [];
   } catch (e) {
     return; // content script not ready / tab mid-navigation — retried next tick
@@ -525,7 +525,7 @@ async function runLinkedinCheck() {
     try {
       const openRes = await chrome.tabs.sendMessage(tab.id, {
         type: 'OPEN_LINKEDIN_CONVERSATION', id: conv.id, folder: conv.folder, name: conv.name
-      });
+      }, { frameId: 0 });
       const messages = openRes?.messages?.length ? openRes.messages : [{ sender: 'them', text: conv.snippet }];
       // The inbox row's `isUnread` flag (what put this conversation in `conversations` at all) can be
       // stale or self-triggered right after our own auto-sent reply — same trade-off content.js's
@@ -629,7 +629,7 @@ async function tryInsertLinkedinReply(pendingEntry, reply) {
       folder: pendingEntry.folder,
       text: reply,
       name: pendingEntry.name
-    });
+    }, { frameId: 0 });
     return !!res?.ok;
   } catch (e) {
     return false;
@@ -710,7 +710,7 @@ async function tryInsertManualLinkedinReply(pendingEntry, reply) {
   const tab = tabs.find((t) => linkedinThreadIdFromUrl(t.url) === threadId);
   if (!tab) return false;
   try {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: reply });
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: reply }, { frameId: 0 });
     return !!res?.ok;
   } catch (e) {
     return false;
@@ -995,9 +995,9 @@ async function trySendApprovedDraft(draft) {
   try {
     // Re-insert first: the candidate may have edited the text in the Android app, and the compose
     // box's current content (if any) could be stale, empty, or something else entirely.
-    const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: draft.textToSend });
+    const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: draft.textToSend }, { frameId: 0 });
     if (!insertRes?.ok) return false;
-    const sendRes = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY', text: draft.textToSend });
+    const sendRes = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY', text: draft.textToSend }, { frameId: 0 });
     if (sendRes?.alreadyAnswered) {
       return true;
     }
@@ -1161,8 +1161,8 @@ async function downloadAndUploadLinkedinAttachments(threadId, pendingAttachments
       // buttonId (no plain href — LinkedIn's JS-only "download" button, see content.js#findLinkedInMessageAttachments)
       // vs url (a plain CDN href) each need a different content-script fetch path.
       const downloaded = pending.buttonId
-        ? await chrome.tabs.sendMessage(tab.id, { type: 'DOWNLOAD_LINKEDIN_ATTACHMENT_VIA_BUTTON', buttonId: pending.buttonId })
-        : await chrome.tabs.sendMessage(tab.id, { type: 'DOWNLOAD_LINKEDIN_ATTACHMENT', url: pending.url });
+        ? await chrome.tabs.sendMessage(tab.id, { type: 'DOWNLOAD_LINKEDIN_ATTACHMENT_VIA_BUTTON', buttonId: pending.buttonId }, { frameId: 0 })
+        : await chrome.tabs.sendMessage(tab.id, { type: 'DOWNLOAD_LINKEDIN_ATTACHMENT', url: pending.url }, { frameId: 0 });
       if (!downloaded?.ok) continue;
       await fetch(`${API_BASE}/api/extension/linkedin-chat/attachment`, {
         method: 'POST',
@@ -1241,7 +1241,7 @@ async function checkManagedContinuation(tab) {
     if (!status.managed) return;
     let scrapeRes;
     try {
-      scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_LINKEDIN_CHAT' });
+      scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_LINKEDIN_CHAT' }, { frameId: 0 });
     } catch (e) {
       return; // content script not ready yet — the next focus/navigation event retries
     }
@@ -1325,7 +1325,7 @@ async function trySendManagedLinkedinReply(threadUrl, expectedText) {
   const tab = tabs.find((t) => linkedinThreadIdFromUrl(t.url) === threadId);
   if (!tab) return { sent: false, alreadyAnswered: false };
   try {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY', text: expectedText });
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'SEND_LINKEDIN_REPLY', text: expectedText }, { frameId: 0 });
     return res && typeof res === 'object' ? res : { sent: false, alreadyAnswered: false };
   } catch (e) {
     return { sent: false, alreadyAnswered: false };
@@ -1355,7 +1355,7 @@ async function checkCurrentUserConversation(tab) {
   try {
     let scrapeRes;
     try {
-      scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_LINKEDIN_CHAT' });
+      scrapeRes = await chrome.tabs.sendMessage(tab.id, { type: 'SCRAPE_LINKEDIN_CHAT' }, { frameId: 0 });
     } catch (e) {
       return; // content script not ready yet — the next focus/navigation event retries
     }

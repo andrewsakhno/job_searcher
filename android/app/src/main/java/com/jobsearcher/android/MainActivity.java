@@ -59,6 +59,12 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
     private SyncManager syncManager;
     private TextView tvSyncStatus;
     private BottomNavigationView bottomNav;
+    private DrawerLayout drawerLayout;
+    private OnBackPressedCallback backCallback;
+    // True whenever fragment_container shows the Vacancies root screen. Tracked explicitly
+    // (rather than queried from FragmentManager) because fragment transactions commit
+    // asynchronously, so a query right after switchFragment() could still see the old fragment.
+    private boolean onVacanciesRoot = true;
 
     private final ActivityResultLauncher<String> notificationPermissionLauncher =
         registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {});
@@ -80,7 +86,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
 
         tvSyncStatus = findViewById(R.id.tv_sync_status);
 
-        DrawerLayout drawerLayout = findViewById(R.id.drawer_layout);
+        drawerLayout = findViewById(R.id.drawer_layout);
         NavigationView navView = findViewById(R.id.nav_view);
 
         bottomNav = findViewById(R.id.bottom_navigation);
@@ -132,25 +138,29 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
         getSupportFragmentManager().beginTransaction()
             .replace(R.id.fragment_container, initialFragment)
             .commit();
+        onVacanciesRoot = initialFragment instanceof VacanciesFragment;
 
-        // Back always lands on Vacancies first (closing the drawer if it's open along the way);
-        // only a back press already on Vacancies exits the app.
-        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+        // Back always lands on Vacancies first (closing the drawer if it's open along the way).
+        // A back press already on Vacancies with the drawer closed exits the app — that gesture
+        // is deliberately left to the system (callback disabled, see updateBackCallbackState())
+        // rather than intercepted-then-redispatched, since predictive back's close-app preview
+        // animation only shows for gestures the app never claimed in the first place.
+        backCallback = new OnBackPressedCallback(false) {
             @Override
             public void handleOnBackPressed() {
                 if (drawerLayout.isDrawerOpen(GravityCompat.START)) {
                     drawerLayout.closeDrawer(GravityCompat.START);
                     return;
                 }
-                Fragment current = getSupportFragmentManager().findFragmentById(R.id.fragment_container);
-                if (current instanceof VacanciesFragment) {
-                    setEnabled(false);
-                    getOnBackPressedDispatcher().onBackPressed();
-                } else {
-                    bottomNav.setSelectedItemId(R.id.nav_vacancies);
-                }
+                bottomNav.setSelectedItemId(R.id.nav_vacancies);
             }
+        };
+        getOnBackPressedDispatcher().addCallback(this, backCallback);
+        drawerLayout.addDrawerListener(new DrawerLayout.SimpleDrawerListener() {
+            @Override public void onDrawerOpened(View drawerView) { updateBackCallbackState(); }
+            @Override public void onDrawerClosed(View drawerView) { updateBackCallbackState(); }
         });
+        updateBackCallbackState();
 
         syncManager = new SyncManager(this);
         syncManager.setListener(this);
@@ -220,6 +230,19 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             .setReorderingAllowed(true)
             .replace(R.id.fragment_container, fragment)
             .commit();
+        onVacanciesRoot = fragment instanceof VacanciesFragment;
+        updateBackCallbackState();
+    }
+
+    /**
+     * Only intercepts back when there's app-level navigation to do first (close the drawer, or
+     * hop back to Vacancies from another tab). Disabled once the user is already on Vacancies
+     * with the drawer closed, so that final back press falls through untouched to the system —
+     * required for the real predictive back-to-home/exit animation to show.
+     */
+    private void updateBackCallbackState() {
+        boolean drawerOpen = drawerLayout.isDrawerOpen(GravityCompat.START);
+        backCallback.setEnabled(drawerOpen || !onVacanciesRoot);
     }
 
     private void showTailscaleHostDialog() {

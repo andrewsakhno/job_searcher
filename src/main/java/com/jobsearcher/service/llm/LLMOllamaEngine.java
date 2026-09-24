@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JsProperty;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -61,7 +62,6 @@ import java.util.regex.Pattern;
 public class LLMOllamaEngine extends LLMAbstractEngine {
 
     public static final String BASE_URL_KEY = "ollama_base_url";
-    public static final String DEFAULT_BASE_URL = "http://localhost:11434";
     public static final String MODELS_KEY = "ollama_models";
     /** Full model catalog from the last successful "Verify" (CSV, sorted) — separate from {@link #MODELS_KEY}'s chosen/ordered subset, so the picker can be re-shown without re-verifying. */
     public static final String VERIFIED_MODELS_KEY = "ollama_verified_models";
@@ -89,6 +89,10 @@ public class LLMOllamaEngine extends LLMAbstractEngine {
     public static final String DEFAULT_EMBEDDING_MODEL = "nomic-embed-text";
 
     private final ObjectMapper objectMapper;
+
+    /** Fallback used only when the {@code ollama_base_url} js_properties row is unset — see {@code job-searcher.ollama.base-url} in application.yml. */
+    @Value("${job-searcher.ollama.base-url:http://localhost:11434}")
+    private String defaultBaseUrl;
 
     /** Runs the blocking send-and-read-stream call for {@link #callModel} off-thread so it can be bounded by {@link Future#get(long, TimeUnit)} independently of the HTTP client's own timeouts. */
     private final ExecutorService streamExecutor = Executors.newCachedThreadPool(r -> {
@@ -120,7 +124,7 @@ public class LLMOllamaEngine extends LLMAbstractEngine {
     public String currentBaseUrl() {
         return jsPropertyManager.findById(BASE_URL_KEY).map(JsProperty::getValue)
                 .filter(v -> !v.isBlank())
-                .orElse(DEFAULT_BASE_URL);
+                .orElse(defaultBaseUrl);
     }
 
     /** Cascade order (`js_properties` key {@code ollama_models}, comma-separated) — same "heaviest first" convention as Gemini, though stepping down here just means trying another locally-installed model. */

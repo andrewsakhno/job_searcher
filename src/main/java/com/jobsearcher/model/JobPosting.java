@@ -16,8 +16,6 @@ import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.JoinTable;
 import jakarta.persistence.ManyToMany;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import org.hibernate.annotations.BatchSize;
@@ -252,20 +250,28 @@ public class JobPosting {
     private String flowStatus;
 
     /**
-     * Null means "not yet sent to the Android app in a sync response"; set to the send time once
-     * included in a {@code SyncResponse} (see {@code SyncService.buildVacancyDelta}). Distinct
-     * from {@link #androidSyncedAt} (Android's confirmed receipt) — a row can be delivered but not
-     * yet synced while its ack is in flight.
+     * The row's {@link #lastModifiedAt} value as of the last time it was actually sent to Android
+     * in a {@code SyncResponse} (see {@code SyncService.buildVacancyDelta} /
+     * {@code JobPostingRepository.markAndroidDelivered}) — a content version marker, not a boolean
+     * flag. Null means never delivered. Distinct from {@link #androidSyncedAt} (Android's confirmed
+     * receipt of that version) — a row can be delivered but not yet synced while its ack is in flight.
      */
     @Column(name = "android_delivered_at")
     private LocalDateTime androidDeliveredAt;
 
     /**
-     * Null means "not yet confirmed applied by the Android app"; set once Android acks the jobId
-     * in a later {@code SyncRequest} (see {@code JobPostingRepository.confirmAndroidSynced}). The
-     * Android delta query filters on this flag being null rather than on any wall-clock cursor, so
-     * a row becomes eligible the instant its insert/update transaction commits — no race with
-     * concurrent scraper transactions (see {@link #markPendingAndroidSync()}).
+     * The {@link #lastModifiedAt} version Android has confirmed receiving, copied from
+     * {@link #androidDeliveredAt} once Android acks the jobId in a later {@code SyncRequest} — but
+     * only if {@code androidDeliveredAt >= lastModifiedAt} at ack time (see
+     * {@code JobPostingRepository.confirmAndroidSynced}); a row changed again after delivery but
+     * before the ack arrived is left with a stale ack that's correctly ignored, since
+     * {@code lastModifiedAt} has since moved past what was actually delivered. The Android delta
+     * query (see {@code JobPostingRepository.findPendingAndroidSync}) compares this against
+     * {@link #lastModifiedAt} directly rather than relying on a flag some Java write path has to
+     * remember to reset: {@code last_modified_at} is kept current for *any* write to this row —
+     * including ones that bypass the entity entirely (raw SQL, another process) — by a Postgres
+     * trigger (see {@code JobPostingSyncTriggerService}), so a row can never silently drift out of
+     * sync just because it changed through something other than {@code JobPosting#save()}.
      */
     @Column(name = "android_synced_at")
     private LocalDateTime androidSyncedAt;
@@ -282,21 +288,6 @@ public class JobPosting {
     private LocalDateTime linkCheckedAt;
 
     public JobPosting() {}
-
-    /**
-     * Any create or field change marks the row as needing (re)delivery to Android — this cancels
-     * both an unconfirmed sync and an in-flight delivery whose ack hasn't arrived yet, so a stale
-     * ack for the pre-change content can't wrongly confirm it (see
-     * {@code JobPostingRepository.confirmAndroidSynced}). Bulk-marking a row as delivered/synced
-     * is done via JPQL {@code UPDATE}s, which bypass entity lifecycle callbacks entirely — so they
-     * aren't undone by this hook.
-     */
-    @PrePersist
-    @PreUpdate
-    private void markPendingAndroidSync() {
-        this.androidSyncedAt = null;
-        this.androidDeliveredAt = null;
-    }
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }

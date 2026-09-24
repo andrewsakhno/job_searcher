@@ -559,6 +559,30 @@
     return true;
   }
 
+  /**
+   * Waits for a thread's compose box to actually be usable after sidepanel.js navigates a tab straight
+   * to `https://www.linkedin.com/messaging/thread/{id}/` (chat-control's SEND_MESSAGE, see
+   * ensureLinkedinThreadTab) — `chrome.tabs.onUpdated`'s `'complete'` status only means the initial
+   * HTML/JS finished loading, LinkedIn's own SPA still takes a further few seconds to hydrate and render
+   * the actual thread panel on a fresh full navigation (unlike a same-page folder/row click, which is
+   * already covered by openLinkedInThread's own shorter waitUntil calls) — hence the longer default
+   * timeout here. When `expectedName` is supplied, also waits for the header to confirm it, same
+   * "don't act on a still-swapping-in thread" guard openLinkedInThread already applies to a row click.
+   */
+  async function waitForLinkedinComposeReady(expectedName, timeoutMs = 15000) {
+    const box = await waitUntil(() =>
+      document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]'),
+      timeoutMs, 250);
+    if (!box) return false;
+    if (!expectedName) return true;
+    return !!(await waitUntil(() => activeLinkedInConversationName() === expectedName || null, 4000, 150));
+  }
+
+  /** Counterpart to waitForLinkedinComposeReady for chat-control's LIST_UNREAD/LIST_ALL/OPEN_CONVERSATION commands, whose target tab may have just been created/navigated to the bare inbox (`https://www.linkedin.com/messaging/`, see ensureAnyLinkedinMessagingTab) rather than already sitting on it. */
+  async function waitForLinkedinInboxReady(timeoutMs = 15000) {
+    return !!(await waitUntil(() => (findLinkedInConversationRows().length ? true : null), timeoutMs, 250));
+  }
+
   /** Opens the given unread conversation (see openLinkedInThread) and scrapes its full thread the same way the manual "Suggest reply" panel does, grounding the auto-drafted reply in the real transcript instead of just the inbox preview snippet. */
   async function openLinkedInConversationAndScrape(id, folder, expectedName) {
     if (!(await openLinkedInThread(id, folder, expectedName))) return [];
@@ -1494,6 +1518,14 @@
     }
     if (msg.type === 'SEND_LINKEDIN_REPLY') {
       sendLinkedInReply(msg.text).then((res) => sendResponse(res));
+      return true; // async — keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'WAIT_LINKEDIN_COMPOSE_READY') {
+      waitForLinkedinComposeReady(msg.expectedName, msg.timeoutMs).then((ready) => sendResponse({ ready }));
+      return true; // async — keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'WAIT_LINKEDIN_INBOX_READY') {
+      waitForLinkedinInboxReady(msg.timeoutMs).then((ready) => sendResponse({ ready }));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'AGENT_READ_PAGE') {

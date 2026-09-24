@@ -69,7 +69,8 @@ public class ExtensionMcpConfig {
     private static final String MCP_SSE_ENDPOINT = "/mcp/sse";
     private static final String MCP_MESSAGE_ENDPOINT = "/mcp/message";
     private static final long LINKEDIN_DEBUG_TIMEOUT_SECONDS = 20;
-    private static final long LINKEDIN_SWITCH_TIMEOUT_SECONDS = 30;
+    /** 45s, not 30 — chat-control commands now navigate/open a tab first when none is already sitting on the right thread/inbox (chrome-extension/sidepanel.js#ensureLinkedinThreadTab/ensureAnyLinkedinMessagingTab), and a full LinkedIn page load + SPA hydration can itself take 10-15s before the actual claim/execute work even starts. */
+    private static final long LINKEDIN_SWITCH_TIMEOUT_SECONDS = 45;
     /** Not a real LinkedIn thread id — the {@code chat_control_commands.thread_id} column is {@code NOT NULL}, and these three tools dispatch commands that aren't scoped to one thread (a global mode switch, an inbox-wide scan). */
     private static final String GLOBAL_COMMAND_THREAD_ID = "GLOBAL";
 
@@ -270,8 +271,8 @@ public class ExtensionMcpConfig {
                         + "conversations and returns them all — not just ones already known to this app. Each entry has an "
                         + "'id' (an inbox list-item id, not yet a real thread id), 'name', 'folder', and preview 'snippet'. "
                         + "Pass an entry's id/folder/name into linkedin_open_conversation to switch to it, read its full "
-                        + "transcript, and learn its real threadId. Requires the extension's side panel to be open in Chrome "
-                        + "with a LinkedIn messaging tab open (any conversation or the inbox itself).")
+                        + "transcript, and learn its real threadId. Requires the extension's side panel to be open in Chrome — "
+                        + "opens the messaging inbox automatically if no LinkedIn messaging tab is open yet.")
                 .inputSchema(Map.of("type", "object", "properties", Map.of(), "additionalProperties", false))
                 .build();
         return McpServerFeatures.SyncToolSpecification.builder()
@@ -303,7 +304,7 @@ public class ExtensionMcpConfig {
                         + "'folder', 'snippet', and 'isUnread'. Pass an entry's id/folder/name into linkedin_open_conversation "
                         + "to switch to it, read its full transcript, and learn its real threadId — this both syncs the "
                         + "conversation into durable history and marks it managed. Requires the extension's side panel to be "
-                        + "open in Chrome with a LinkedIn messaging tab open (any conversation or the inbox itself).")
+                        + "open in Chrome — opens the messaging inbox automatically if no LinkedIn messaging tab is open yet.")
                 .inputSchema(Map.of("type", "object", "properties", Map.of(), "additionalProperties", false))
                 .build();
         return McpServerFeatures.SyncToolSpecification.builder()
@@ -334,7 +335,8 @@ public class ExtensionMcpConfig {
                         + "inbox row) and scrapes its full transcript, oldest first. Marks the thread managed and under "
                         + "external control, and logs the transcript into durable history so a later chat_read_conversation "
                         + "call sees it too. Returns {threadId, name, messages} — threadId is what chat_send_message expects. "
-                        + "Requires the extension's side panel to be open in Chrome with a LinkedIn messaging tab open.")
+                        + "Requires the extension's side panel to be open in Chrome — opens the messaging inbox automatically "
+                        + "if no LinkedIn messaging tab is open yet.")
                 .inputSchema(Map.of("type", "object", "properties", Map.of(
                         "id", Map.of("type", "string", "description", "Inbox list-item id, from linkedin_list_unread_conversations"),
                         "folder", Map.of("type", "string", "description", "'focused' or 'requests', from linkedin_list_unread_conversations (defaults to 'focused')"),
@@ -654,9 +656,10 @@ public class ExtensionMcpConfig {
                         + "conversation thread on the candidate's behalf: types the text into the compose box, attaches each "
                         + "file via LinkedIn's own attach-a-file/photo controls, and clicks Send, the same real action the "
                         + "extension's own 'Approve & Send' button performs. Never calls an LLM: the caller supplies the exact "
-                        + "content to send. Requires the extension's side panel to be open in Chrome with a LinkedIn messaging "
-                        + "tab already on this thread (https://www.linkedin.com/messaging/thread/<threadId>/) — this tool "
-                        + "cannot open a new tab itself. Marks the thread as under external control, pausing the extension's "
+                        + "content to send. Requires the extension's side panel to be open in Chrome — the thread's own tab is "
+                        + "opened/navigated to automatically if it isn't already showing (reuses an existing LinkedIn messaging "
+                        + "tab if one is open, otherwise opens a new one), so this can take a few extra seconds on the first "
+                        + "call for a given thread. Marks the thread as under external control, pausing the extension's "
                         + "own automatic reply-drafting for it. Each attachment must be under "
                         + (LinkedinChatSendService.MAX_ATTACHMENT_BYTES / (1024 * 1024)) + "MB.")
                 .inputSchema(Map.of("type", "object", "properties", Map.of(

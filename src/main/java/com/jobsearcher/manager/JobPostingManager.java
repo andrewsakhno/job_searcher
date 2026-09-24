@@ -151,12 +151,12 @@ public class JobPostingManager {
 
     public void markAndroidDelivered(List<String> jobIds) {
         if (jobIds.isEmpty()) return;
-        repository.markAndroidDelivered(jobIds, java.time.LocalDateTime.now());
+        repository.markAndroidDelivered(jobIds);
     }
 
     public void confirmAndroidSynced(List<String> jobIds) {
         if (jobIds == null || jobIds.isEmpty()) return;
-        repository.confirmAndroidSynced(jobIds, java.time.LocalDateTime.now());
+        repository.confirmAndroidSynced(jobIds);
     }
 
     public List<JobPosting> findAll() {
@@ -205,6 +205,12 @@ public class JobPostingManager {
         return repository.findActiveSkillOccurrences().stream()
                 .map(row -> new SkillGapService.SkillOccurrence(row.getSkill(), row.getTitle(), row.getDescription()))
                 .toList();
+    }
+
+    /** Candidate pairs for manual review — see {@code JobPostingRepository#findPossibleRepostDuplicates}. */
+    @Transactional(readOnly = true)
+    public List<JobPostingRepository.PossibleRepostDuplicate> findPossibleRepostDuplicates() {
+        return repository.findPossibleRepostDuplicates();
     }
 
 }

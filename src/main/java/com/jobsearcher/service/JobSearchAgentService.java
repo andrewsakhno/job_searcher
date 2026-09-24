@@ -9,6 +9,7 @@ import com.jobsearcher.repository.JobPostingRepository;
 import com.jobsearcher.repository.SearchRunRepository;
 import com.jobsearcher.repository.StagingJobRepository;
 import com.jobsearcher.scraper.JobScraper;
+import com.jobsearcher.util.UrlCanonicalizer;
 import java.util.Set;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
@@ -209,8 +210,7 @@ public class JobSearchAgentService {
                     continue;
                 }
                 if (job.getUrl() != null && !job.getUrl().isBlank()) {
-                    repository.findPrimaryId(job.getUrl(), job.getJobId())
-                            .ifPresent(job::setDuplicateOf);
+                    resolveDuplicateOf(job).ifPresent(job::setDuplicateOf);
                 }
                 try {
                     repository.save(job);
@@ -236,5 +236,35 @@ public class JobSearchAgentService {
         log.info("Cycle complete. {} candidates across staging, {} new saved.",
                 candidatesTotal, savedTotal.get());
         return savedTotal.get();
+    }
+
+    /**
+     * Two-step cross-source duplicate check: {@code findUrlCandidatesByHostPath} pulls a cheap,
+     * host+path-only candidate set from the DB, then each candidate's full URL is re-verified via
+     * {@link UrlCanonicalizer#canonicalize} — which keeps job-identifying query parameters (e.g.
+     * Greenhouse's {@code gh_jid}) and only strips known tracking noise — before it's trusted as an
+     * actual match. Ambiguous results (more than one candidate surviving canonicalization) are left
+     * unset rather than guessed at: that only happens when the origin site's URLs don't actually
+     * distinguish the postings either, so picking one would just relocate the false positive instead
+     * of fixing it.
+     */
+    private java.util.Optional<String> resolveDuplicateOf(JobPosting job) {
+        String hostPathKey = UrlCanonicalizer.hostPathKey(job.getUrl());
+        List<JobPostingRepository.UrlCandidate> candidates =
+                repository.findUrlCandidatesByHostPath(hostPathKey, job.getJobId());
+        if (candidates.isEmpty()) return java.util.Optional.empty();
+
+        String myCanonical = UrlCanonicalizer.canonicalize(job.getUrl());
+        List<String> exactMatches = candidates.stream()
+                .filter(c -> myCanonical.equals(UrlCanonicalizer.canonicalize(c.getUrl())))
+                .map(JobPostingRepository.UrlCandidate::getJobId)
+                .toList();
+
+        if (exactMatches.size() > 1) {
+            log.warn("Ambiguous duplicate match for {} ({}): candidates {} — skipping auto-dedup",
+                    job.getJobId(), myCanonical, exactMatches);
+            return java.util.Optional.empty();
+        }
+        return exactMatches.stream().findFirst();
     }
 }

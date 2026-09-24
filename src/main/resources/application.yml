@@ -19,6 +19,13 @@ job-searcher:
     token: ${TELEGRAM_BOT_TOKEN:}
     chat-id: ${TELEGRAM_CHAT_ID:}
 
+  ollama:
+    # Fallback used only when the "ollama_base_url" js_properties row is unset — same DB-first
+    # convention as everything else in LLMOllamaEngine. Lets a deployment (e.g. the netbook, which
+    # has no GPU/RAM for Ollama itself) point at a remote Ollama host via env var without touching
+    # the DB-editable value on /llm-config.
+    base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+
   scrapers:
     justjoinit:
       enabled: true

@@ -116,25 +116,76 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
     int canonicalizeRoleCasing();
 
     /**
-     * A row counts as the same vacancy only when its {@code url} — the real page on the company's
-     * site or aggregator the posting was pulled from, see {@link com.jobsearcher.model.JobPosting#getUrl()}
-     * — matches after stripping the query string/fragment and any trailing slash, case-insensitively.
-     * Title+company is deliberately NOT matched on: the same company can post genuinely distinct
-     * openings (different teams/requisitions) under an identical title, which title+company matching
-     * flagged as false-positive duplicates.
+     * Cheap DB-side prefilter for cross-source duplicate detection — matches on host+path only
+     * (query string and fragment stripped, see {@link com.jobsearcher.util.UrlCanonicalizer#hostPathKey}),
+     * so it is NOT itself the duplicate verdict: several ATSes (Greenhouse's {@code gh_jid}, Indeed's
+     * {@code jk}, ...) put the one thing that actually distinguishes two postings in the query
+     * string, so two unrelated jobs on the same apply host (e.g. every CoreWeave opening under
+     * {@code coreweave.com/careers/job}) legitimately share this key. Callers (see
+     * {@code JobSearchAgentService.resolveDuplicateOf}) must re-check each candidate's full URL via
+     * {@link com.jobsearcher.util.UrlCanonicalizer#canonicalize} before accepting a match — and must
+     * treat more than one surviving candidate as ambiguous (don't guess) rather than picking one.
+     * Title+company is deliberately NOT matched on here either: the same company can post genuinely
+     * distinct openings (different teams/requisitions) under an identical title, which title+company
+     * matching flagged as false-positive duplicates.
      */
     @Query(value = """
-            SELECT job_id FROM job_postings
+            SELECT job_id AS jobId, url AS url FROM job_postings
             WHERE job_id <> :jobId
               AND duplicate_of IS NULL
-              AND url IS NOT NULL AND url <> '' AND :url IS NOT NULL AND :url <> ''
-              AND LOWER(regexp_replace(regexp_replace(url, '[?#].*$', ''), '/+$', '')) =
-                  LOWER(regexp_replace(regexp_replace(:url, '[?#].*$', ''), '/+$', ''))
+              AND url IS NOT NULL AND url <> ''
+              AND LOWER(regexp_replace(regexp_replace(url, '[?#].*$', ''), '/+$', '')) = :hostPathKey
             ORDER BY discovered_at ASC
-            LIMIT 1
             """, nativeQuery = true)
-    Optional<String> findPrimaryId(@Param("url") String url,
-                                   @Param("jobId") String jobId);
+    List<UrlCandidate> findUrlCandidatesByHostPath(@Param("hostPathKey") String hostPathKey,
+                                                    @Param("jobId") String jobId);
+
+    interface UrlCandidate {
+        String getJobId();
+        String getUrl();
+    }
+
+    /**
+     * Heuristic candidates for the case URL-based matching can't catch at all: the same role
+     * reposted under a brand-new listing (new site-internal ID, new URL) rather than re-scraped
+     * under its original one. Deliberately conservative — same company AND same normalized title,
+     * restricted to still-active (not dismissed, not already flagged {@code duplicate_of}) rows, and
+     * only surfaced when the URLs actually differ (an identical URL is already handled, correctly,
+     * by the exact-match path above). Meant for manual review, not auto-merging: unlike URL equality,
+     * "same company + same title" is not proof of duplication (see the note above), just a strong
+     * enough signal to flag for a human.
+     */
+    @Query(value = """
+            SELECT a.job_id AS jobIdA, b.job_id AS jobIdB,
+                   a.company AS company, a.title AS title,
+                   a.url AS urlA, b.url AS urlB,
+                   a.discovered_at AS discoveredAtA, b.discovered_at AS discoveredAtB
+            FROM job_postings a
+            JOIN job_postings b
+              ON a.company = b.company
+             AND LOWER(TRIM(a.title)) = LOWER(TRIM(b.title))
+             AND a.job_id < b.job_id
+            WHERE (a.dismissed IS NULL OR a.dismissed = false)
+              AND (b.dismissed IS NULL OR b.dismissed = false)
+              AND a.duplicate_of IS NULL AND b.duplicate_of IS NULL
+              AND a.company IS NOT NULL AND a.company <> ''
+              AND a.title IS NOT NULL AND a.title <> ''
+              AND LOWER(regexp_replace(regexp_replace(a.url, '[?#].*$', ''), '/+$', '')) <>
+                  LOWER(regexp_replace(regexp_replace(b.url, '[?#].*$', ''), '/+$', ''))
+            ORDER BY GREATEST(a.discovered_at, b.discovered_at) DESC
+            """, nativeQuery = true)
+    List<PossibleRepostDuplicate> findPossibleRepostDuplicates();
+
+    interface PossibleRepostDuplicate {
+        String getJobIdA();
+        String getJobIdB();
+        String getCompany();
+        String getTitle();
+        String getUrlA();
+        String getUrlB();
+        LocalDateTime getDiscoveredAtA();
+        LocalDateTime getDiscoveredAtB();
+    }
 
     @Query("SELECT j.jobId FROM JobPosting j WHERE j.jobId IN :ids")
     List<String> findExistingIds(@Param("ids") List<String> ids);
@@ -203,32 +254,42 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
 
     /**
      * Rows not yet confirmed synced by the Android app (whether never delivered, or delivered with
-     * an ack still outstanding — see {@code JobPosting.androidDeliveredAt}). Filtering on the flag
-     * (set null by every create/update — see {@code JobPosting.markPendingAndroidSync}) rather than
-     * on a timestamp cursor means a row becomes eligible the instant its transaction commits, with
-     * no race against concurrent scraper batches still mid-transaction (unlike a
-     * {@code discoveredAt > :since} comparison, where the cursor could advance past rows that
-     * existed-but-weren't-committed-yet at query time).
+     * an ack still outstanding, or changed again since the last confirmed version — see
+     * {@code JobPosting.androidDeliveredAt}/{@code androidSyncedAt}). Compares against
+     * {@code lastModifiedAt} directly rather than a flag some Java write path resets, because
+     * {@code lastModifiedAt} itself is kept current for *any* write to the row — including ones
+     * that bypass this entity entirely — by a Postgres trigger (see
+     * {@code JobPostingSyncTriggerService}), so a row becomes eligible the instant its transaction
+     * commits regardless of what wrote it, with no race against concurrent scraper batches still
+     * mid-transaction (unlike a {@code discoveredAt > :since} comparison, where the cursor could
+     * advance past rows that existed-but-weren't-committed-yet at query time).
      */
-    @Query("SELECT j FROM JobPosting j WHERE j.androidSyncedAt IS NULL")
+    @Query("SELECT j FROM JobPosting j WHERE j.androidSyncedAt IS NULL OR j.lastModifiedAt > j.androidSyncedAt")
     List<JobPosting> findPendingAndroidSync();
 
-    /** Marks rows as sent in a sync response, awaiting Android's ack — not yet confirmed synced. */
-    @Modifying
-    @Transactional
-    @Query("UPDATE JobPosting j SET j.androidDeliveredAt = :now WHERE j.jobId IN :jobIds")
-    void markAndroidDelivered(@Param("jobIds") List<String> jobIds, @Param("now") LocalDateTime now);
-
     /**
-     * Confirms sync only for jobIds still marked "delivered" — a row that changed again after
-     * delivery (its {@code androidDeliveredAt} reset to null by
-     * {@code JobPosting.markPendingAndroidSync}) is silently skipped instead of being wrongly
-     * confirmed for a stale version, so it naturally gets redelivered on the next response instead.
+     * Marks rows as sent in a sync response, awaiting Android's ack — not yet confirmed synced.
+     * Stamps {@code androidDeliveredAt} with the row's own current {@code lastModifiedAt} (a content
+     * version marker) rather than {@code now()}, so {@link #confirmAndroidSynced} can later tell
+     * whether the row changed again after this exact delivery.
      */
     @Modifying
     @Transactional
-    @Query("UPDATE JobPosting j SET j.androidSyncedAt = :now WHERE j.jobId IN :jobIds AND j.androidDeliveredAt IS NOT NULL")
-    void confirmAndroidSynced(@Param("jobIds") List<String> jobIds, @Param("now") LocalDateTime now);
+    @Query("UPDATE JobPosting j SET j.androidDeliveredAt = j.lastModifiedAt WHERE j.jobId IN :jobIds")
+    void markAndroidDelivered(@Param("jobIds") List<String> jobIds);
+
+    /**
+     * Confirms sync only for jobIds whose delivered version is still current — a row that changed
+     * again after delivery (its {@code lastModifiedAt} — bumped by the DB trigger for any writer,
+     * not just this app — now newer than what was delivered) is silently skipped instead of being
+     * wrongly confirmed for a stale version, so it naturally gets redelivered on the next response
+     * instead.
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE JobPosting j SET j.androidSyncedAt = j.androidDeliveredAt " +
+           "WHERE j.jobId IN :jobIds AND j.androidDeliveredAt IS NOT NULL AND j.androidDeliveredAt >= j.lastModifiedAt")
+    void confirmAndroidSynced(@Param("jobIds") List<String> jobIds);
 
     /**
      * One-time backfill for rows created before the {@code user_id} column existed (Hibernate
