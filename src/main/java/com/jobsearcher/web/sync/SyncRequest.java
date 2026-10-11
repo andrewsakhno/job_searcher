@@ -33,6 +33,8 @@ public class SyncRequest {
     private List<Long> facebookPostUseful = new ArrayList<>();
     /** How many days back to fetch, from the FB Groups tab's local "days" filter — null falls back to {@code SyncService#DEFAULT_FACEBOOK_POSTS_SYNC_DAYS}. */
     private Integer facebookPostsDays;
+    /** Days after which a vacancy's "recommended" flag auto-clears, from Android Settings — null leaves the server's stored value alone. */
+    private Integer recommendedExpiryDays;
     /** jobId → stamp of every CV PDF already in Android's file cache; the server sends only CVs whose stamp differs. */
     private java.util.Map<String, Long> cachedCvStamps = new java.util.HashMap<>();
 
@@ -73,4 +75,6 @@ public class SyncRequest {
     public void setFacebookPostUseful(List<Long> facebookPostUseful) { this.facebookPostUseful = facebookPostUseful; }
     public Integer getFacebookPostsDays() { return facebookPostsDays; }
     public void setFacebookPostsDays(Integer facebookPostsDays) { this.facebookPostsDays = facebookPostsDays; }
+    public Integer getRecommendedExpiryDays() { return recommendedExpiryDays; }
+    public void setRecommendedExpiryDays(Integer recommendedExpiryDays) { this.recommendedExpiryDays = recommendedExpiryDays; }
 }

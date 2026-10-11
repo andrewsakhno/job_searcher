@@ -70,6 +70,7 @@ public class SyncService {
     private final DefaultValuesConfig defaultValuesConfig;
     private final FacebookPostManager facebookPostManager;
     private final GeneratedCvSyncBuilder generatedCvSyncBuilder;
+    private final RecommendedExpiryService recommendedExpiryService;
 
     public SyncService(JobPostingManager jobPostingManager,
                        AppliedVacancyManager appliedVacancyManager,
@@ -84,7 +85,8 @@ public class SyncService {
                        JsPropertyManager jsPropertyManager,
                        DefaultValuesConfig defaultValuesConfig,
                        FacebookPostManager facebookPostManager,
-                       GeneratedCvSyncBuilder generatedCvSyncBuilder) {
+                       GeneratedCvSyncBuilder generatedCvSyncBuilder,
+                       RecommendedExpiryService recommendedExpiryService) {
         this.jobPostingManager = jobPostingManager;
         this.appliedVacancyManager = appliedVacancyManager;
         this.noteManager = noteManager;
@@ -99,6 +101,7 @@ public class SyncService {
         this.defaultValuesConfig = defaultValuesConfig;
         this.facebookPostManager = facebookPostManager;
         this.generatedCvSyncBuilder = generatedCvSyncBuilder;
+        this.recommendedExpiryService = recommendedExpiryService;
     }
 
     public SyncResponse sync(SyncRequest request) {
@@ -116,6 +119,7 @@ public class SyncService {
             applyMarkedChanges(request.getMarkedUpdates());
             applyRecommendedClears(request.getRecommendedClears());
         }
+        recommendedExpiryService.applyConfiguredDays(request.getRecommendedExpiryDays());
         applyKnowledgeBankResolutions(request.getKnowledgeBankResolutions());
         applyKnowledgeBankInterviews(request.getKnowledgeBankInterviews());
         applyLinkedinNotificationDismissals(request.getLinkedinNotificationDismissals());

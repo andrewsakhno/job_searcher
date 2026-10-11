@@ -43,6 +43,11 @@ public class JobPostingManager {
         return repository.existsByMarkedTrue();
     }
 
+    @Transactional(readOnly = true)
+    public List<JobPosting> findRecommended() {
+        return repository.findByRecommendedTrue();
+    }
+
     /** Backs the "Auto-apply marked" batch runner — see {@code JobPostingRepository#findByMarkedTrueOrderByMarkedAtAsc}. */
     @Transactional(readOnly = true)
     public List<JobPosting> findMarked() {

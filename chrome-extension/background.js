@@ -1132,11 +1132,14 @@ function buildLinkedinPostSearchUrl({ keywords, datePosted, sortBy }) {
 }
 
 /**
- * Navigates the user's existing LinkedIn /jobs/ tab to `url` (never the messaging tab — navigating that one
+ * Navigates the user's existing LinkedIn /jobs/ or /search/ tab to `url` (never the messaging tab — navigating that one
  * would break in-flight chat commands), or opens a background tab when none exists; resolves once it loaded.
  */
 async function openLinkedinJobsTab(url) {
-  const [existing] = await chrome.tabs.query({ url: 'https://www.linkedin.com/jobs/*' });
+  // /search/* covers post searches (SEARCH_LINKEDIN_POSTS), which would otherwise spawn a new tab every call.
+  const [existing] = await chrome.tabs.query({
+    url: ['https://www.linkedin.com/jobs/*', 'https://www.linkedin.com/search/*'],
+  });
   let tab;
   if (existing) {
     // Attach the listener before navigating so a fast/SPA-style 'complete' is never missed.

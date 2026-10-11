@@ -26,6 +26,9 @@ public class LinkedinPostManager {
     /** Newest posts a device is ever asked to hold. */
     private static final int VISIBLE_LIMIT = 500;
 
+    private static final int MIN_REAL_ID_DIGITS = 16;
+    private static final List<String> SHORT_LINK_PREFIXES = List.of("https://lnkd.in/", "http://lnkd.in/");
+
     private final LinkedinPostRepository posts;
     private final LinkedinPostCommentRepository comments;
 
@@ -49,7 +52,7 @@ public class LinkedinPostManager {
         post.setAuthorHeadline(str(scraped.get("authorHeadline")));
         String text = str(scraped.get("text"));
         post.setText(text != null ? text : "");
-        post.setPostUrl(str(scraped.get("url")));
+        post.setPostUrl(realPermalink(str(scraped.get("url"))));
         post.setPostedAtText(str(scraped.get("postedAtText")));
         post.setReactionsCount(integer(scraped.get("reactions")));
         post.setCommentsCount(integer(scraped.get("commentsCount")));
@@ -61,6 +64,16 @@ public class LinkedinPostManager {
             post.setCommentsSyncedAt(LocalDateTime.now());
         }
         return posts.save(post);
+    }
+
+    /**
+     * Keeps only openable permalinks: LinkedIn's own "Copy link to post" short links (lnkd.in/p/...) or full URLs
+     * carrying a real post id (19 digits). Links built from synthetic ids are dropped so the phone never opens a dead one.
+     */
+    private static String realPermalink(String url) {
+        if (url == null) return null;
+        if (SHORT_LINK_PREFIXES.stream().anyMatch(url::startsWith)) return url;
+        return url.replaceAll("\\D", "").length() >= MIN_REAL_ID_DIGITS ? url : null;
     }
 
     private void replaceComments(LinkedinPost post, List<?> raw) {

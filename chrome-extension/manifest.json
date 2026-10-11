@@ -20,6 +20,12 @@
       "js": ["content.js"],
       "run_at": "document_idle",
       "all_frames": true
+    },
+    {
+      "matches": ["https://www.linkedin.com/*"],
+      "js": ["linkedin-clipboard-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
     }
   ]
 }

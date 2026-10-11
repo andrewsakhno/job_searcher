@@ -21,6 +21,9 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
 
     boolean existsByMarkedTrue();
 
+    /** Backs {@code RecommendedExpiryService} — every vacancy currently carrying the "recommended" flag. */
+    List<JobPosting> findByRecommendedTrue();
+
     /** Backs the "Auto-apply marked" batch runner (see {@code ApplyFlowManager}/{@code chrome-extension/background.js}) — oldest-marked first, so a candidate's earliest picks are attempted first. */
     List<JobPosting> findByMarkedTrueOrderByMarkedAtAsc();
 

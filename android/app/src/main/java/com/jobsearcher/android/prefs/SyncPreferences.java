@@ -38,6 +38,9 @@ public class SyncPreferences {
     private static final String KEY_FACEBOOK_POSTS_DAYS_FILTER = "facebook_posts_days_filter";
     private static final String KEY_CLOCK_OFFSET_MS = "clock_offset_ms";
     private static final String KEY_OUTBOX_RECONCILED = "outbox_reconciled";
+    private static final String KEY_RECOMMENDED_EXPIRY_DAYS = "recommended_expiry_days";
+    /** Mirrors the server's own fallback — see {@code RecommendedExpiryService#DEFAULT_EXPIRY_DAYS}. */
+    public static final int DEFAULT_RECOMMENDED_EXPIRY_DAYS = 3;
     public static final long NO_OPEN_KB_ENTRY = -1L;
     /** Mirrors the server's own fallback — see {@code SyncService#DEFAULT_FACEBOOK_POSTS_SYNC_DAYS}. */
     public static final int DEFAULT_FACEBOOK_POSTS_DAYS_FILTER = 3;
@@ -166,6 +169,20 @@ public class SyncPreferences {
 
     public void setFacebookPostsDaysFilter(int days) {
         prefs.edit().putInt(KEY_FACEBOOK_POSTS_DAYS_FILTER, days).apply();
+    }
+
+    /**
+     * Days after which a vacancy's "recommended" flag auto-clears. Unlike the local-only filters above,
+     * the webapp owns the job: this value is sent on every sync ({@code SyncRequest#recommendedExpiryDays})
+     * and the server applies it (see {@code RecommendedExpiryService}). Defaults to
+     * {@link #DEFAULT_RECOMMENDED_EXPIRY_DAYS}, matching the server's own fallback.
+     */
+    public int getRecommendedExpiryDays() {
+        return prefs.getInt(KEY_RECOMMENDED_EXPIRY_DAYS, DEFAULT_RECOMMENDED_EXPIRY_DAYS);
+    }
+
+    public void setRecommendedExpiryDays(int days) {
+        prefs.edit().putInt(KEY_RECOMMENDED_EXPIRY_DAYS, days).apply();
     }
 
     /** UI language ("en"/"ru"), applied via LocaleHelper.wrap() in MainActivity.attachBaseContext.

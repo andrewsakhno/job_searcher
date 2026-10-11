@@ -203,6 +203,7 @@
     <string name="fab_add_note_desc">Add note</string>
     <string name="fab_scroll_top_desc">Scroll to top</string>
 
+    <string name="settings_recommended_expiry_label">Clear \"recommended\" mark after (days)</string>
     <string name="settings_share_log_button">Share log</string>
     <string name="toast_log_shared">Log uploaded — download it from the webapp\'s "Device log" link</string>
     <string name="settings_language_label">App language</string>

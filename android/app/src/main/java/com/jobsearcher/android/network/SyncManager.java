@@ -503,6 +503,7 @@ public class SyncManager {
         // Vacancy status/marked/recommended changes and Facebook post actions are outbox records now
         // (see exchange()); outboxMode makes the webapp leave those entities out of this request/response.
         req.outboxMode = true;
+        req.recommendedExpiryDays = prefs.getRecommendedExpiryDays();
 
         // Pending filter changes
         List<FilterEntryEntity> pendingFilters = db.filterEntryDao().findPending();

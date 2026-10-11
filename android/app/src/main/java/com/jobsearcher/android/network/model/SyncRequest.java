@@ -23,6 +23,8 @@ public class SyncRequest {
     @SerializedName("facebookPostUseful")             public List<Long> facebookPostUseful;
     /** The FB Groups tab's local "days back" filter — see {@code SyncPreferences#getFacebookPostsDaysFilter()}. */
     @SerializedName("facebookPostsDays")               public Integer facebookPostsDays;
+    /** Settings value applied server-side — see {@code SyncPreferences#getRecommendedExpiryDays()}. */
+    @SerializedName("recommendedExpiryDays")           public Integer recommendedExpiryDays;
     /** jobId → stamp of every CV PDF already in the file cache ({@code CvFileCache#stamps()}). */
     @SerializedName("cachedCvStamps")                  public java.util.Map<String, Long> cachedCvStamps;
 }

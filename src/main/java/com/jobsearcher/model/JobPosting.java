@@ -249,6 +249,14 @@ public class JobPosting {
     @Column(columnDefinition = "boolean")
     private Boolean recommended;
 
+    /**
+     * When {@link #recommended} last turned true — stamped by {@link #setRecommended}, read by
+     * {@code RecommendedExpiryService} to auto-clear stale flags. Null on a recommended row means
+     * "flagged before this column existed" (the service stamps it on its first pass).
+     */
+    @Column(name = "recommended_at")
+    private LocalDateTime recommendedAt;
+
     /** Set once, the moment the "Flow" auto-apply button is clicked — persists even if the extension never finishes. */
     @Column(name = "flow_started_at")
     private LocalDateTime flowStartedAt;
@@ -434,7 +442,14 @@ public class JobPosting {
     public void setMarked(Boolean marked) { this.marked = marked; }
 
     public boolean isRecommended() { return Boolean.TRUE.equals(recommended); }
-    public void setRecommended(Boolean recommended) { this.recommended = recommended; }
+    public void setRecommended(Boolean recommended) {
+        boolean turningOn = Boolean.TRUE.equals(recommended) && !isRecommended();
+        this.recommended = recommended;
+        if (turningOn) this.recommendedAt = LocalDateTime.now();
+        else if (!Boolean.TRUE.equals(recommended)) this.recommendedAt = null;
+    }
+    public LocalDateTime getRecommendedAt() { return recommendedAt; }
+    public void setRecommendedAt(LocalDateTime recommendedAt) { this.recommendedAt = recommendedAt; }
 
     public LocalDateTime getMarkedAt() { return markedAt; }
     public void setMarkedAt(LocalDateTime markedAt) { this.markedAt = markedAt; }

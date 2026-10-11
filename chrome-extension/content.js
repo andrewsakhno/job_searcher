@@ -1465,6 +1465,18 @@
   const LN_POST_MORE_COMMENTS_MAX_CLICKS = 30;
   const LN_POST_MORE_COMMENTS_WAIT_MS = 1100;
   const LN_POST_MIN_TEXT_CHARS = 20;
+  const LN_POST_REAL_ID_MIN_DIGITS = 16;
+  const LN_POST_COPIED_LINK_EVENT = 'jobsearcher:linkedin-copied-link';
+  const LN_POST_MENU_BUTTON_RE = /control menu|more actions|more options|menu kontrolne|więcej opcji/i;
+  const LN_POST_COPY_LINK_RE = /copy link to post|skopiuj link do posta|kopiuj link do posta/i;
+  const LN_POST_MENU_ITEM_MAX_CHARS = 60;
+  const LN_POST_MENU_WAIT_MS = 2500;
+  const LN_POST_MENU_POLL_MS = 150;
+  const LN_POST_LINK_RE = /^https?:\/\/(www\.)?(linkedin\.com|lnkd\.in)\//i;
+  const LN_POST_HEADER_MAX_LINES = 14;
+  const LN_POST_FOLLOW_RE = /^(follow|connect|obserwuj|nawiąż kontakt)$/i;
+  const LN_POST_AUTHOR_LINK_SELECTOR = 'a[href*="/in/"], a[href*="/company/"], a[href*="/school/"]';
+  const LN_POST_BODY_SELECTOR = '.update-components-text, .feed-shared-update-v2__description, [data-view-name="feed-commentary"], .feed-shared-inline-show-more-text, .break-words, .attributed-text-segment-list__content, span[dir="ltr"]';
   const LN_POST_SEE_MORE_RE = /^(…\s*)?(see more|show more|ещё|więcej|pokaż więcej|…więcej|\.\.\.more|…more)$/i;
   const LN_POST_LOAD_COMMENTS_RE = /(load|show|view|see)\s+(more|previous)\s+(comments|replies)|(more|previous)\s+(comments|replies)|(\d+\s+)?(replies|reply)$|załaduj więcej komentarzy|więcej komentarzy|poprzednie komentarze|odpowiedzi/i;
   const LN_POST_COMMENT_SELECTOR = 'article.comments-comment-entity, article.comments-comment-item, [data-id^="urn:li:comment"], div.comments-comment-item';
@@ -1497,7 +1509,7 @@
     for (const a of links) {
       const href = lnJobStripQuery(a.href);
       const nameEl = a.querySelector('.update-components-actor__title span[aria-hidden="true"], .comments-comment-meta__description-title, span[dir="ltr"], span[aria-hidden="true"]');
-      const name = lnJobDedupeDoubled((nameEl ? nameEl.textContent : a.innerText || '').split('\n')[0]);
+      const name = lnJobDedupeDoubled(((nameEl && nameEl.textContent.trim()) || a.innerText || '').trim().split('\n')[0]);
       if (name && !/^(follow|connect|obserwuj|nawiąż)/i.test(name)) return { el: a, name, url: href };
     }
     return { el: null, name: '', url: '' };
@@ -1522,16 +1534,28 @@
 
   /** Post body: the commentary block, falling back to the longest text-bearing descendant. */
   function lnPostBody(root) {
-    const el = root.querySelector('.update-components-text, .feed-shared-update-v2__description, [data-view-name="feed-commentary"], .feed-shared-inline-show-more-text, .break-words, .attributed-text-segment-list__content, span[dir="ltr"]');
-    const text = el ? (el.innerText || '').trim() : '';
+    // Longest candidate outside author links: the first span[dir=ltr] is usually the author's profile headline.
+    let text = '';
+    for (const el of root.querySelectorAll(LN_POST_BODY_SELECTOR)) {
+      if (el.closest(LN_POST_AUTHOR_LINK_SELECTOR) || el.closest(LN_POST_COMMENT_SELECTOR)) continue;
+      const t = (el.innerText || '').trim();
+      if (t.length > text.length) text = t;
+    }
     if (text.length >= LN_POST_MIN_TEXT_CHARS) return text;
     let best = '';
     for (const node of root.querySelectorAll('span, div, p')) {
-      if (node.closest(LN_POST_COMMENT_SELECTOR)) continue;
+      if (node.closest(LN_POST_COMMENT_SELECTOR) || node.closest(LN_POST_AUTHOR_LINK_SELECTOR)) continue;
       const t = (node.innerText || '').trim();
       if (t.length > best.length && t.length < 8000 && node.children.length < 40) best = t;
     }
-    return best;
+    return lnPostStripCardHeader(best);
+  }
+
+  /** Drops the card header ("Feed post", author, headline, age, Follow) that precedes the commentary in a whole-card text. */
+  function lnPostStripCardHeader(text) {
+    const lines = text.split('\n');
+    const followAt = lines.slice(0, LN_POST_HEADER_MAX_LINES).findIndex((l) => LN_POST_FOLLOW_RE.test(l.trim()));
+    return followAt < 0 ? text : lines.slice(followAt + 1).join('\n').trim();
   }
 
   function lnPostCounts(root) {
@@ -1556,6 +1580,78 @@
     }
   }
 
+  let lnPostCopiedLink = '';
+  let lnPostCopiedAny = '';
+  window.addEventListener(LN_POST_COPIED_LINK_EVENT, (e) => {
+    lnPostCopiedAny = String(e.detail || '');
+    if (LN_POST_LINK_RE.test(lnPostCopiedAny)) lnPostCopiedLink = lnPostCopiedAny;
+  });
+
+  async function lnPostWaitFor(probe, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const found = probe();
+      if (found) return found;
+      if (Date.now() >= deadline) return null;
+      await lnJobSleep(LN_POST_MENU_POLL_MS);
+    }
+  }
+
+  function lnPostMenuButton(root) {
+    for (const btn of root.querySelectorAll('button, [role="button"]')) {
+      if (btn.closest(LN_POST_COMMENT_SELECTOR)) continue;
+      if (LN_POST_MENU_BUTTON_RE.test(btn.getAttribute('aria-label') || '')) return btn;
+    }
+    return null;
+  }
+
+  /** The innermost menu entry whose text says "copy link to post"; menus are often rendered outside the card. */
+  function lnPostCopyLinkItem() {
+    let best = null;
+    for (const el of document.querySelectorAll('[role="menuitem"], li, button, div[role="button"], a')) {
+      const t = lnJobClean(el.innerText || el.textContent);
+      if (t.length > LN_POST_MENU_ITEM_MAX_CHARS || !LN_POST_COPY_LINK_RE.test(t)) continue;
+      if (!best || best.contains(el)) best = el;
+    }
+    return best;
+  }
+
+  /** Real permalink of a post via its "..." menu -> "Copy link to post"; '' when LinkedIn's menu is not found. */
+  async function lnPostCopyLink(root) {
+    const btn = lnPostMenuButton(root);
+    if (!btn) return '';
+    root.scrollIntoView({ block: 'center' });
+    lnPostCopiedLink = '';
+    lnPostCopiedAny = '';
+    btn.click();
+    const item = await lnPostWaitFor(lnPostCopyLinkItem, LN_POST_MENU_WAIT_MS);
+    if (item) {
+      const target = item.closest('button, [role="menuitem"], [role="button"], li, a') || item;
+      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+      }
+      await lnPostWaitFor(() => lnPostCopiedLink, LN_POST_MENU_WAIT_MS);
+    }
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    await lnJobSleep(LN_POST_MENU_POLL_MS);
+    return lnJobStripQuery(lnPostCopiedLink);
+  }
+
+  /** Synthetic ids (see lnPostHashId) are 11 digits; real LinkedIn activity ids are 19 digits. */
+  function lnPostIsSyntheticId(id) {
+    return String(id).length < LN_POST_REAL_ID_MIN_DIGITS;
+  }
+
+  /** A real permalink for the post: the card's own anchor if present, else built from a real id, else ''. */
+  function lnPostPermalink(root, urnId) {
+    for (const a of root.querySelectorAll('a[href*="/feed/update/"], a[href*="/posts/"]')) {
+      if (a.closest(LN_POST_COMMENT_SELECTOR)) continue;
+      const href = lnJobStripQuery(a.href);
+      if (/\d{16,}/.test(href)) return href;
+    }
+    return lnPostIsSyntheticId(urnId) ? '' : `https://www.linkedin.com/feed/update/${lnPostToUrn(urnId)}/`;
+  }
+
   /** Parses one post container into a card; null when it is not a recognisable post. */
   function lnPostParse(root, urnId) {
     const author = lnPostAuthor(root);
@@ -1564,7 +1660,7 @@
     const counts = lnPostCounts(root);
     return {
       urn: lnPostToUrn(urnId),
-      url: `https://www.linkedin.com/feed/update/${lnPostToUrn(urnId)}/`,
+      url: lnPostPermalink(root, urnId),
       author: author.name,
       authorUrl: author.url,
       authorHeadline: lnPostHeadline(root),
@@ -1602,7 +1698,7 @@
   const LN_POST_CONTAINER_SELECTOR = '.feed-shared-update-v2, [data-urn], [data-chameleon-result-urn], [data-view-name*="feed"], li.artdeco-list__item, div[data-view-component]';
   const LN_POST_PERMALINK_SELECTOR = 'a[href*="/feed/update/"], a[href*="/posts/"], a[href*="activity"]';
   const LN_POST_MIN_CONTAINER_CHARS = 80;
-  const LN_POST_CLIMB_MAX = 8;
+  const LN_POST_CARD_CLIMB_MAX = 15;
 
   /** Stable numeric hash so a post without an explicit URN keeps the same synthetic id across scrapes. */
   function lnPostHashId(text) {
@@ -1625,14 +1721,25 @@
     return null;
   }
 
+  /** Largest ancestor of an author link that still holds a single author profile: the header, "..." menu and body of one card. */
+  function lnPostCardRoot(link) {
+    let best = null;
+    let el = link.parentElement;
+    for (let i = 0; el && el !== document.body && i < LN_POST_CARD_CLIMB_MAX; i++, el = el.parentElement) {
+      const authors = new Set(Array.from(el.querySelectorAll(LN_POST_AUTHOR_LINK_SELECTOR)).map((a) => lnJobStripQuery(a.href)));
+      if (authors.size > 1) break;
+      best = el;
+    }
+    return best;
+  }
+
   /** Search-result fallback: author links are the reliable anchor; each one resolves to its enclosing post container. */
   function lnPostContainersByAuthor(found) {
     const roots = [];
     for (const a of document.querySelectorAll('a[href*="/in/"], a[href*="/company/"]')) {
       if (a.closest(LN_POST_COMMENT_SELECTOR) || a.closest('header, nav, aside')) continue;
-      // Search-result cards carry none of the known classes, so start from the link itself and climb.
-      let el = a.closest(LN_POST_CONTAINER_SELECTOR) || a.closest('li, article, div') || a;
-      for (let i = 0; el && (el.innerText || '').length < LN_POST_MIN_CONTAINER_CHARS && i < LN_POST_CLIMB_MAX && el.parentElement && el.parentElement !== document.body; i++) el = el.parentElement;
+      // Search-result cards carry only hashed class names, so climb from the link to the whole card.
+      const el = lnPostCardRoot(a);
       if (!el || (el.innerText || '').length < LN_POST_MIN_CONTAINER_CHARS || roots.includes(el)) continue;
       roots.push(el);
     }
@@ -1671,7 +1778,15 @@
         if (posts.has(id)) continue;
         lnPostExpandSeeMore(root);
         const card = lnPostParse(root, id);
-        if (card) posts.set(id, card);
+        if (card) {
+          const link = await lnPostCopyLink(root);
+          if (link) {
+            card.url = link;
+            const realId = lnPostUrnId(link);
+            if (realId && !lnPostIsSyntheticId(realId)) card.urn = lnPostToUrn(realId);
+          }
+          posts.set(id, card);
+        }
         if (posts.size >= limit) break;
       }
       stalls = posts.size === before ? stalls + 1 : 0;

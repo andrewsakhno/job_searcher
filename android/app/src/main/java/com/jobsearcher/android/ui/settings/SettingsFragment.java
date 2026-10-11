@@ -1,6 +1,11 @@
 package com.jobsearcher.android.ui.settings;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.widget.EditText;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -33,6 +38,11 @@ public class SettingsFragment extends Fragment {
     private SyncPreferences prefs;
     private SyncManager syncManager;
     private ExecutorService networkExecutor;
+    private static final long EXPIRY_SYNC_DEBOUNCE_MS = 1000L;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable pendingExpirySync = () -> {
+        if (networkExecutor != null && !networkExecutor.isShutdown()) networkExecutor.execute(() -> syncManager.syncNow());
+    };
 
     @Nullable
     @Override
@@ -50,12 +60,40 @@ public class SettingsFragment extends Fragment {
 
         setupLanguageSpinner(view.findViewById(R.id.spinner_language));
         setupSwipeDirectionSpinner(view.findViewById(R.id.spinner_swipe_direction));
+        setupRecommendedExpiryInput(view.findViewById(R.id.et_recommended_expiry_days));
         setupShareLogButton(view.findViewById(R.id.btn_share_log));
+    }
+
+    /**
+     * The value is stored immediately and rides along on every sync; a debounced {@code syncNow()} pushes
+     * it right away so the webapp applies it (and re-runs its expiry job) without waiting for the next tick.
+     */
+    private void setupRecommendedExpiryInput(EditText input) {
+        input.setText(String.valueOf(prefs.getRecommendedExpiryDays()));
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                int days;
+                try {
+                    days = Integer.parseInt(s.toString().trim());
+                } catch (NumberFormatException e) {
+                    return;
+                }
+                if (days <= 0 || days == prefs.getRecommendedExpiryDays()) return;
+                prefs.setRecommendedExpiryDays(days);
+                uiHandler.removeCallbacks(pendingExpirySync);
+                uiHandler.postDelayed(pendingExpirySync, EXPIRY_SYNC_DEBOUNCE_MS);
+            }
+        });
     }
 
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        uiHandler.removeCallbacks(pendingExpirySync);
         networkExecutor.shutdownNow();
     }
 

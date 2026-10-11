@@ -199,6 +199,7 @@
     <string name="delete_note_desc">Удалить заметку</string>
     <string name="fab_add_note_desc">Добавить заметку</string>
 
+    <string name="settings_recommended_expiry_label">Снимать отметку «рекомендовано» через (дней)</string>
     <string name="settings_share_log_button">Поделиться логом</string>
     <string name="toast_log_shared">Лог загружен — скачайте его по ссылке «Device log» в веб-приложении</string>
     <string name="settings_language_label">Язык приложения</string>
