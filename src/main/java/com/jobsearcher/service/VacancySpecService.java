@@ -349,14 +349,15 @@ public class VacancySpecService {
             List<String> preferredCompanies,
             List<String> preferredLocations,
             List<String> preferredSubSources,
-            boolean anyMarked) {
+            boolean anyMarked,
+            boolean recommendedFirst) {
 
         boolean hasAny = (preferredSkills != null && !preferredSkills.isEmpty())
                 || (preferredTitles != null && !preferredTitles.isEmpty())
                 || (preferredCompanies != null && !preferredCompanies.isEmpty())
                 || (preferredLocations != null && !preferredLocations.isEmpty())
                 || (preferredSubSources != null && !preferredSubSources.isEmpty());
-        if (!hasAny && !anyMarked) return Specification.where(null);
+        if (!hasAny && !anyMarked && !recommendedFirst) return Specification.where(null);
 
         return (root, query, cb) -> {
             if (Long.class.equals(query.getResultType())) return null;
@@ -403,7 +404,15 @@ public class VacancySpecService {
             }
             Expression<Integer> boost = caseExpr.otherwise(blocks.size() - 1);
 
-            query.orderBy(cb.asc(boost), cb.desc(root.get("discoveredAt")));
+            if (recommendedFirst) {
+                // Active recommended vacancies pin above every other block (webapp "Recommended first" toggle).
+                Expression<Integer> recommendedRank = cb.<Integer>selectCase()
+                        .when(cb.and(cb.isTrue(root.get("recommended")), active), 0)
+                        .otherwise(1);
+                query.orderBy(cb.asc(recommendedRank), cb.asc(boost), cb.desc(root.get("discoveredAt")));
+            } else {
+                query.orderBy(cb.asc(boost), cb.desc(root.get("discoveredAt")));
+            }
             return null;
         };
     }

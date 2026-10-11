@@ -97,6 +97,17 @@ public class VacancyEntity {
     @ColumnInfo(name = "pending_marked_at")
     public String pendingMarkedAt;
 
+    /** Webapp-authoritative "recommended" flag (set only by the MCP model, mirrored on every sync). Android can only clear it. */
+    public Boolean recommended;
+
+    /** Webapp's numeric job_postings.id (display-only; null until the row is next synced after the column was added). */
+    @ColumnInfo(name = "server_id")
+    public Long serverId;
+
+    /** Set when the user cleared {@link #recommended} locally and the webapp hasn't acked it yet (sent as SyncRequest.recommendedClears). */
+    @ColumnInfo(name = "pending_recommended_clear")
+    public Boolean pendingRecommendedClear;
+
     /** Whether the webapp has a generated tailored CV for this vacancy (webapp-authoritative, set from SyncResponse.generatedCvJobIds on every sync). */
     @ColumnInfo(name = "has_generated_cv")
     public Boolean hasGeneratedCv;
@@ -145,6 +156,9 @@ public class VacancyEntity {
             && Objects.equals(marked, that.marked)
             && Objects.equals(markedAt, that.markedAt)
             && Objects.equals(pendingMarkedAt, that.pendingMarkedAt)
+            && Objects.equals(recommended, that.recommended)
+            && Objects.equals(serverId, that.serverId)
+            && Objects.equals(pendingRecommendedClear, that.pendingRecommendedClear)
             && Objects.equals(hasGeneratedCv, that.hasGeneratedCv)
             && Objects.equals(removedRemotely, that.removedRemotely);
     }
@@ -156,6 +170,6 @@ public class VacancyEntity {
             postedAtLabel, pendingAppliedAt, pendingDismiss, pendingRecruiter, cvMatchScore,
             cvMatchMatches, cvMatchDifferences, cvMatchComputedAt, cvMatchVectorScore,
             cvMatchVectorMissingSkills, cvMatchVectorComputedAt, marked, markedAt,
-            pendingMarkedAt, hasGeneratedCv, removedRemotely);
+            pendingMarkedAt, recommended, serverId, pendingRecommendedClear, hasGeneratedCv, removedRemotely);
     }
 }

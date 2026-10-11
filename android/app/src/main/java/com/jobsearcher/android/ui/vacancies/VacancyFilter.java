@@ -71,7 +71,8 @@ public final class VacancyFilter {
         }
 
         boolean anyMarked = out.stream().anyMatch(v -> Boolean.TRUE.equals(v.marked));
-        boolean hasBoost = anyMarked || !f.prefCompanies.isEmpty() || !f.prefLocations.isEmpty()
+        boolean anyRecommended = out.stream().anyMatch(v -> Boolean.TRUE.equals(v.recommended));
+        boolean hasBoost = anyMarked || anyRecommended || !f.prefCompanies.isEmpty() || !f.prefLocations.isEmpty()
                 || !f.prefTitles.isEmpty() || !f.prefSkills.isEmpty() || !f.prefSubSources.isEmpty();
 
         // Precompute each row's sort key once (O(n)) instead of letting the Comparator re-parse
@@ -184,11 +185,12 @@ public final class VacancyFilter {
         return v.cvMatchVectorScore < minVectorScore;
     }
 
-    /** 0=marked, 1=fresh+preferred, 2=fresh, 3=preferred, 4=active, 5=applied/dismissed. */
+    /** -1=active recommended, 0=marked, 1=fresh+preferred, 2=fresh, 3=preferred, 4=active, 5=applied/dismissed. */
     private static int sortBlock(VacancyEntity v, VacancyAdapter.FilterContext f, LocalDateTime now) {
-        if (Boolean.TRUE.equals(v.marked)) return 0;
         boolean active = v.appliedAt == null && !Boolean.TRUE.equals(v.dismissed)
                 && !Boolean.TRUE.equals(v.removedRemotely);
+        if (active && Boolean.TRUE.equals(v.recommended)) return -1;
+        if (Boolean.TRUE.equals(v.marked)) return 0;
         if (!active) return 5;
         LocalDateTime dt = parseDt(v.discoveredAt);
         boolean fresh = dt != null && !dt.isBefore(now.minusDays(FRESH_AGE_DAYS));

@@ -278,6 +278,9 @@ public abstract class LLMAbstractEngine {
      */
     public record LlmAnswer(String text, String model) {}
 
+    /** {@link LlmAnswer#model()} reported for an answer supplied by an external model (see {@link ExternalLlmContext}). */
+    public static final String EXTERNAL_MODEL_ID = "external";
+
     /**
      * Same as {@link #submit}, but starts on the <em>lightest</em> configured model instead of the
      * heaviest — for calls cheap/simple enough that the heaviest model is overkill (e.g. a one-word
@@ -348,7 +351,8 @@ public abstract class LLMAbstractEngine {
     }
 
     private LlmAnswer runOnLane(CascadeCall call) throws Exception {
-        if (isQuotaExhausted()) {
+        // With an external context active the cooldown is handled in runCascade (defer / replay), not thrown here.
+        if (isQuotaExhausted() && ExternalLlmContext.current() == null) {
             throw new IllegalStateException(getProviderId() + " is in cooldown; not attempting a call");
         }
         // Per-model lane dispatch happens inside runCascade (via Lane#callAttempt), not here — the
@@ -368,6 +372,32 @@ public abstract class LLMAbstractEngine {
      *                       direction's models are exhausted) is unchanged either way.
      */
     private LlmAnswer runCascade(List<ConversationTurn> turns, String preferredModel, boolean preferLightest, SamplingOptions options) throws Exception {
+        ExternalLlmContext external = ExternalLlmContext.current();
+        if (external == null) {
+            return runModelCascade(turns, preferredModel, preferLightest, options);
+        }
+        var supplied = external.nextResponse();
+        if (supplied.isPresent()) {
+            return new LlmAnswer(supplied.get(), EXTERNAL_MODEL_ID);
+        }
+        if (external.getMode() != ExternalLlmContext.Mode.DEFER_ON_UNAVAILABLE) {
+            throw new ExternalLlmDeferredException(flattenTurns(turns));
+        }
+        if (!isConfigured() || isQuotaExhausted()) {
+            throw new ExternalLlmDeferredException(flattenTurns(turns));
+        }
+        try {
+            return runModelCascade(turns, preferredModel, preferLightest, options);
+        } catch (IllegalStateException e) {
+            // No model configured / provider cooldown: the provider cannot serve this call at all.
+            throw new ExternalLlmDeferredException(flattenTurns(turns));
+        } catch (Exception e) {
+            if (isRetryable(e)) throw new ExternalLlmDeferredException(flattenTurns(turns));
+            throw e;
+        }
+    }
+
+    private LlmAnswer runModelCascade(List<ConversationTurn> turns, String preferredModel, boolean preferLightest, SamplingOptions options) throws Exception {
         List<String> models = configuredModels();
         if (models.isEmpty()) {
             throw new IllegalStateException("No model configured for " + getProviderId());

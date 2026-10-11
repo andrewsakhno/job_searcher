@@ -21,6 +21,9 @@ android {
     buildTypes {
         release {
             minifyEnabled false
+            // Signed with the debug keystore so release builds install directly on a
+            // personal test device without a dedicated release signing key.
+            signingConfig signingConfigs.debug
         }
     }
 

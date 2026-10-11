@@ -691,11 +691,20 @@ async function pollPendingLinkedinDrafts() {
   }
 }
 
+function normalizeThreadId(id) {
+  if (!id) return '';
+  try {
+    return decodeURIComponent(id).trim();
+  } catch (e) {
+    return String(id).trim();
+  }
+}
+
 /** LinkedIn's own thread id from a `/messaging/thread/<id>/` URL, or null — same extraction sidepanel.js#linkedinThreadId does, needed here too since a manual-flow draft is keyed by thread URL rather than an inbox-row id/folder. */
 function linkedinThreadIdFromUrl(url) {
   try {
     const match = new URL(url).pathname.match(/\/messaging\/thread\/([^/]+)/);
-    return match ? match[1] : null;
+    return match ? decodeURIComponent(match[1]) : null;
   } catch (e) {
     return null;
   }
@@ -794,6 +803,14 @@ async function pollPendingManualLinkedinDrafts() {
 function reportLinkedinDraftSent(draftId) {
   if (!draftId) return;
   fetch(`${API_BASE}/api/extension/linkedin-chat/ready-drafts/${draftId}/mark-sent`, { method: 'PATCH' }).catch(() => {});
+}
+
+/** Tells the webapp/Android that an approved draft is waiting on a LinkedIn tab the user must open; throttled so the 3s poll doesn't spam. */
+let lastTabNeededReportAt = 0;
+function reportLinkedinTabNeeded() {
+  if (Date.now() - lastTabNeededReportAt < 60000) return;
+  lastTabNeededReportAt = Date.now();
+  fetch(`${API_BASE}/api/extension/linkedin-chat/needs-tab`, { method: 'POST' }).catch(() => {});
 }
 
 const LINKEDIN_DEFAULT_AUTO_SEND_TIMEOUT_SECONDS = 30;
@@ -931,7 +948,7 @@ async function processLinkedinAutoSend() {
     // the mechanisms markExternalControl guards against, and draft.conversationId is already the
     // thread's own URL for this path (see the folder-routing comment above), so linkedinThreadIdFromUrl
     // can extract a real threadId from it with no extra plumbing.
-    if (!draft.folder) {
+    if (!draft.folder && !draft.externalAuthored) {
       const threadId = linkedinThreadIdFromUrl(draft.conversationId);
       if (threadId && await isLinkedinThreadExternal(threadId)) continue;
     }
@@ -974,9 +991,12 @@ async function trySendApprovedDraft(draft) {
   if (!draft.threadId) return false;
   const tabs = await chrome.tabs.query({ url: LINKEDIN_MESSAGING_URL_GLOB });
   if (!tabs.length) return false;
-  let tab = tabs.find((t) => linkedinThreadIdFromUrl(t.url) === draft.threadId);
+  // Compare normalized (decoded) ids on both sides: the backend may store the id URL-encoded ("%3D%3D")
+  // while the tab URL decodes to "==", and a strict mismatch re-navigated the tab on every poll tick.
+  const wantedThreadId = normalizeThreadId(draft.threadId);
+  let tab = tabs.find((t) => normalizeThreadId(linkedinThreadIdFromUrl(t.url)) === wantedThreadId);
   if (!tab) {
-    const threadUrl = draft.threadUrl || `https://www.linkedin.com/messaging/thread/${draft.threadId}/`;
+    const threadUrl = draft.threadUrl || `https://www.linkedin.com/messaging/thread/${encodeURIComponent(wantedThreadId)}/`;
     tab = tabs[0];
     await chrome.tabs.update(tab.id, { url: threadUrl });
     await new Promise((resolve) => {
@@ -992,6 +1012,10 @@ async function trySendApprovedDraft(draft) {
     });
     await new Promise((r) => setTimeout(r, 1500));
   }
+  // Never type into whatever thread the tab happens to show: the load wait above can time out, or the
+  // tab can drift, and the reply would land in another contact's chat. Retried on the next tick.
+  const currentTab = await chrome.tabs.get(tab.id).catch(() => null);
+  if (normalizeThreadId(linkedinThreadIdFromUrl(currentTab?.url || '')) !== wantedThreadId) return false;
   try {
     // Re-insert first: the candidate may have edited the text in the Android app, and the compose
     // box's current content (if any) could be stale, empty, or something else entirely.
@@ -1020,12 +1044,361 @@ async function pollApprovedSends() {
       if (draft.status !== 'DRAFT') continue;
       if (await trySendApprovedDraft(draft)) {
         reportLinkedinDraftSent(draft.id);
+      } else if (!(await chrome.tabs.query({ url: LINKEDIN_MESSAGING_URL_GLOB })).length) {
+        reportLinkedinTabNeeded();
       }
     }
   } catch (e) {
     // best-effort — retried next tick
   }
 }
+
+// ---- MCP chat-control bridge -----------------------------------------------------------------------
+// Backs the chat_send_message/chat_*/linkedin_* MCP tools (com.jobsearcher.service.ChatControlBridgeService).
+// Lives in the service worker (not the side panel) so an external MCP client can drive LinkedIn with no
+// panel open. An MV3 worker is evicted after ~30s idle, which kills any EventSource, so commands are
+// pulled from the backend's durable GET .../chat-control/pending on a 30s alarm instead of pushed over
+// SSE; the claim endpoint makes overlapping ticks (or a second browser profile) execute each command once.
+
+const CHAT_CONTROL_POLL_ALARM = 'chatControlPoll';
+
+/** Returned to the sender (MCP client / backend) when a command needs LinkedIn but no messaging tab is open — the extension never opens one itself. */
+const NO_LINKEDIN_TAB_ERROR = 'No LinkedIn messaging tab is open. Please open https://www.linkedin.com/messaging/ in Chrome and retry; the extension never opens LinkedIn tabs on its own.';
+
+/** Already-open messaging tab whose URL carries exactly this thread id — chat_send_message never navigates away from a matching tab. */
+async function findLinkedinMessagingTabByThreadId(threadId) {
+  const tabs = await chrome.tabs.query({ url: 'https://www.linkedin.com/messaging/*' });
+  return tabs.find((t) => normalizeThreadId(linkedinThreadIdFromUrl(t.url)) === normalizeThreadId(threadId)) || null;
+}
+
+/** Any tab on the messaging inbox — for LIST_UNREAD/LIST_ALL/OPEN_CONVERSATION, which don't know a threadId yet. */
+async function findAnyLinkedinMessagingTab() {
+  const [tab] = await chrome.tabs.query({ url: 'https://www.linkedin.com/messaging/*' });
+  return tab || null;
+}
+
+function waitForChatControlTabLoad(tabId, timeoutMs = 20000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(listener); resolve(); } };
+    const timer = setTimeout(finish, timeoutMs);
+    function listener(id, changeInfo) {
+      if (id === tabId && changeInfo.status === 'complete') { clearTimeout(timer); finish(); }
+    }
+    chrome.tabs.onUpdated.addListener(listener);
+  });
+}
+
+/** Returns `{tab, ready}` for a tab open on this exact thread, reusing/navigating an existing messaging tab or creating one; `ready` is false if the compose box never appeared. */
+async function ensureLinkedinThreadTab(threadId) {
+  const existing = await findLinkedinMessagingTabByThreadId(threadId);
+  if (existing) return { tab: existing, ready: true };
+  const targetUrl = `https://www.linkedin.com/messaging/thread/${encodeURIComponent(threadId)}/`;
+  const anyMessagingTab = await findAnyLinkedinMessagingTab();
+  // Never open a LinkedIn tab on our own — only reuse one the user already has open.
+  if (!anyMessagingTab) return { tab: null, ready: false };
+  const tab = await chrome.tabs.update(anyMessagingTab.id, { url: targetUrl });
+  await waitForChatControlTabLoad(tab.id);
+  const res = await chrome.tabs.sendMessage(tab.id, { type: 'WAIT_LINKEDIN_COMPOSE_READY', timeoutMs: 15000 }, { frameId: 0 }).catch(() => null);
+  return { tab, ready: !!res?.ready };
+}
+
+const LINKEDIN_JOB_TIME_FILTERS = { '24h': 'r86400', week: 'r604800', month: 'r2592000' };
+const LINKEDIN_WORKPLACE_REMOTE = '2';
+const LINKEDIN_JOB_VIEW_SETTLE_MS = 2500;
+const LINKEDIN_JOBS_TAB_LOAD_TIMEOUT_MS = 10000;
+const LINKEDIN_JOBS_SEND_RETRIES = 6;
+const LINKEDIN_JOBS_SEND_RETRY_DELAY_MS = 1500;
+
+/** Search URL for payload {keywords, location?, remoteOnly?, postedWithin?}; f_WT: 1=on-site, 2=remote, 3=hybrid. */
+function buildLinkedinJobSearchUrl({ keywords, location, remoteOnly, postedWithin }) {
+  let url = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keywords || '')}`;
+  if (location) url += `&location=${encodeURIComponent(location)}`;
+  if (remoteOnly) url += `&f_WT=${LINKEDIN_WORKPLACE_REMOTE}`;
+  const timeFilter = LINKEDIN_JOB_TIME_FILTERS[postedWithin];
+  if (timeFilter) url += `&f_TPR=${timeFilter}`;
+  return url;
+}
+
+const LINKEDIN_POST_DATE_FILTERS = { '24h': 'past-24h', week: 'past-week', month: 'past-month' };
+
+/** Content-search URL for payload {keywords, datePosted?, sortBy?}; sortBy 'relevance' keeps LinkedIn's default ordering. */
+function buildLinkedinPostSearchUrl({ keywords, datePosted, sortBy }) {
+  let url = `https://www.linkedin.com/search/results/content/?keywords=${encodeURIComponent(keywords || '')}&origin=GLOBAL_SEARCH_HEADER`;
+  const dateFilter = LINKEDIN_POST_DATE_FILTERS[datePosted];
+  if (dateFilter) url += `&datePosted=${encodeURIComponent(JSON.stringify([dateFilter]))}`;
+  if (sortBy !== 'relevance') url += `&sortBy=${encodeURIComponent(JSON.stringify(['date_posted']))}`;
+  return url;
+}
+
+/**
+ * Navigates the user's existing LinkedIn /jobs/ tab to `url` (never the messaging tab — navigating that one
+ * would break in-flight chat commands), or opens a background tab when none exists; resolves once it loaded.
+ */
+async function openLinkedinJobsTab(url) {
+  const [existing] = await chrome.tabs.query({ url: 'https://www.linkedin.com/jobs/*' });
+  let tab;
+  if (existing) {
+    // Attach the listener before navigating so a fast/SPA-style 'complete' is never missed.
+    const loaded = waitForChatControlTabLoad(existing.id, LINKEDIN_JOBS_TAB_LOAD_TIMEOUT_MS);
+    // Active + focused: Chrome throttles rendering of background tabs, which starves LinkedIn's SPA.
+    tab = await chrome.tabs.update(existing.id, { url, active: true });
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    await loaded;
+  } else {
+    tab = await chrome.tabs.create({ url, active: true });
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    await waitForChatControlTabLoad(tab.id, LINKEDIN_JOBS_TAB_LOAD_TIMEOUT_MS);
+  }
+  // /jobs/view/ often redirects into the 2-pane search SPA; give its router a moment to settle.
+  if (url.includes('currentJobId=') || url.includes('/jobs/view/')) await new Promise((r) => setTimeout(r, LINKEDIN_JOB_VIEW_SETTLE_MS));
+  return tab;
+}
+
+/** The content script may not be listening yet right after `status: complete`, so retry a few times. */
+async function sendToLinkedinJobsTab(tabId, message) {
+  let lastError = null;
+  for (let attempt = 0; attempt < LINKEDIN_JOBS_SEND_RETRIES; attempt++) {
+    try {
+      return await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
+    } catch (e) {
+      lastError = e;
+      await new Promise((r) => setTimeout(r, LINKEDIN_JOBS_SEND_RETRY_DELAY_MS));
+    }
+  }
+  throw new Error(`LinkedIn jobs tab did not respond: ${lastError?.message || 'unknown error'}`);
+}
+
+/** Opens the bare inbox when no messaging tab exists; null if the inbox never became ready. */
+async function ensureAnyLinkedinMessagingTab() {
+  // Never open a LinkedIn tab on our own — only reuse one the user already has open.
+  return findAnyLinkedinMessagingTab();
+}
+
+/** Adds the thread to the webapp's managed list so checkManagedContinuation keeps handling it. */
+async function markLinkedinContactManaged(threadId, threadUrl, contactName) {
+  if (!threadId) return;
+  try {
+    await fetch(`${API_BASE}/api/extension/linkedin-chat/managed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ threadId, threadUrl, contactName })
+    });
+  } catch (e) {
+    // best-effort
+  }
+}
+
+/** Persists both mode flags and updates this worker's own copies, then tells any open panel to refresh its UI. */
+async function applyChatControlMode(mode, externalAuto) {
+  agentMode = mode;
+  externalAutoMode = !!externalAuto;
+  await chrome.storage.local.set({ [AGENT_MODE_STORAGE_KEY]: mode, [EXTERNAL_AUTO_MODE_STORAGE_KEY]: !!externalAuto });
+  chrome.runtime.sendMessage({ type: 'CHAT_CONTROL_MODE_CHANGED', mode, externalAuto: !!externalAuto }).catch(() => {});
+}
+
+/**
+ * Delayed variant of chat_send_message (payload.autoSendDelaySeconds): types the externally-authored text
+ * into the compose box but does NOT click Send — it registers a managedAutoSend `ready` entry instead, so the
+ * existing countdown+cancel widget and processLinkedinAutoSend tick send it after the delay and report
+ * mark-sent for payload.draftId. `externalAuthored` makes processLinkedinAutoSend skip its external-control
+ * check for this entry (chat_send_message itself just marked the thread external, which would otherwise
+ * block it for the whole TTL).
+ */
+async function queueExternalLinkedinAutoSend(tab, command) {
+  const text = command.payload?.text || '';
+  const inserted = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text }, { frameId: 0 })
+    .then((res) => !!res?.ok).catch(() => false);
+  if (!inserted) return { inserted: false, sent: false, error: 'could not insert the text into the compose box' };
+  const currentTab = await chrome.tabs.get(tab.id).catch(() => null);
+  const now = Date.now();
+  const ready = await storageGet(LINKEDIN_STORAGE_KEYS.ready, []);
+  ready.push({
+    id: `ext-${command.id}`,
+    conversationId: currentTab?.url || tab.url,
+    folder: null,
+    name: command.payload?.contactName || 'LinkedIn draft',
+    reply: text,
+    inserted: true,
+    confident: true,
+    draftId: command.payload?.draftId ?? null,
+    insertedAt: now,
+    sent: false,
+    managedAutoSend: true,
+    sendAt: now + command.payload.autoSendDelaySeconds * 1000,
+    cancelled: false,
+    externalAuthored: true
+  });
+  await chrome.storage.local.set({ [LINKEDIN_STORAGE_KEYS.ready]: ready });
+  chrome.action.setBadgeText({ text: String(ready.length) }).catch(() => {});
+  chrome.action.setBadgeBackgroundColor({ color: '#4f8cff' }).catch(() => {});
+  chrome.runtime.sendMessage({ type: 'LINKEDIN_DRAFTS_UPDATED' }).catch(() => {});
+  return { inserted: true, sent: false, queued: true };
+}
+
+/**
+ * Commands share one LinkedIn tab (ensureLinkedinThreadTab navigates it), so two running at once
+ * — e.g. two SEND_MESSAGEs dispatched seconds apart, or overlapping poll ticks — would navigate the tab
+ * out from under each other and a reply could land in the wrong contact's thread. Chained one at a time.
+ */
+let chatControlQueue = Promise.resolve();
+function executeChatControlCommand(command) {
+  chatControlQueue = chatControlQueue.then(() => runChatControlCommand(command)).catch(() => {});
+  return chatControlQueue;
+}
+
+async function runChatControlCommand(command) {
+  let result;
+  try {
+    const claimRes = await fetch(`${API_BASE}/api/extension/chat-control/claim/${encodeURIComponent(command.id)}`, { method: 'POST' });
+    if (!claimRes.ok) return; // 409 = another tick/profile already claimed it
+    if (command.type === 'SEND_MESSAGE') {
+      const { tab, ready } = await ensureLinkedinThreadTab(command.threadId);
+      if (!tab) {
+        result = { sent: false, error: NO_LINKEDIN_TAB_ERROR };
+      } else if (!ready) {
+        result = { sent: false, error: 'opened the thread but its compose box never became ready (LinkedIn login/captcha interstitial?)' };
+      } else if (normalizeThreadId(linkedinThreadIdFromUrl((await chrome.tabs.get(tab.id).catch(() => null))?.url || '')) !== normalizeThreadId(command.threadId)) {
+        // Last-moment guard: never type into whatever thread the tab drifted to since ensureLinkedinThreadTab.
+        const actualThreadId = linkedinThreadIdFromUrl((await chrome.tabs.get(tab.id).catch(() => null))?.url || '');
+        result = { sent: false, error: `tab is on thread ${actualThreadId} instead of target ${command.threadId}; refusing to send` };
+      } else if (command.payload?.autoSendDelaySeconds > 0) {
+        result = await queueExternalLinkedinAutoSend(tab, command);
+      } else {
+        result = await chrome.tabs.sendMessage(tab.id, {
+          type: 'INSERT_AND_SEND_LINKEDIN_REPLY',
+          text: command.payload?.text,
+          attachments: command.payload?.attachments
+        }, { frameId: 0 });
+      }
+    } else if (command.type === 'SET_MODE') {
+      const mode = command.payload?.agentMode || 'auto';
+      const externalAuto = !!command.payload?.externalAuto;
+      await applyChatControlMode(mode, externalAuto);
+      result = { agentMode: mode, externalAuto };
+    } else if (command.type === 'RELOAD_EXTENSION') {
+      result = { reloaded: true };
+      setTimeout(() => chrome.runtime.reload(), 150);
+    } else if (command.type === 'LIST_UNREAD' || command.type === 'LIST_ALL') {
+      const tab = await ensureAnyLinkedinMessagingTab();
+      if (!tab) {
+        result = { error: NO_LINKEDIN_TAB_ERROR };
+      } else {
+        const type = command.type === 'LIST_UNREAD' ? 'CHECK_LINKEDIN_MESSAGES' : 'LIST_ALL_LINKEDIN_CONVERSATIONS';
+        const res = await chrome.tabs.sendMessage(tab.id, { type }, { frameId: 0 });
+        result = { conversations: res?.conversations || [] };
+      }
+    } else if (command.type === 'OPEN_CONVERSATION') {
+      const tab = await ensureAnyLinkedinMessagingTab();
+      const { id, folder, name } = command.payload || {};
+      if (!tab) {
+        result = { error: NO_LINKEDIN_TAB_ERROR };
+      } else if (!id) {
+        result = { error: 'payload.id is required (from LIST_UNREAD)' };
+      } else {
+        const openRes = await chrome.tabs.sendMessage(tab.id, { type: 'OPEN_LINKEDIN_CONVERSATION', id, folder, name }, { frameId: 0 });
+        const messages = openRes?.messages || [];
+        const openedTab = await chrome.tabs.get(tab.id).catch(() => null);
+        const threadId = linkedinThreadIdFromUrl(openedTab?.url || '');
+        if (threadId && messages.length) {
+          postLinkedinChatHistory(threadId, messages);
+          await markLinkedinContactManaged(threadId, openedTab?.url || '', name || '');
+        }
+        result = { threadId, name: name || '', messages };
+      }
+    } else if (command.type === 'OPEN_PROFILE') {
+      const url = command.payload?.url;
+      if (!url) {
+        result = { error: 'payload.url is required' };
+      } else {
+        const anyTab = await findAnyLinkedinMessagingTab();
+        if (!anyTab) {
+          result = { error: NO_LINKEDIN_TAB_ERROR };
+        } else {
+          const tab = await chrome.tabs.update(anyTab.id, { url });
+          await waitForChatControlTabLoad(tab.id);
+          const currentTab = await chrome.tabs.get(tab.id).catch(() => null);
+          result = { tabId: tab.id, url: currentTab?.url };
+        }
+      }
+    } else if (command.type === 'CLICK_PROFILE_MESSAGE') {
+      const anyTab = await findAnyLinkedinMessagingTab();
+      if (!anyTab) {
+        result = { error: NO_LINKEDIN_TAB_ERROR };
+      } else {
+        const clickRes = await chrome.tabs.sendMessage(anyTab.id, { type: 'CLICK_PROFILE_MESSAGE' }, { frameId: 0 }).catch((e) => ({ error: e.message }));
+        await new Promise((r) => setTimeout(r, 4000));
+        const updatedTab = await chrome.tabs.get(anyTab.id).catch(() => null);
+        const threadId = linkedinThreadIdFromUrl(updatedTab?.url || '');
+        const chatRes = await chrome.tabs.sendMessage(anyTab.id, { type: 'SCRAPE_LINKEDIN_CHAT' }, { frameId: 0 }).catch(() => null);
+        if (threadId && chatRes?.messages?.length) {
+          postLinkedinChatHistory(threadId, chatRes.messages);
+          await markLinkedinContactManaged(threadId, updatedTab?.url || '', chatRes.name || '');
+        }
+        result = { threadId, url: updatedTab?.url, clickResult: clickRes, name: chatRes?.name, messages: chatRes?.messages || [] };
+      }
+    } else if (command.type === 'SEARCH_LINKEDIN_JOBS') {
+      const url = buildLinkedinJobSearchUrl(command.payload || {});
+      const tab = await openLinkedinJobsTab(url);
+      const res = await sendToLinkedinJobsTab(tab.id, { type: 'SCRAPE_LINKEDIN_JOB_SEARCH', maxResults: command.payload?.maxResults || 25 });
+      result = { jobs: res?.jobs || [] };
+    } else if (command.type === 'GET_LINKEDIN_JOB_DETAILS') {
+      const jobId = command.payload?.jobId;
+      if (!jobId) {
+        result = { error: 'payload.jobId is required' };
+      } else {
+        const targetUrl = `https://www.linkedin.com/jobs/view/${encodeURIComponent(jobId)}/`;
+        const tab = await openLinkedinJobsTab(targetUrl);
+        const res = await sendToLinkedinJobsTab(tab.id, { type: 'SCRAPE_LINKEDIN_JOB_DETAILS' });
+        result = { jobId, url: targetUrl, details: res?.details || {}, error: res?.error };
+      }
+    } else if (command.type === 'SEARCH_LINKEDIN_POSTS') {
+      const url = buildLinkedinPostSearchUrl(command.payload || {});
+      const tab = await openLinkedinJobsTab(url);
+      const res = await sendToLinkedinJobsTab(tab.id, { type: 'SCRAPE_LINKEDIN_POST_SEARCH', maxResults: command.payload?.maxResults || 15 });
+      result = { posts: res?.posts || [], error: res?.error };
+    } else if (command.type === 'GET_LINKEDIN_POST_DETAILS') {
+      const urn = command.payload?.urn;
+      if (!urn) {
+        result = { error: 'payload.urn is required' };
+      } else {
+        const tab = await openLinkedinJobsTab(`https://www.linkedin.com/feed/update/${encodeURIComponent(urn)}/`);
+        const res = await sendToLinkedinJobsTab(tab.id, { type: 'SCRAPE_LINKEDIN_POST_DETAILS', urn, maxComments: command.payload?.maxComments || 60 });
+        result = { post: res?.post || {}, error: res?.error };
+      }
+    } else {
+      result = { error: `unknown chat-control command type: ${command.type}` };
+    }
+  } catch (e) {
+    result = { error: e.message };
+  }
+  try {
+    await fetch(`${API_BASE}/api/extension/chat-control/result/${encodeURIComponent(command.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(result || {})
+    });
+  } catch (e) {
+    // best-effort — the MCP call just times out with "no response"
+  }
+}
+
+async function pollChatControlCommands() {
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/chat-control/pending`);
+    if (!res.ok) return;
+    const commands = await res.json();
+    for (const command of commands) await executeChatControlCommand(command);
+  } catch (e) {
+    // best-effort — retried next tick
+  }
+}
+
+chrome.alarms.get(CHAT_CONTROL_POLL_ALARM).then((existing) => {
+  if (!existing) chrome.alarms.create(CHAT_CONTROL_POLL_ALARM, { periodInMinutes: 0.5 });
+});
+// Also drain right away on every worker start — a worker woken by any message may have commands waiting.
+pollChatControlCommands();
 
 // ---- LinkedIn presence heartbeat -------------------------------------------------------------------
 // Tracks whether the focused browser window's active tab is sitting on a specific LinkedIn messaging
@@ -1469,6 +1842,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   // handlers it drives (current-user tracking, managed-contact continuation) still self-gate per-window
   // internally.
   if (alarm.name === LINKEDIN_CHECK_ALARM && agentMode === 'auto') runLinkedinCheck();
+  if (alarm.name === CHAT_CONTROL_POLL_ALARM) pollChatControlCommands();
   if (alarm.name === LINKEDIN_DRAFT_POLL_ALARM) {
     recheckActiveLinkedinTab();
     pollPendingLinkedinDrafts().then(pollPendingManualLinkedinDrafts).then(processLinkedinAutoSend).then(pollApprovedSends);
@@ -2085,7 +2459,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === 'APPLY_FLOW_FORM_SUBMITTED') {
     const tabId = sender.tab && sender.tab.id;
-    if (tabId == null || !recordingTabs.has(tabId)) return;
+    // Not gated on recordingTabs.has(tabId) — see the same note on APPLY_FLOW_RECORDED_STEP above;
+    // finishApplyFlowRecordingSession is idempotent/safe to call for an already-untracked tab.
+    if (tabId == null) return;
     // Best-effort auto-finish signal — give any last click/input a beat to be reported and persisted
     // before finishing, then finish exactly as if "Finish & Save" had been clicked. The side panel's
     // manual Finish/Cancel buttons stay available throughout as the reliable fallback for SPA forms that
@@ -2215,7 +2591,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === 'APPLY_FLOW_RECORDED_STEP') {
     const tabId = sender.tab && sender.tab.id;
-    if (tabId == null || !recordingTabs.has(tabId)) return;
+    // Not gated on recordingTabs.has(tabId): that Map is this (MV3, evicted after ~30s idle)
+    // service worker's own in-memory bookkeeping, which a multi-minute manual form-fill routinely
+    // outlives — content.js only sends this while its own per-page recorder flag is armed, and the
+    // backend session (a separate, long-lived JVM process) is the real source of truth and already
+    // no-ops safely for an unknown/finished session (see ApplyFlowManager#appendRecordedStep).
+    if (tabId == null) return;
     (async () => {
       let data = null;
       try {
@@ -2246,9 +2627,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
  * like a successful REPLAY_FLOW would have — the ordinary candidate-triggered Record/Repair button flow
  * never sends jobId/markAppliedOnFinish here, since recording a flow there doesn't itself mean the
  * candidate finished applying to this specific vacancy.
+ *
+ * Deliberately NOT gated on recordingTabs.has(tabId): this (MV3) service worker gets evicted after
+ * ~30s idle and recordingTabs is plain in-memory state, so a real multi-minute manual form-fill easily
+ * outlives it and comes back empty on restart. Gating Finish/Cancel on that stale Map silently
+ * no-ops both buttons — the actual bug behind "Cancel does nothing". The backend session (a separate,
+ * long-lived JVM process) is the real source of truth and /record/finish already safely no-ops for an
+ * unknown tabId, so it's always safe to call through.
  */
 async function finishApplyFlowRecordingSession(tabId, success) {
-  if (!recordingTabs.has(tabId)) return;
   recordingTabs.delete(tabId);
   chrome.tabs.sendMessage(tabId, { type: 'SET_APPLY_FLOW_RECORDING', active: false }).catch(() => {});
   const takeoverJobId = takeoverOriginTabs.get(tabId);

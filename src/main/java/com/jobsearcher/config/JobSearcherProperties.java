@@ -21,6 +21,7 @@ public class JobSearcherProperties {
     private VectorMatchRescore vectorMatchRescore = new VectorMatchRescore();
     private VectorMatchBackfill vectorMatchBackfill = new VectorMatchBackfill();
     private IntegrityCheck integrityCheck = new IntegrityCheck();
+    private VacancyMaintenance vacancyMaintenance = new VacancyMaintenance();
     private Map<String, List<String>> locationNormalization = new LinkedHashMap<>();
 
     public Telegram getTelegram() { return telegram; }
@@ -52,6 +53,9 @@ public class JobSearcherProperties {
 
     public IntegrityCheck getIntegrityCheck() { return integrityCheck; }
     public void setIntegrityCheck(IntegrityCheck integrityCheck) { this.integrityCheck = integrityCheck; }
+
+    public VacancyMaintenance getVacancyMaintenance() { return vacancyMaintenance; }
+    public void setVacancyMaintenance(VacancyMaintenance vacancyMaintenance) { this.vacancyMaintenance = vacancyMaintenance; }
 
     public Map<String, List<String>> getLocationNormalization() { return locationNormalization; }
     public void setLocationNormalization(Map<String, List<String>> m) { this.locationNormalization = m; }
@@ -301,6 +305,24 @@ public class JobSearcherProperties {
 
         public int getBatchSize() { return batchSize; }
         public void setBatchSize(int batchSize) { this.batchSize = batchSize; }
+    }
+
+    /**
+     * {@code VacancyMaintenanceScheduler}'s daily cron mirror of the "Compact vacancies" / "Purge
+     * archive" buttons on the vacancies page — the day thresholds themselves come from the
+     * {@code compact_days}/{@code purge_archive_days} {@code JsProperty} rows the UI reads/writes,
+     * not from this config.
+     */
+    public static class VacancyMaintenance {
+        private boolean enabled = true;
+        /** Cron expression (default: 03:00 every day). */
+        private String cron = "0 0 3 * * *";
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+        public String getCron() { return cron; }
+        public void setCron(String cron) { this.cron = cron; }
     }
 
     /**

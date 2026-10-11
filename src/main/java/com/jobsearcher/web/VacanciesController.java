@@ -18,6 +18,7 @@ import com.jobsearcher.service.PreferredMatchService;
 import com.jobsearcher.service.RateLimiterService;
 import com.jobsearcher.service.VacancyDeviationService;
 import com.jobsearcher.service.VacancyFacetCacheService;
+import com.jobsearcher.service.VacancyFilterQueryService;
 import com.jobsearcher.service.VacancySpecService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -56,6 +57,7 @@ public class VacanciesController {
     private final AppliedVacancyManager appliedVacancyManager;
     private final JsPropertyManager jsPropertyManager;
     private final VacancySpecService specService;
+    private final VacancyFilterQueryService filterQueryService;
     private final VacancyFacetCacheService facetCacheService;
     private final FilterStateManager filterStateManager;
     private final VacanciesColumnsConfig columnsConfig;
@@ -74,6 +76,7 @@ public class VacanciesController {
                                AppliedVacancyManager appliedVacancyManager,
                                JsPropertyManager jsPropertyManager,
                                VacancySpecService specService,
+                               VacancyFilterQueryService filterQueryService,
                                VacancyFacetCacheService facetCacheService,
                                FilterStateManager filterStateManager,
                                VacanciesColumnsConfig columnsConfig,
@@ -90,6 +93,7 @@ public class VacanciesController {
         this.appliedVacancyManager = appliedVacancyManager;
         this.jsPropertyManager = jsPropertyManager;
         this.specService = specService;
+        this.filterQueryService = filterQueryService;
         this.facetCacheService = facetCacheService;
         this.filterStateManager = filterStateManager;
         this.columnsConfig = columnsConfig;
@@ -111,18 +115,15 @@ public class VacanciesController {
     }
 
     private static List<String> resolveFilter(List<String> urlParam, List<String> dbValues) {
-        return urlParam != null ? urlParam : dbValues;
+        return VacancyFilterQueryService.resolveFilter(urlParam, dbValues);
     }
 
     private boolean isHideAppliedDeletedEnabled() {
-        return jsPropertyManager.findById(PROP_HIDE_APPLIED_DELETED)
-                .map(JsProperty::getValue)
-                .map(Boolean::parseBoolean)
-                .orElse(false);
+        return filterQueryService.isHideAppliedDeletedEnabled();
     }
 
     private Specification<JobPosting> applyHideAppliedDeleted(Specification<JobPosting> spec, boolean hideAppliedDeleted) {
-        return hideAppliedDeleted ? spec.and(specService.hideAppliedAndDismissed()) : spec;
+        return filterQueryService.applyHideAppliedDeleted(spec, hideAppliedDeleted);
     }
 
     /**
@@ -132,15 +133,11 @@ public class VacanciesController {
      * vacancy count. Blank/unparseable stored values mean "no filter".
      */
     private Integer getMinVectorScoreFilter() {
-        return jsPropertyManager.findById(PROP_MIN_VECTOR_SCORE)
-                .map(JsProperty::getValue)
-                .filter(v -> v != null && !v.isBlank())
-                .map(v -> { try { return Integer.parseInt(v.trim()); } catch (NumberFormatException e) { return null; } })
-                .orElse(null);
+        return filterQueryService.getMinVectorScoreFilter();
     }
 
     private Specification<JobPosting> applyMinVectorScore(Specification<JobPosting> spec, Integer minVectorScore) {
-        return minVectorScore != null ? spec.and(specService.minVectorScore(minVectorScore)) : spec;
+        return filterQueryService.applyMinVectorScore(spec, minVectorScore);
     }
 
     private record CvMatchQueueInfo(Set<String> queuedJobIds, Map<String, String> tooltips) {}
@@ -264,18 +261,7 @@ public class VacanciesController {
             .collect(Collectors.toSet());
     }
 
-    private record ResolvedSpec(
-        Specification<JobPosting> spec,
-        Sort sort,
-        List<String> preferredSkillNames,
-        List<String> preferredTitleNames,
-        List<String> preferredCompanyNames,
-        List<String> preferredLocationNames,
-        List<String> excludedLocationNames,
-        List<String> preferredSubSourceNames
-    ) {}
-
-    private ResolvedSpec buildSpecWithPreferred(
+    private VacancyFilterQueryService.ResolvedSpec buildSpecWithPreferred(
             String keyword,
             List<String> selectedLocations,
             List<String> selectedCompanies,
@@ -285,75 +271,8 @@ public class VacanciesController {
             List<String> selectedSubSources,
             List<String> selectedActions,
             FilterStateManager.AllFilterStates all) {
-
-        Map<String, Boolean> skillsPreferredMap    = all.skillsPreferred().entrySet().stream()
-                .collect(Collectors.toMap(e -> e.getKey().toLowerCase(), Map.Entry::getValue, (a, b) -> a || b));
-        Map<String, Boolean> titlesPreferredMap    = all.titlesPreferred();
-        Map<String, Boolean> companiesPreferredMap = all.companiesPreferred();
-        Map<String, Boolean> locationsPreferredMap = all.locationsPreferred();
-        Map<String, Boolean> subSourcesPreferredMap = all.subSourcesPreferred();
-
-        List<String> preferredSkillNames    = new ArrayList<>();
-        List<String> preferredTitleNames    = new ArrayList<>();
-        List<String> preferredCompanyNames  = new ArrayList<>();
-        List<String> preferredLocationNames = new ArrayList<>();
-        List<String> preferredSubSourceNames = new ArrayList<>();
-        List<String> regularSkills    = new ArrayList<>();
-        List<String> regularTitles    = new ArrayList<>();
-        List<String> regularCompanies = new ArrayList<>();
-        List<String> regularLocations = new ArrayList<>();
-        List<String> regularSubSources = new ArrayList<>();
-
-        for (String skill : selectedSkills) {
-            String lower = skill.toLowerCase();
-            if (skillsPreferredMap.getOrDefault(lower, false)) {
-                preferredSkillNames.add(lower);
-            } else {
-                regularSkills.add("-" + lower);
-            }
-        }
-        for (String title : selectedTitleFilters) {
-            if (titlesPreferredMap.getOrDefault(title, false)) {
-                preferredTitleNames.add(title);
-            } else {
-                regularTitles.add("-" + title);
-            }
-        }
-        for (String company : selectedCompanies) {
-            if (companiesPreferredMap.getOrDefault(company, false)) {
-                preferredCompanyNames.add(company);
-            } else {
-                regularCompanies.add(company);
-            }
-        }
-        for (String location : selectedLocations) {
-            if (locationsPreferredMap.getOrDefault(location, false)) {
-                preferredLocationNames.add(location);
-            } else {
-                regularLocations.add(location);
-            }
-        }
-        for (String subSource : selectedSubSources) {
-            if (subSourcesPreferredMap.getOrDefault(subSource, false)) {
-                preferredSubSourceNames.add(subSource);
-            } else {
-                regularSubSources.add(subSource);
-            }
-        }
-
-        boolean anyMarked = jobPostingManager.existsMarked();
-        boolean hasBoost = anyMarked || !preferredSkillNames.isEmpty() || !preferredTitleNames.isEmpty()
-                || !preferredCompanyNames.isEmpty() || !preferredLocationNames.isEmpty()
-                || !preferredSubSourceNames.isEmpty();
-        Sort sort = hasBoost ? Sort.unsorted() : Sort.by("discoveredAt").descending();
-        Specification<JobPosting> spec =
-                specService.build(keyword, regularLocations, regularCompanies, regularTitles,
-                                  regularSkills, selectedSources, regularSubSources, selectedActions)
-                           .and(specService.buildPreferredBoost(preferredSkillNames, preferredTitleNames,
-                                                                preferredCompanyNames, preferredLocationNames,
-                                                                preferredSubSourceNames, anyMarked));
-        return new ResolvedSpec(spec, sort, preferredSkillNames, preferredTitleNames,
-                preferredCompanyNames, preferredLocationNames, regularLocations, preferredSubSourceNames);
+        return filterQueryService.buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
+                selectedTitleFilters, selectedSkills, selectedSources, selectedSubSources, selectedActions, all);
     }
 
     @GetMapping("/")
@@ -393,7 +312,7 @@ public class VacanciesController {
         List<String> selectedActions  = VacancySpecService.resolveActions(effectiveActions);
         List<String> actionsUrlParam  = effectiveActions != null ? effectiveActions : List.of();
 
-        ResolvedSpec rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
+        VacancyFilterQueryService.ResolvedSpec rs = buildSpecWithPreferred(keyword, selectedLocations, selectedCompanies,
                 selectedTitleFilters, selectedSkills, selectedSources, selectedSubSources, selectedActions, all);
 
         boolean hideAppliedDeleted = isHideAppliedDeletedEnabled();
@@ -422,6 +341,7 @@ public class VacanciesController {
         model.addAttribute("jobs", jobPage);
         model.addAttribute("keyword", keyword);
         model.addAttribute("hideAppliedDeleted", hideAppliedDeleted);
+        model.addAttribute("recommendedFirst", filterQueryService.isRecommendedFirstEnabled());
         model.addAttribute("currentPage", page);
         model.addAttribute("totalPages", jobPage.getTotalPages());
         model.addAttribute("allLocations", allLocations);
@@ -528,7 +448,7 @@ public class VacanciesController {
         boolean hideAppliedDeleted = isHideAppliedDeletedEnabled();
         Integer minVectorScore = getMinVectorScoreFilter();
         Page<JobPosting> jobPage;
-        ResolvedSpec rs = null;
+        VacancyFilterQueryService.ResolvedSpec rs = null;
         if (noFilters) {
             Pageable pageable = PageRequest.of(page, 20, Sort.by("discoveredAt").descending());
             Specification<JobPosting> spec = applyMinVectorScore(

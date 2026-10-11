@@ -42,4 +42,6 @@ public class SyncResponse {
     @SerializedName("linkedinNotifications") public List<LinkedinReadyDraftDto> linkedinNotifications;
     /** Full current snapshot (not a delta) of recent Facebook group posts, newest first — backs the bottom-nav "FB Groups" tab. */
     @SerializedName("facebookPosts") public List<FacebookPostDto> facebookPosts;
+    /** CV PDFs missing/stale in the file cache (capped per sync; the rest arrive on later syncs). */
+    @SerializedName("generatedCvs") public List<GeneratedCvDto> generatedCvs;
 }

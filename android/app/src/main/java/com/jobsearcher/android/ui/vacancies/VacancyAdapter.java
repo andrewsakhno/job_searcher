@@ -48,8 +48,12 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         void onApply(VacancyEntity vacancy);
         void onDismiss(VacancyEntity vacancy);
         void onMark(VacancyEntity vacancy, boolean marked);
+        /** Tap on the "recommended" star pill — clears the flag (it can only be set by the MCP model). */
+        void onClearRecommended(VacancyEntity vacancy);
         /** Tap on the "CV" pill — preview/download the generated CV, or request generation. */
         void onCvPill(VacancyEntity vacancy);
+        /** Tap on the download pill (shown only when a generated CV exists) — saves the PDF into Download/js. */
+        void onDownloadCv(VacancyEntity vacancy);
         /** Tap on the score pill of a not-yet-scored vacancy — request webapp-side scoring. */
         void onRequestScore(VacancyEntity vacancy);
         /** Tap on the vector-match pill of a not-yet-scored vacancy — request webapp-side scoring. */
@@ -57,6 +61,8 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
         /** Long-press menu "Reload" — pulls this vacancy's current data straight from the webapp. */
         void onReload(VacancyEntity vacancy);
     }
+
+    private static final int RECOMMENDED_BG = Color.parseColor("#F0AD00");
 
     // Pill colors mirror the webapp (vacancies.css).
     private static final int SKILL_BG      = Color.parseColor("#F8F9FA");
@@ -302,8 +308,19 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             int scoreYellowLow = scoreThresholdYellowLow;
             int scoreYellowHigh = scoreThresholdYellowHigh;
 
-            // Title pill
             flTitle.removeAllViews();
+
+            // "Recommended" star (set by the MCP model; tap clears it)
+            if (Boolean.TRUE.equals(v.recommended)) {
+                TextView starPill = makePill(ctx, "★", RECOMMENDED_BG, 0, 0, Color.WHITE, 12);
+                starPill.setOnClickListener(v2 -> {
+                    pulse(v2);
+                    if (actionListener != null) actionListener.onClearRecommended(v);
+                });
+                flTitle.addView(starPill);
+            }
+
+            // Title pill
             int titleBg = TITLE_BG, titleText = TITLE_TEXT;
             if (f.prefTitleMatcher.matchesAny(titleLower)) { titleBg = PREF_BG; titleText = Color.BLACK; }
             else if (f.excTitleMatcher.matchesAny(titleLower)) { titleBg = TITLE_EXC_BG; titleText = EXC_TEXT; }
@@ -376,6 +393,14 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             });
             flTitle.addView(cvPill);
 
+            if (hasCv) {
+                TextView downloadPill = makePill(ctx, "⬇ PDF", CV_GEN_BG, CV_GEN_BORDER, 1, CV_GEN_TEXT, 12);
+                downloadPill.setOnClickListener(v2 -> {
+                    if (actionListener != null) actionListener.onDownloadCv(v);
+                });
+                flTitle.addView(downloadPill);
+            }
+
             // Company + source pills (same line, wraps together)
             flCompanySource.removeAllViews();
             if (v.company != null && !v.company.isEmpty()) {
@@ -437,7 +462,8 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
             }
 
             // Discovered + Actions (plain text, row background)
-            tvDiscovered.setText(formatDiscovered(v.discoveredAt));
+            String discoveredText = formatDiscovered(v.discoveredAt);
+            tvDiscovered.setText(v.serverId != null ? "#" + v.serverId + " · " + discoveredText : discoveredText);
 
             boolean marked = Boolean.TRUE.equals(v.marked);
             boolean applied = v.appliedAt != null;

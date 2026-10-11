@@ -143,13 +143,13 @@ public class FlexaScraperService implements JobScraper {
         String company = ld.path("hiringOrganization").path("name").asText(null);
 
         List<String> locations = new ArrayList<>();
-        JsonNode address = ld.path("jobLocation").path("address");
-        if (address.isTextual()) {
-            addLocation(locations, address.asText(""));
+        JsonNode jobLocation = ld.path("jobLocation");
+        if (jobLocation.isArray()) {
+            for (JsonNode place : jobLocation) {
+                addAddressLocation(locations, place.path("address"));
+            }
         } else {
-            addLocation(locations, address.path("addressLocality").asText(""));
-            addLocation(locations, address.path("addressRegion").asText(""));
-            addLocation(locations, address.path("addressCountry").asText(""));
+            addAddressLocation(locations, jobLocation.path("address"));
         }
         if (locations.isEmpty()) locations.add("Remote");
 
@@ -171,6 +171,16 @@ public class FlexaScraperService implements JobScraper {
         job.setDiscoveredAt(LocalDateTime.now());
         job.setNotified(false);
         return job;
+    }
+
+    private void addAddressLocation(List<String> locations, JsonNode address) {
+        if (address.isTextual()) {
+            addLocation(locations, address.asText(""));
+            return;
+        }
+        addLocation(locations, address.path("addressLocality").asText(""));
+        addLocation(locations, address.path("addressRegion").asText(""));
+        addLocation(locations, address.path("addressCountry").asText(""));
     }
 
     private void addLocation(List<String> locations, String name) {

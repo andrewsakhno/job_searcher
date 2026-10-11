@@ -1,6 +1,6 @@
 // Main initialization and event handlers
 
-import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, setMarked, startFlow, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies, purgeArchive, apiFetch, initScrollStateFromDom, loadMoreVacanciesIfNeeded } from './api.js';
+import { triggerSearch, checkSearchStatusOnLoad, refreshNewIndicator, refreshUnprocessed, applyForJob, dismissJob, setMarked, clearRecommended, startFlow, updateRecruiterName, refreshVacanciesTable, refreshSingleJob, getLastRowContext, compactVacancies, purgeArchive, apiFetch, initScrollStateFromDom, loadMoreVacanciesIfNeeded } from './api.js';
 import { renderJobRow } from './utils.js';
 import { initNotes } from './notes.js';
 import { initSkillsFilter, initCompaniesFilter, initLocationsFilter, initTitlesFilter, initSubSourcesFilter, initColumnFilters, initFilterPopups } from './filters.js';
@@ -130,6 +130,23 @@ function initMarkButtons() {
             btn.textContent = newMarked ? 'Unmark' : 'Mark';
         } catch (e) {
             alert('Failed to update marked state: ' + e.message);
+        }
+    });
+}
+
+// The "recommended" star is set only by the MCP tool; clicking it can only clear it (the button is
+// removed from the row on success, and the row only re-sorts on the next table refresh).
+function initRecommendedButtons() {
+    document.addEventListener('click', async (e) => {
+        const btn = e.target.closest('.recommended-btn');
+        if (!btn) return;
+
+        try {
+            const resp = await clearRecommended(btn.dataset.id);
+            if (!resp.ok) throw new Error('Status ' + resp.status);
+            btn.remove();
+        } catch (err) {
+            alert('Failed to clear recommended flag: ' + err.message);
         }
     });
 }
@@ -295,18 +312,40 @@ async function initParseScoreToggle() {
 
 const HIDE_APPLIED_DELETED_KEY = 'hide_applied_deleted';
 
-function initHideAppliedDeletedToggle() {
-    const toggle = document.getElementById('hideAppliedDeletedToggle');
+// Persists a kv-backed checkbox toggle and re-filters the table. On a failed PUT (network error or
+// non-2xx) the checkbox is reverted so the UI never shows a state the server did not save.
+function bindPersistedKvToggle(toggleId, key) {
+    const toggle = document.getElementById(toggleId);
     if (!toggle) return;
 
     toggle.addEventListener('change', async () => {
-        await apiFetch('/api/properties/kv/' + HIDE_APPLIED_DELETED_KEY, {
-            method: 'PUT',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({value: String(toggle.checked)})
-        }).catch(() => {});
+        const desired = toggle.checked;
+        let saved = false;
+        try {
+            const resp = await apiFetch('/api/properties/kv/' + key, {
+                method: 'PUT',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({value: String(desired)})
+            });
+            saved = resp.ok;
+        } catch (e) {}
+        if (!saved) {
+            toggle.checked = !desired;
+            console.error('[vacancies] failed to save ' + key + ', toggle reverted');
+            return;
+        }
         document.dispatchEvent(new CustomEvent('filterChanged'));
     });
+}
+
+function initHideAppliedDeletedToggle() {
+    bindPersistedKvToggle('hideAppliedDeletedToggle', HIDE_APPLIED_DELETED_KEY);
+}
+
+const RECOMMENDED_FIRST_KEY = 'recommended_first';
+
+function initRecommendedFirstToggle() {
+    bindPersistedKvToggle('recommendedFirstToggle', RECOMMENDED_FIRST_KEY);
 }
 
 const VECTOR_SCORE_MIN_KEY = 'vector_score_min_filter';
@@ -576,6 +615,8 @@ document.addEventListener('DOMContentLoaded', function () {
     initKeywordInput();
     initParseScoreToggle();
     initHideAppliedDeletedToggle();
+    initRecommendedFirstToggle();
+    initRecommendedButtons();
     initVectorScoreFilter();
 });
 

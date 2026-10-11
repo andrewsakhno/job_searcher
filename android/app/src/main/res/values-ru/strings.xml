@@ -7,6 +7,7 @@
     <string name="sync_status_sync_failed_http">Ошибка синхронизации: HTTP %1$d</string>
     <string name="sync_status_synced_at">Синхронизировано в %1$s</string>
     <string name="sync_status_sync_error">Ошибка синхронизации: %1$s</string>
+    <string name="sync_status_processing">Обработка: %1$d…</string>
     <string name="notification_new_vacancy_singular">Найдена 1 новая вакансия</string>
     <string name="notification_new_vacancies_plural">Найдено новых вакансий: %1$d</string>
     <string name="notification_channel_name">Новые вакансии</string>
@@ -21,7 +22,7 @@
     <string name="nav_applications">Отклики</string>
     <string name="nav_linkedin_notifications">Уведомления LinkedIn</string>
     <string name="nav_ai_assistant">AI-ассистент</string>
-    <string name="nav_fbgroups">FB-группы</string>
+    <string name="nav_fbgroups">Посты</string>
     <string name="nav_settings">Настройки</string>
     <string name="nav_menu_desc">Меню</string>
 
@@ -66,6 +67,17 @@
     <string name="fbgroups_useful_marked">Отмечено полезным</string>
     <string name="fbgroups_hide">Скрыть</string>
     <string name="fbgroups_visible_count">Видно: %1$d</string>
+    <string name="posts_source_facebook">Facebook</string>
+    <string name="posts_source_linkedin">LinkedIn</string>
+    <string name="linkedin_posts_empty">Сохранённых постов LinkedIn пока нет. Попросите внешнюю модель найти и сохранить посты.</string>
+    <string name="linkedin_posts_unknown_author">Неизвестный автор</string>
+    <string name="linkedin_posts_comments_count">Комментариев: %1$d</string>
+    <string name="linkedin_posts_reactions_count">Реакций: %1$d</string>
+    <string name="linkedin_post_detail_title">Пост LinkedIn</string>
+    <string name="linkedin_post_open">Открыть в LinkedIn</string>
+    <string name="linkedin_post_no_comments">Для этого поста комментарии не сохранены.</string>
+    <string name="linkedin_post_comments_header">Комментарии (%1$d)</string>
+    <string name="linkedin_post_back">Назад</string>
 
     <string name="kb_queue_empty">Пока нет черновиков для опроса.</string>
     <string name="kb_queue_pick_skill">С какого скилла начнём?</string>

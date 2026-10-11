@@ -1,5 +1,7 @@
 package com.jobsearcher.android.network;
 
+import com.jobsearcher.android.network.model.ExchangeRequest;
+import com.jobsearcher.android.network.model.ExchangeResponse;
 import com.jobsearcher.android.network.model.FacebookPostDto;
 import com.jobsearcher.android.network.model.FacebookPostsSyncRequest;
 import com.jobsearcher.android.network.model.SyncRequest;
@@ -32,6 +34,10 @@ public interface SyncApiService {
 
     @POST("api/sync")
     Call<SyncResponse> sync(@Body SyncRequest request);
+
+    /** Outbox/inbox transport for vacancies and Facebook posts — see {@code SyncManager#exchange}. */
+    @POST("api/sync/exchange")
+    Call<ExchangeResponse> exchange(@Body ExchangeRequest request);
 
     /** FB Groups tab's pull-to-refresh — pushes swiped-away/hidden/useful post ids and pulls a fresh
      *  FB-posts-only snapshot, skipping the full {@link #sync} round-trip so it never touches

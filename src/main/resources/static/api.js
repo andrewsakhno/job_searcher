@@ -250,6 +250,11 @@ export async function setMarked(jobId, marked) {
     return resp;
 }
 
+export async function clearRecommended(jobId) {
+    const resp = await apiFetch('/api/jobs/recommended/clear?jobId=' + encodeURIComponent(jobId), {method: 'PATCH'});
+    return resp;
+}
+
 export async function startFlow(jobId) {
     const resp = await apiFetch('/api/jobs/flow/start?jobId=' + encodeURIComponent(jobId), {method: 'PATCH'});
     return resp;

@@ -36,6 +36,8 @@ public class SyncPreferences {
     private static final String KEY_FCM_TOKEN = "fcm_token";
     private static final String KEY_FCM_TOKEN_REGISTERED = "fcm_token_registered";
     private static final String KEY_FACEBOOK_POSTS_DAYS_FILTER = "facebook_posts_days_filter";
+    private static final String KEY_CLOCK_OFFSET_MS = "clock_offset_ms";
+    private static final String KEY_OUTBOX_RECONCILED = "outbox_reconciled";
     public static final long NO_OPEN_KB_ENTRY = -1L;
     /** Mirrors the server's own fallback — see {@code SyncService#DEFAULT_FACEBOOK_POSTS_SYNC_DAYS}. */
     public static final int DEFAULT_FACEBOOK_POSTS_DAYS_FILTER = 3;
@@ -56,6 +58,24 @@ public class SyncPreferences {
 
     public void setLastSyncAt(String lastSyncAt) {
         prefs.edit().putString(KEY_LAST_SYNC_AT, lastSyncAt).apply();
+    }
+
+    /** Webapp clock minus device clock, learned from the last exchange — see SyncClock. */
+    public long getClockOffsetMs() {
+        return prefs.getLong(KEY_CLOCK_OFFSET_MS, 0L);
+    }
+
+    public void setClockOffsetMs(long offsetMs) {
+        prefs.edit().putLong(KEY_CLOCK_OFFSET_MS, offsetMs).apply();
+    }
+
+    /** Whether the one-time vacancy/FB-post reconcile that seeds the outbox-based sync has completed. */
+    public boolean isOutboxReconciled() {
+        return prefs.getBoolean(KEY_OUTBOX_RECONCILED, false);
+    }
+
+    public void setOutboxReconciled(boolean reconciled) {
+        prefs.edit().putBoolean(KEY_OUTBOX_RECONCILED, reconciled).apply();
     }
 
     public String getWebappHost() {

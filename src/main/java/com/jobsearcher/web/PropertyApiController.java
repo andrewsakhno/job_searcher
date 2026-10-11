@@ -59,7 +59,7 @@ public class PropertyApiController {
     private static boolean isAllowedKvKey(String key) {
         return key.startsWith("filter_popup_") || key.equals("search_divider_width")
                 || key.equals("parse_score_enabled") || key.equals("hide_applied_deleted")
-                || key.equals("vector_score_min_filter");
+                || key.equals("vector_score_min_filter") || key.equals("recommended_first");
     }
 
     @GetMapping("/kv/{key}")

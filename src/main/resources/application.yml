@@ -238,6 +238,10 @@ job-searcher:
     timeout-ms: 10000
     max-concurrency: 8      # checks actually in flight at once within a batch (caps concurrent outbound connections)
 
+  vacancy-maintenance:
+    enabled: true
+    cron: "0 0 3 * * *"     # daily run of "Compact vacancies" + "Purge archive" (day thresholds come from the UI's saved compact_days/purge_archive_days, not from here)
+
   schedule:
     enabled: true
     # Delay between search cycles in milliseconds (default: 1 hour)

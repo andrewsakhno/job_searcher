@@ -234,7 +234,7 @@ export function renderJobRow(job, preferredHighlightSet = null, preferredNames =
                     <button type="button" class="title-include-btn mini-filter-btn include" data-title="${escapeAttr(job.title || '')}" title="Include in filter">+</button>
                     <button type="button" class="title-exclude-btn mini-filter-btn exclude" data-title="${escapeAttr(job.title || '')}" title="Exclude from filter">&minus;</button>
                 </span>
-            </span>${renderLinkStatusIcon(job)}
+            </span>${job.recommended ? `<button type="button" class="recommended-btn" data-id="${escapeAttr(job.jobId)}" title="Recommended — click to clear"><i class="bi bi-star-fill"></i></button>` : ''}${renderLinkStatusIcon(job)}
             <div class="mt-1">
                 ${renderCvMatchButton(job, cvMatchQueuedJobIds, cvMatchQueueTooltips)}
                 ${renderVectorMatchButton(job)}

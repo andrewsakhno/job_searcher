@@ -5,9 +5,14 @@ import androidx.room.Dao;
 import androidx.room.Insert;
 import androidx.room.OnConflictStrategy;
 import androidx.room.Query;
+import androidx.room.Transaction;
 import androidx.room.Update;
 
+import com.google.gson.JsonObject;
+import com.jobsearcher.android.db.entity.OutboxRecordEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
+import com.jobsearcher.android.sync.OutboxWriter;
+import com.jobsearcher.android.sync.VacancyApplier;
 
 import java.util.List;
 
@@ -28,6 +33,9 @@ public interface VacancyDao {
            "ORDER BY discovered_at DESC")
     LiveData<List<VacancyEntity>> searchLive(String keyword);
 
+    // @Transaction: the inbox drain deletes/inserts rows concurrently; iterating a cursor while the row
+    // count shifts under it throws SQLiteBlobTooBigException ("Row too big to fit into CursorWindow").
+    @Transaction
     @Query("SELECT * FROM vacancies WHERE " +
            "(:keyword = '' OR LOWER(title) LIKE '%' || LOWER(:keyword) || '%' " +
            "OR LOWER(company) LIKE '%' || LOWER(:keyword) || '%') " +
@@ -49,38 +57,69 @@ public interface VacancyDao {
     @Query("SELECT DISTINCT LOWER(company) FROM vacancies WHERE applied_at IS NOT NULL AND company IS NOT NULL AND company != ''")
     List<String> findAppliedCompaniesLower();
 
-    @Query("SELECT * FROM vacancies WHERE " +
-           "pending_applied_at IS NOT NULL OR pending_dismiss = 1 OR pending_recruiter IS NOT NULL")
-    List<VacancyEntity> findPendingStatusUpdates();
+    // ---- user actions ----
+    // Each one changes the row locally AND queues a PARTIAL outbox record in the same transaction, so a
+    // change can never be applied without being queued (see com.jobsearcher.android.sync). The old
+    // pending_* columns are no longer written.
 
-    @Query("UPDATE vacancies SET applied_at = :appliedAt, pending_applied_at = :appliedAt WHERE job_id = :jobId")
-    void applyVacancy(String jobId, String appliedAt);
+    @Insert
+    void insertOutbox(OutboxRecordEntity record);
 
-    @Query("UPDATE vacancies SET dismissed = 1, pending_dismiss = 1 WHERE job_id = :jobId")
-    void dismissVacancy(String jobId);
+    @Query("UPDATE vacancies SET applied_at = :appliedAt WHERE job_id = :jobId")
+    void setAppliedLocal(String jobId, String appliedAt);
 
-    @Query("UPDATE vacancies SET pending_applied_at = NULL, pending_dismiss = NULL, pending_recruiter = NULL WHERE job_id = :jobId")
-    void clearPending(String jobId);
+    @Query("UPDATE vacancies SET dismissed = 1 WHERE job_id = :jobId")
+    void setDismissedLocal(String jobId);
 
-    // Batched counterpart to clearPending(), used by SyncManager to clear every just-acked pending
-    // status update in one UPDATE instead of one per row — a user who applies/dismisses several
-    // vacancies while offline previously produced that many individual write transactions right
-    // after the sync response came back.
-    @Query("UPDATE vacancies SET pending_applied_at = NULL, pending_dismiss = NULL, pending_recruiter = NULL WHERE job_id IN (:jobIds)")
-    void clearPendingBatch(List<String> jobIds);
+    @Query("UPDATE vacancies SET marked = :marked, marked_at = :markedAt WHERE job_id = :jobId")
+    void setMarkedLocal(String jobId, boolean marked, String markedAt);
 
-    @Query("SELECT * FROM vacancies WHERE pending_marked_at IS NOT NULL")
-    List<VacancyEntity> findPendingMarkedUpdates();
+    @Query("UPDATE vacancies SET recommended = 0 WHERE job_id = :jobId")
+    void clearRecommendedLocal(String jobId);
 
-    @Query("UPDATE vacancies SET marked = :marked, marked_at = :markedAt, pending_marked_at = :markedAt WHERE job_id = :jobId")
-    void setMarked(String jobId, boolean marked, String markedAt);
+    @Transaction
+    default void applyVacancy(String jobId, String appliedAt) {
+        setAppliedLocal(jobId, appliedAt);
+        JsonObject f = new JsonObject();
+        f.addProperty("appliedAt", appliedAt);
+        insertOutbox(OutboxWriter.partial(VacancyApplier.ENTITY, jobId, f));
+    }
 
-    @Query("UPDATE vacancies SET pending_marked_at = NULL WHERE job_id = :jobId")
-    void clearMarkedPending(String jobId);
+    @Transaction
+    default void dismissVacancy(String jobId) {
+        setDismissedLocal(jobId);
+        JsonObject f = new JsonObject();
+        f.addProperty("dismissed", true);
+        insertOutbox(OutboxWriter.partial(VacancyApplier.ENTITY, jobId, f));
+    }
 
-    /** Batched counterpart to clearMarkedPending(), same rationale as clearPendingBatch(). */
-    @Query("UPDATE vacancies SET pending_marked_at = NULL WHERE job_id IN (:jobIds)")
-    void clearMarkedPendingBatch(List<String> jobIds);
+    @Transaction
+    default void setMarked(String jobId, boolean marked, String markedAt) {
+        setMarkedLocal(jobId, marked, markedAt);
+        JsonObject f = new JsonObject();
+        f.addProperty("marked", marked);
+        f.addProperty("markedAt", markedAt);
+        insertOutbox(OutboxWriter.partial(VacancyApplier.ENTITY, jobId, f));
+    }
+
+    /** Clear-only: the flag is set exclusively by the MCP model, the device can only un-recommend. */
+    @Transaction
+    default void clearRecommended(String jobId) {
+        clearRecommendedLocal(jobId);
+        JsonObject f = new JsonObject();
+        f.addProperty("recommended", false);
+        insertOutbox(OutboxWriter.partial(VacancyApplier.ENTITY, jobId, f));
+    }
+
+    // ---- reconcile ----
+
+    /** Vacancies held with complete data (their numeric webapp id is known). */
+    @Query("SELECT job_id FROM vacancies WHERE server_id IS NOT NULL")
+    List<String> jobIdsWithServerId();
+
+    /** Vacancies stored before the numeric id existed — the webapp resends them in full. */
+    @Query("SELECT job_id FROM vacancies WHERE server_id IS NULL")
+    List<String> jobIdsWithoutServerId();
 
     @Query("UPDATE vacancies SET has_generated_cv = 0")
     void clearGeneratedCvFlags();

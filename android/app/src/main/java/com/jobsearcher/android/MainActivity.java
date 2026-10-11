@@ -40,12 +40,13 @@ import com.google.android.material.navigation.NavigationBarView;
 import com.google.android.material.navigation.NavigationView;
 import com.google.android.material.transition.MaterialFadeThrough;
 import com.jobsearcher.android.network.SyncManager;
+import com.jobsearcher.android.sync.InboxProcessor;
 import com.jobsearcher.android.network.SyncScheduler;
 import com.jobsearcher.android.notifications.FcmService;
 import com.jobsearcher.android.prefs.SyncPreferences;
 import com.jobsearcher.android.ui.aiassistant.AiAssistantFragment;
 import com.jobsearcher.android.ui.applications.ApplicationsFragment;
-import com.jobsearcher.android.ui.fbgroups.FacebookPostsFragment;
+import com.jobsearcher.android.ui.posts.PostsFragment;
 import com.jobsearcher.android.ui.fbgroups.FacebookGroupFiltersFragment;
 import com.jobsearcher.android.ui.filters.FiltersFragment;
 import com.jobsearcher.android.ui.notes.NotesFragment;
@@ -58,6 +59,9 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
 
     private SyncManager syncManager;
     private TextView tvSyncStatus;
+    private String lastSyncStatusText;
+    private int lastSyncStatusColor;
+    private int inboxPending;
     private BottomNavigationView bottomNav;
     private DrawerLayout drawerLayout;
     private OnBackPressedCallback backCallback;
@@ -96,7 +100,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
             if (id == R.id.nav_vacancies) fragment = new VacanciesFragment();
             else if (id == R.id.nav_ai_assistant) fragment = new AiAssistantFragment();
             else if (id == R.id.nav_linkedin_notifications) fragment = new LinkedinNotificationsFragment();
-            else if (id == R.id.nav_fbgroups) fragment = new FacebookPostsFragment();
+            else if (id == R.id.nav_fbgroups) fragment = new PostsFragment();
             if (fragment != null) {
                 switchFragment(fragment);
                 return true;
@@ -164,6 +168,11 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
 
         syncManager = new SyncManager(this);
         syncManager.setListener(this);
+        lastSyncStatusColor = getColor(R.color.sync_idle);
+        InboxProcessor.pending().observe(this, count -> {
+            inboxPending = count != null ? count : 0;
+            renderSyncStatus();
+        });
 
         // Adaptive background sync loop (ping every 15 min on WiFi → sync; backoff 30/30/60 on failure).
         SyncScheduler.ensureScheduled(this);
@@ -354,7 +363,9 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
      */
     public void requestSync(Runnable onComplete) {
         new Thread(() -> {
-            syncManager.syncNow();
+            // Pull-to-refresh also reconciles vacancies: the webapp resends any the phone lacks or
+            // holds incompletely and reports the ones it no longer has.
+            syncManager.syncNow(true);
             runOnUiThread(onComplete);
         }).start();
     }
@@ -375,16 +386,32 @@ public class MainActivity extends AppCompatActivity implements SyncManager.SyncL
     @Override
     public void onStatusChanged(SyncManager.SyncStatus status, String message) {
         runOnUiThread(() -> {
-            tvSyncStatus.setText(message);
+            lastSyncStatusText = message;
             switch (status) {
-                case SUCCESS:         tvSyncStatus.setTextColor(getColor(R.color.sync_ok)); break;
+                case SUCCESS:         lastSyncStatusColor = getColor(R.color.sync_ok); break;
                 case SCANNING:
-                case SYNCING:        tvSyncStatus.setTextColor(getColor(R.color.sync_progress)); break;
+                case SYNCING:        lastSyncStatusColor = getColor(R.color.sync_progress); break;
                 case ERROR_NO_WEBAPP:
-                case ERROR_SYNC_FAILED: tvSyncStatus.setTextColor(getColor(R.color.sync_error)); break;
-                default:             tvSyncStatus.setTextColor(getColor(R.color.sync_idle)); break;
+                case ERROR_SYNC_FAILED: lastSyncStatusColor = getColor(R.color.sync_error); break;
+                default:             lastSyncStatusColor = getColor(R.color.sync_idle); break;
             }
+            renderSyncStatus();
         });
+    }
+
+    /**
+     * Shows "Processing N" while received sync records are still waiting in the inbox (see
+     * InboxProcessor), otherwise the last sync status. The processing line disappears by itself once
+     * the inbox is empty - even if the connection is lost for a long time, the pending count stays.
+     */
+    private void renderSyncStatus() {
+        if (inboxPending > 0) {
+            tvSyncStatus.setText(getString(R.string.sync_status_processing, inboxPending));
+            tvSyncStatus.setTextColor(getColor(R.color.sync_progress));
+        } else {
+            if (lastSyncStatusText != null) tvSyncStatus.setText(lastSyncStatusText);
+            tvSyncStatus.setTextColor(lastSyncStatusColor);
+        }
     }
 
     @Override

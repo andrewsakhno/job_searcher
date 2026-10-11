@@ -412,6 +412,41 @@ public class CvGenerationService {
         return objectMapper.treeToValue(root, CvDocument.class);
     }
 
+    /**
+     * Attaches a Tailored CV to {@code targetJobId} without an LLM call — either by copying an
+     * already-generated CV from {@code sourceJobId} ({@link GeneratedCvManager#attachExistingCv}) or by
+     * taking already-authored JSON directly ({@code contentJsonOverride}, e.g. handed over by an
+     * external MCP client that generated it itself). Exactly one of the two must be given. Either way,
+     * the resulting document's {@code vacancy_title} is patched to {@code targetJobId}'s own title (when
+     * known and different) before the HTML/PDF pair is (re-)rendered and stored via
+     * {@link #renderAndStore}, so a copied CV's PDF filename/heading reflects the vacancy it now belongs
+     * to rather than the one it was originally generated for.
+     */
+    public GeneratedCv attachCv(String targetJobId, String sourceJobId, String contentJsonOverride, String language) throws Exception {
+        GeneratedCv cv;
+        if (contentJsonOverride != null && !contentJsonOverride.isBlank()) {
+            parse(contentJsonOverride); // validates shape before persisting
+            String effectiveLanguage = (language != null && !language.isBlank()) ? language : "English";
+            cv = generatedCvManager.upsert(targetJobId, effectiveLanguage, contentJsonOverride, "MCP_EXTERNAL");
+        } else {
+            if (sourceJobId == null || sourceJobId.isBlank()) {
+                throw new IllegalArgumentException("sourceJobId or contentJson is required");
+            }
+            cv = generatedCvManager.attachExistingCv(targetJobId, sourceJobId)
+                    .orElseThrow(() -> new IllegalStateException("No generated CV found for sourceJobId " + sourceJobId));
+        }
+
+        CvDocument doc = parse(cv.getContentJson());
+        String targetTitle = jobPostingManager.findByJobId(targetJobId).map(JobPosting::getTitle).orElse(null);
+        if (targetTitle != null && !targetTitle.equals(doc.vacancyTitle())) {
+            doc = new CvDocument(doc.name(), doc.title(), doc.contacts(), doc.summary(), doc.experienceAndRoles(),
+                    doc.skills(), doc.experience(), doc.education(), targetTitle);
+            generatedCvManager.updateContent(targetJobId, objectMapper.writeValueAsString(doc));
+        }
+        renderAndStore(targetJobId, doc);
+        return generatedCvManager.findByJobId(targetJobId).orElseThrow();
+    }
+
     private void normalizeCvJson(JsonNode root) {
         if (!(root instanceof ObjectNode obj)) return;
         normalizeSkills(obj);

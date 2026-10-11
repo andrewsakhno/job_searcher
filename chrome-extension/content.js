@@ -460,6 +460,7 @@
   }
 
   const REQUESTS_FOLDER_KEYWORDS = ['message request', 'заявки на переписку', 'запрос'];
+  const OTHER_FOLDER_KEYWORDS = ['other', 'inne', 'другие'];
   const FOCUSED_FOLDER_KEYWORDS = ['focused', 'фокус'];
 
   /** Clicks a folder tab if found and not already active, then gives the list a moment to re-render. Best-effort: accounts with no separate requests folder simply have no matching tab, and this quietly no-ops (returns false). */
@@ -481,9 +482,11 @@
    */
   async function scrapeAllUnreadLinkedInConversations() {
     const focused = scrapeUnreadLinkedInConversations('focused', true);
+    const switchedToOther = await switchLinkedInFolder(OTHER_FOLDER_KEYWORDS);
+    const other = switchedToOther ? scrapeUnreadLinkedInConversations('other', true) : [];
     const switchedToRequests = await switchLinkedInFolder(REQUESTS_FOLDER_KEYWORDS);
     const requests = switchedToRequests ? scrapeUnreadLinkedInConversations('requests', true) : [];
-    return [...focused, ...requests];
+    return [...focused, ...other, ...requests];
   }
 
   /**
@@ -493,14 +496,24 @@
    */
   async function scrapeAllLinkedInConversations() {
     const focused = scrapeUnreadLinkedInConversations('focused', false);
+    const switchedToOther = await switchLinkedInFolder(OTHER_FOLDER_KEYWORDS);
+    const other = switchedToOther ? scrapeUnreadLinkedInConversations('other', false) : [];
     const switchedToRequests = await switchLinkedInFolder(REQUESTS_FOLDER_KEYWORDS);
     const requests = switchedToRequests ? scrapeUnreadLinkedInConversations('requests', false) : [];
-    return [...focused, ...requests];
+    return [...focused, ...other, ...requests];
   }
 
-  function findConversationRowById(id) {
-    for (const row of findLinkedInConversationRows()) {
+  function findConversationRowById(id, expectedName) {
+    const rows = findLinkedInConversationRows();
+    for (const row of rows) {
       if (linkedInConversationRowInfo(row).id === id) return row;
+    }
+    if (expectedName) {
+      const expNorm = expectedName.toLowerCase().trim();
+      for (const row of rows) {
+        const name = linkedInConversationRowInfo(row).name.toLowerCase().trim();
+        if (name === expNorm || name.includes(expNorm) || expNorm.includes(name)) return row;
+      }
     }
     return null;
   }
@@ -548,8 +561,14 @@
    * still-on-screen conversation because the click's target hadn't finished swapping in yet.
    */
   async function openLinkedInThread(id, folder, expectedName) {
-    await switchLinkedInFolder(folder === 'requests' ? REQUESTS_FOLDER_KEYWORDS : FOCUSED_FOLDER_KEYWORDS);
-    const row = findConversationRowById(id);
+    if (folder === 'requests') {
+      await switchLinkedInFolder(REQUESTS_FOLDER_KEYWORDS);
+    } else if (folder === 'other') {
+      await switchLinkedInFolder(OTHER_FOLDER_KEYWORDS);
+    } else {
+      await switchLinkedInFolder(FOCUSED_FOLDER_KEYWORDS);
+    }
+    const row = findConversationRowById(id, expectedName);
     if (!row) return false;
     row.click();
     if (expectedName) {
@@ -613,6 +632,10 @@
     sel.removeAllRanges();
     sel.addRange(range);
     document.execCommand('insertText', false, text);
+    try {
+      box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+    } catch (e) {}
     return true;
   }
 
@@ -635,13 +658,13 @@
     return true;
   }
 
-  const SEND_BUTTON_KEYWORDS = ['send', 'отправить'];
+  const SEND_BUTTON_KEYWORDS = ['send', 'отправить', 'wyślij', 'wyslij'];
 
   /** Locates the compose form's own Send button by real markup first, then by visible text/aria-label (same "real class, then generic fallback" idiom as the rest of the LinkedIn helpers above) — scoped to the form the compose box lives in so a same-labelled button elsewhere on the page is never picked by mistake. */
   function findLinkedInSendButton() {
     const box = document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]');
     const scope = (box && box.closest('form, .msg-form')) || document;
-    const direct = scope.querySelector('.msg-form__send-button, button[type="submit"]');
+    const direct = scope.querySelector('.msg-form__send-button, .msg-form__send-btn, button[type="submit"]');
     if (direct) return direct;
     for (const el of scope.querySelectorAll('button')) {
       const label = `${el.textContent || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
@@ -746,12 +769,30 @@
     if (text && !insertLinkedInReply(text) && !attachmentResults.some((r) => r.ok)) {
       return { inserted: false, sent: false, attachmentResults };
     }
-    const btn = await waitUntil(() => {
+    const waitForEnabledSendButton = () => waitUntil(() => {
       const candidate = findLinkedInSendButton();
       return candidate && !candidate.disabled ? candidate : null;
-    }, 4000, 100);
-    if (!btn) return { inserted: true, sent: false, attachmentResults };
+    }, 5000, 100);
+    let btn = await waitForEnabledSendButton();
+    if (!btn) return { inserted: true, sent: false, error: 'send button not found or disabled', attachmentResults };
+    // LinkedIn's button un-disables a beat before its React submit handler sees the new box content, so a
+    // click fired the instant it enables is sometimes silently ignored (text stays in the box, nothing posts).
+    await new Promise((r) => setTimeout(r, 400));
     btn.click();
+    // Retry the click only while our own text is provably still sitting unsent in the compose box — never
+    // after it left the box, so a slow-but-successful post can't be sent twice.
+    const SEND_CLICK_RETRIES = 2;
+    for (let attempt = 0; text && attempt < SEND_CLICK_RETRIES; attempt++) {
+      const landed = await waitUntil(() => {
+        const box = document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]');
+        return box && (box.textContent || '').replace(/\s+/g, ' ').trim() !== text.replace(/\s+/g, ' ').trim() ? true : null;
+      }, 2500, 250);
+      if (landed) break; // box changed/emptied — the click landed
+      const retryBtn = await waitForEnabledSendButton();
+      if (!retryBtn) break;
+      btn = retryBtn;
+      btn.click();
+    }
     // A successful click() doesn't guarantee LinkedIn actually posted the message (e.g. a stale/wrong
     // compose box, or the click landing before the form's own submit handler was ready) — confirm it
     // really landed by waiting for the transcript's own last message to become this exact text as 'me'
@@ -762,9 +803,15 @@
       const messages = scrapeLinkedInChat();
       const last = messages[messages.length - 1];
       if (!last || last.sender !== 'me') return null;
-      if (text) return last.text.trim() === text.trim() ? true : null;
+      if (text) {
+        const lastNorm = (last.text || '').replace(/\s+/g, ' ').trim();
+        const textNorm = (text || '').replace(/\s+/g, ' ').trim();
+        if (lastNorm === textNorm) return true;
+        if (lastNorm.length >= 20 && (textNorm.startsWith(lastNorm) || lastNorm.startsWith(textNorm.slice(0, 50)))) return true;
+        return null;
+      }
       return last.attachments && last.attachments.length ? true : null;
-    }, 4000, 200);
+    }, 7000, 200);
     return { inserted: true, sent: !!confirmed, attachmentResults };
   }
 
@@ -1405,6 +1452,609 @@
     chrome.runtime.sendMessage({ type: 'APPLY_FLOW_HUMAN_TOOK_OVER' });
   }
 
+  // ---- LinkedIn post search / post details scraping (MCP tools linkedin_search_posts / linkedin_get_post_details) ----
+  // LinkedIn's feed DOM uses obfuscated, frequently-changing class names, so cards are located through stable
+  // anchors (activity urns in data-urn attributes / permalinks) and every field has a generic fallback.
+  const LN_POST_URN_RE = /urn:li:(?:activity|ugcPost|share):(\d{10,})|(?:activity|ugcPost|share)[-:](\d{10,})/;
+  const LN_POST_SCROLL_DELAY_MS = 900;
+  const LN_POST_SCROLL_MAX_STEPS = 40;
+  const LN_POST_SCROLL_MAX_STALLS = 4;
+  const LN_POST_DEFAULT_LIMIT = 15;
+  const LN_POST_WAIT_MS = 12000;
+  const LN_POST_POLL_MS = 400;
+  const LN_POST_MORE_COMMENTS_MAX_CLICKS = 30;
+  const LN_POST_MORE_COMMENTS_WAIT_MS = 1100;
+  const LN_POST_MIN_TEXT_CHARS = 20;
+  const LN_POST_SEE_MORE_RE = /^(…\s*)?(see more|show more|ещё|więcej|pokaż więcej|…więcej|\.\.\.more|…more)$/i;
+  const LN_POST_LOAD_COMMENTS_RE = /(load|show|view|see)\s+(more|previous)\s+(comments|replies)|(more|previous)\s+(comments|replies)|(\d+\s+)?(replies|reply)$|załaduj więcej komentarzy|więcej komentarzy|poprzednie komentarze|odpowiedzi/i;
+  const LN_POST_COMMENT_SELECTOR = 'article.comments-comment-entity, article.comments-comment-item, [data-id^="urn:li:comment"], div.comments-comment-item';
+
+  function lnPostUrnId(text) {
+    const m = (text || '').match(LN_POST_URN_RE);
+    return m ? (m[1] || m[2]) : null;
+  }
+
+  function lnPostToUrn(id) {
+    return id ? `urn:li:activity:${id}` : null;
+  }
+
+  function lnPostCount(text) {
+    const m = (text || '').replace(/[, \s]/g, '').match(/(\d+(?:\.\d+)?)(k|tys)?/i);
+    if (!m) return null;
+    const n = parseFloat(m[1]);
+    return m[2] ? Math.round(n * 1000) : Math.round(n);
+  }
+
+  /** The first line-like text of an element, deduping LinkedIn's visible + visually-hidden doubled spans. */
+  function lnPostText(el) {
+    if (!el) return '';
+    return lnJobDedupeDoubled(el.innerText || el.textContent || '');
+  }
+
+  /** Author block: first profile/company link in `root` that carries text. */
+  function lnPostAuthor(root) {
+    const links = Array.from(root.querySelectorAll('a[href*="/in/"], a[href*="/company/"], a[href*="/school/"]'));
+    for (const a of links) {
+      const href = lnJobStripQuery(a.href);
+      const nameEl = a.querySelector('.update-components-actor__title span[aria-hidden="true"], .comments-comment-meta__description-title, span[dir="ltr"], span[aria-hidden="true"]');
+      const name = lnJobDedupeDoubled((nameEl ? nameEl.textContent : a.innerText || '').split('\n')[0]);
+      if (name && !/^(follow|connect|obserwuj|nawiąż)/i.test(name)) return { el: a, name, url: href };
+    }
+    return { el: null, name: '', url: '' };
+  }
+
+  function lnPostHeadline(root) {
+    return lnJobFirstText(root, [
+      '.update-components-actor__description', '.update-components-actor__supplementary-actor-info',
+      '.comments-comment-meta__description-subtitle', '.comments-post-meta__headline'
+    ]);
+  }
+
+  function lnPostPostedAt(root) {
+    const sub = root.querySelector('.update-components-actor__sub-description, .comments-comment-meta__data, time');
+    if (sub) {
+      const t = lnPostText(sub).split('•')[0].trim();
+      if (t) return t;
+    }
+    const m = (root.innerText || '').match(/\b(\d+\s?(?:s|m|min|h|d|w|mo|yr|y|godz\.?|dni|tyg\.?|mies\.?)|\d+\s+(?:second|minute|hour|day|week|month|year)s?\s+ago)\b/i);
+    return m ? m[0] : '';
+  }
+
+  /** Post body: the commentary block, falling back to the longest text-bearing descendant. */
+  function lnPostBody(root) {
+    const el = root.querySelector('.update-components-text, .feed-shared-update-v2__description, [data-view-name="feed-commentary"], .feed-shared-inline-show-more-text, .break-words, .attributed-text-segment-list__content, span[dir="ltr"]');
+    const text = el ? (el.innerText || '').trim() : '';
+    if (text.length >= LN_POST_MIN_TEXT_CHARS) return text;
+    let best = '';
+    for (const node of root.querySelectorAll('span, div, p')) {
+      if (node.closest(LN_POST_COMMENT_SELECTOR)) continue;
+      const t = (node.innerText || '').trim();
+      if (t.length > best.length && t.length < 8000 && node.children.length < 40) best = t;
+    }
+    return best;
+  }
+
+  function lnPostCounts(root) {
+    const reactionsEl = root.querySelector('.social-details-social-counts__reactions-count, [aria-label*="reaction" i], [aria-label*="reakcj" i]');
+    const reactions = reactionsEl ? lnPostCount(reactionsEl.getAttribute('aria-label') || reactionsEl.textContent) : null;
+    let comments = null;
+    for (const el of root.querySelectorAll('button, a, span')) {
+      const t = lnJobClean(el.getAttribute('aria-label') || el.textContent);
+      const m = t.match(/^(\d[\d,.\s]*[k]?)\s+(comments?|komentarz\w*)/i);
+      if (m) { comments = lnPostCount(m[1]); break; }
+    }
+    return { reactions, comments };
+  }
+
+  function lnPostExpandSeeMore(root) {
+    for (const btn of root.querySelectorAll('button, span[role="button"]')) {
+      if (btn.closest(LN_POST_COMMENT_SELECTOR)) continue;
+      const t = lnJobClean(btn.textContent);
+      if (LN_POST_SEE_MORE_RE.test(t) || /feed-shared-inline-show-more-text__see-more/.test(btn.className || '')) {
+        try { btn.click(); } catch (e) { /* best-effort */ }
+      }
+    }
+  }
+
+  /** Parses one post container into a card; null when it is not a recognisable post. */
+  function lnPostParse(root, urnId) {
+    const author = lnPostAuthor(root);
+    const text = lnPostBody(root);
+    if (!urnId || (!text && !author.name)) return null;
+    const counts = lnPostCounts(root);
+    return {
+      urn: lnPostToUrn(urnId),
+      url: `https://www.linkedin.com/feed/update/${lnPostToUrn(urnId)}/`,
+      author: author.name,
+      authorUrl: author.url,
+      authorHeadline: lnPostHeadline(root),
+      text,
+      postedAtText: lnPostPostedAt(root),
+      reactions: counts.reactions,
+      commentsCount: counts.comments
+    };
+  }
+
+  /** Every post container on the page, keyed by activity id: data-urn holders first, then permalink anchors. */
+  function lnPostContainers() {
+    const found = new Map();
+    for (const el of document.querySelectorAll('[data-urn*="activity"], [data-urn*="ugcPost"], [data-id*="activity"], [data-id*="ugcPost"]')) {
+      if (el.matches('[data-id^="urn:li:comment"]') || el.closest(LN_POST_COMMENT_SELECTOR)) continue;
+      const id = lnPostUrnId(el.getAttribute('data-urn') || el.getAttribute('data-id'));
+      if (id && !found.has(id)) found.set(id, el);
+    }
+    if (found.size === 0) {
+      for (const a of document.querySelectorAll('a[href*="activity"], a[href*="ugcPost"]')) {
+        const id = lnPostUrnId(a.getAttribute('href'));
+        if (!id || found.has(id)) continue;
+        let el = a;
+        for (let i = 0; i < 12 && el.parentElement; i++) {
+          el = el.parentElement;
+          if ((el.innerText || '').length > 150 && el.querySelectorAll('a[href*="activity"]').length <= 6) break;
+        }
+        found.set(id, el);
+      }
+    }
+    if (found.size === 0) lnPostContainersByAuthor(found);
+    return found;
+  }
+
+  const LN_POST_CONTAINER_SELECTOR = '.feed-shared-update-v2, [data-urn], [data-chameleon-result-urn], [data-view-name*="feed"], li.artdeco-list__item, div[data-view-component]';
+  const LN_POST_PERMALINK_SELECTOR = 'a[href*="/feed/update/"], a[href*="/posts/"], a[href*="activity"]';
+  const LN_POST_MIN_CONTAINER_CHARS = 80;
+  const LN_POST_CLIMB_MAX = 8;
+
+  /** Stable numeric hash so a post without an explicit URN keeps the same synthetic id across scrapes. */
+  function lnPostHashId(text) {
+    let h = 5381;
+    for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+    return `9${String(h).padStart(10, '0')}`;
+  }
+
+  function lnPostExplicitId(root) {
+    for (const attr of ['data-chameleon-result-urn', 'data-urn', 'data-id']) {
+      const own = lnPostUrnId(root.getAttribute(attr)) || lnPostUrnId((root.querySelector(`[${attr}]`) || {getAttribute: () => ''}).getAttribute(attr));
+      if (own) return own;
+    }
+    for (const a of root.querySelectorAll(LN_POST_PERMALINK_SELECTOR)) {
+      const id = lnPostUrnId(a.getAttribute('href'));
+      if (id) return id;
+      const m = (a.href || '').match(/(\d{10,})/);
+      if (m) return m[1];
+    }
+    return null;
+  }
+
+  /** Search-result fallback: author links are the reliable anchor; each one resolves to its enclosing post container. */
+  function lnPostContainersByAuthor(found) {
+    const roots = [];
+    for (const a of document.querySelectorAll('a[href*="/in/"], a[href*="/company/"]')) {
+      if (a.closest(LN_POST_COMMENT_SELECTOR) || a.closest('header, nav, aside')) continue;
+      // Search-result cards carry none of the known classes, so start from the link itself and climb.
+      let el = a.closest(LN_POST_CONTAINER_SELECTOR) || a.closest('li, article, div') || a;
+      for (let i = 0; el && (el.innerText || '').length < LN_POST_MIN_CONTAINER_CHARS && i < LN_POST_CLIMB_MAX && el.parentElement && el.parentElement !== document.body; i++) el = el.parentElement;
+      if (!el || (el.innerText || '').length < LN_POST_MIN_CONTAINER_CHARS || roots.includes(el)) continue;
+      roots.push(el);
+    }
+    // Keep innermost containers only: an ancestor wrapping several posts is not itself a post.
+    const posts = roots.filter((r) => !roots.some((o) => o !== r && r.contains(o)));
+    for (const root of posts) {
+      let id = lnPostExplicitId(root);
+      if (!id) {
+        const author = lnPostAuthor(root);
+        const firstSentence = (lnPostBody(root) || '').split(/(?<=[.!?])\s|\n/)[0].slice(0, 200);
+        if (!author.name && !firstSentence) continue;
+        id = lnPostHashId(`${author.name}|${firstSentence}`);
+      }
+      if (!found.has(id)) found.set(id, root);
+    }
+  }
+
+  function lnPostDiagnostics() {
+    const roots = new Map();
+    lnPostContainersByAuthor(roots);
+    return `rootsCount=${roots.size} urnHolders=${document.querySelectorAll('[data-urn*="activity"]').length} activityLinks=${document.querySelectorAll('a[href*="activity"]').length} `
+      + `profileLinks=${document.querySelectorAll('a[href*="/in/"]').length} comments=${document.querySelectorAll(LN_POST_COMMENT_SELECTOR).length} `
+      + `bodyLen=${(document.body.innerText || '').length} url=${location.pathname}`;
+  }
+
+  async function scrapeLinkedInPostSearch(maxResults) {
+    const limit = Math.max(1, maxResults || LN_POST_DEFAULT_LIMIT);
+    const waitUntil = Date.now() + LN_POST_WAIT_MS;
+    while (lnPostContainers().size === 0 && Date.now() < waitUntil) await lnJobSleep(LN_POST_POLL_MS);
+
+    const posts = new Map();
+    let stalls = 0;
+    for (let step = 0; step < LN_POST_SCROLL_MAX_STEPS && posts.size < limit; step++) {
+      const before = posts.size;
+      for (const [id, root] of lnPostContainers()) {
+        if (posts.has(id)) continue;
+        lnPostExpandSeeMore(root);
+        const card = lnPostParse(root, id);
+        if (card) posts.set(id, card);
+        if (posts.size >= limit) break;
+      }
+      stalls = posts.size === before ? stalls + 1 : 0;
+      if (stalls >= LN_POST_SCROLL_MAX_STALLS) break;
+      window.scrollBy(0, Math.round(window.innerHeight * 0.9));
+      await lnJobSleep(LN_POST_SCROLL_DELAY_MS);
+    }
+    if (posts.size === 0) return { posts: [], error: `no posts found (${lnPostDiagnostics()}, title: ${document.title})` };
+    return { posts: Array.from(posts.values()).slice(0, limit) };
+  }
+
+  /** Clicks "load more comments" / "show replies" controls until nothing new appears or `max` comments are loaded. */
+  async function lnPostLoadComments(max) {
+    for (let i = 0; i < LN_POST_MORE_COMMENTS_MAX_CLICKS; i++) {
+      if (document.querySelectorAll(LN_POST_COMMENT_SELECTOR).length >= max) return;
+      const btn = Array.from(document.querySelectorAll('button')).find((b) => {
+        if (b.disabled || !b.closest('.comments-comments-list, .comments-comment-list, .comments-replies-list, .comments-comment-entity, .comments-comment-item, [class*="comments"]')) return false;
+        return LN_POST_LOAD_COMMENTS_RE.test(lnJobClean(b.getAttribute('aria-label') || b.textContent));
+      });
+      if (!btn) return;
+      btn.scrollIntoView({ block: 'center' });
+      try { btn.click(); } catch (e) { return; }
+      await lnJobSleep(LN_POST_MORE_COMMENTS_WAIT_MS);
+    }
+  }
+
+  function lnPostCommentId(el, index) {
+    const raw = el.getAttribute('data-id') || el.id || '';
+    return raw || `c${index}`;
+  }
+
+  function lnPostParseComments(max) {
+    const nodes = Array.from(document.querySelectorAll(LN_POST_COMMENT_SELECTOR));
+    const ids = new Map();
+    const out = [];
+    nodes.forEach((el, index) => {
+      if (out.length >= max) return;
+      // The outer wrapper and an inner article can both match; keep the outermost only.
+      const outer = el.parentElement ? el.parentElement.closest(LN_POST_COMMENT_SELECTOR) : null;
+      if (outer) {
+        const replyList = el.closest('.comments-replies-list, [class*="replies-list"]');
+        if (!replyList || !outer.contains(replyList)) return; // same comment matched twice, not a reply
+      }
+      const id = lnPostCommentId(el, index);
+      ids.set(el, id);
+      const author = lnPostAuthor(el);
+      const bodyEl = el.querySelector('.comments-comment-item__main-content, .comments-comment-entity__content, .update-components-text, span[dir="ltr"]');
+      const text = bodyEl ? (bodyEl.innerText || '').trim() : '';
+      if (!text && !author.name) return;
+      const likesEl = el.querySelector('.comments-comment-social-bar__reactions-count--cr, [class*="reactions-count"]');
+      out.push({
+        id,
+        parentId: outer ? ids.get(outer) || lnPostCommentId(outer, -1) : null,
+        author: author.name,
+        authorUrl: author.url,
+        authorHeadline: lnPostHeadline(el),
+        text,
+        postedAtText: lnPostPostedAt(el),
+        likes: likesEl ? lnPostCount(likesEl.textContent) : null
+      });
+    });
+    return out;
+  }
+
+  async function scrapeLinkedInPostDetails(urn, maxComments) {
+    const max = Math.max(1, maxComments || 60);
+    const wantedId = lnPostUrnId(urn);
+    const waitUntil = Date.now() + LN_POST_WAIT_MS;
+    let root = null;
+    while (Date.now() < waitUntil) {
+      const containers = lnPostContainers();
+      root = (wantedId && containers.get(wantedId)) || containers.values().next().value || null;
+      if (root && (root.innerText || '').length > LN_POST_MIN_TEXT_CHARS) break;
+      await lnJobSleep(LN_POST_POLL_MS);
+    }
+    if (!root) return { post: {}, error: `post container not found (timed out) (${lnPostDiagnostics()}, title: ${document.title})` };
+
+    lnPostExpandSeeMore(root);
+    await lnJobSleep(LN_JOB_SHOW_MORE_WAIT_MS);
+    const card = lnPostParse(root, wantedId || [...lnPostContainers().keys()][0]);
+    if (!card) return { post: {}, error: `post could not be parsed (${lnPostDiagnostics()})` };
+
+    await lnPostLoadComments(max);
+    card.comments = lnPostParseComments(max);
+    return { post: card };
+  }
+
+  // ---- LinkedIn job search / job details scraping (MCP tools linkedin_search_jobs / linkedin_get_job_details) ----
+  const LN_JOB_LIST_SELECTORS = ['.jobs-search-results-list', '.scaffold-layout__list-detail-inner', 'ul.jobs-search__results-list'];
+  const LN_JOB_CARD_SELECTOR = 'li[data-occludable-job-id], .job-card-container, .base-card';
+  const LN_JOB_SCROLL_DELAY_MS = 250;
+  const LN_JOB_SCROLL_MAX_STEPS = 60;
+  const LN_JOB_SCROLL_MAX_STALLS = 5;
+  const LN_JOB_DEFAULT_LIMIT = 25;
+  const LN_JOB_DETAILS_WAIT_MS = 12000; // 2-pane view fetches the description asynchronously after the SPA redirect
+  const LN_JOB_DETAILS_POLL_MS = 300;
+  const LN_JOB_SHOW_MORE_WAIT_MS = 300;
+  const LN_JOB_ID_PATTERN = /(\d{5,})/;
+  const LN_JOB_DESCRIPTION_SELECTORS = [
+    '#job-details', '.jobs-description-content__text', '.jobs-description__content', '.jobs-box__html-content',
+    '.show-more-less-html__markup', 'div.description__text', 'section.show-more-less-html', '.jobs-description',
+    '[data-job-id] .jobs-description__content', '.jobs-search__job-details--container',
+    '.core-rail', '.decorated-job-posting__details', 'main#main-content', 'article'
+  ];
+  const LN_JOB_WORKPLACE_PATTERN = /\b(remote|hybrid|on-?site)\b/i;
+
+  function lnJobSleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function lnJobClean(text) {
+    return (text || '').replace(/\s+/g, ' ').trim();
+  }
+
+  /** LinkedIn renders titles twice (visible + visually-hidden span), so "Dev Dev" collapses to "Dev". */
+  function lnJobDedupeDoubled(text) {
+    const t = lnJobClean(text);
+    const half = Math.floor(t.length / 2);
+    if (t.length > 2 && t.length % 2 === 1 && t[half] === ' ' && t.slice(0, half) === t.slice(half + 1)) return t.slice(0, half);
+    return t;
+  }
+
+  function lnJobFirstText(root, selectors) {
+    for (const sel of selectors) {
+      const el = root.querySelector(sel);
+      const text = el ? lnJobDedupeDoubled(el.textContent) : '';
+      if (text) return text;
+    }
+    return '';
+  }
+
+  function lnJobStripQuery(url) {
+    return (url || '').replace(/[?#].*$/, '');
+  }
+
+  function lnJobStripWorkplace(text) {
+    return lnJobClean((text || '').replace(/\((remote|hybrid|on-?site)\)/i, ''));
+  }
+
+  function lnJobIsScrollable(el) {
+    if (!el || el.scrollHeight <= el.clientHeight + 1) return false;
+    const overflowY = getComputedStyle(el).overflowY;
+    return overflowY === 'auto' || overflowY === 'scroll';
+  }
+
+  /** The element that actually scrolls the results (LinkedIn's list pane, not the page), or null for window scroll. */
+  function lnJobFindScrollContainer() {
+    const starts = LN_JOB_LIST_SELECTORS.map((sel) => document.querySelector(sel));
+    const firstCard = document.querySelector(LN_JOB_CARD_SELECTOR);
+    starts.push(firstCard && firstCard.parentElement);
+    for (let el of starts) {
+      while (el && el !== document.body) {
+        if (lnJobIsScrollable(el)) return el;
+        el = el.parentElement;
+      }
+    }
+    return null;
+  }
+
+  function lnJobCardId(card) {
+    const inner = card.querySelector('[data-job-id]');
+    const attr = card.getAttribute('data-job-id') || card.getAttribute('data-occludable-job-id') || (inner && inner.getAttribute('data-job-id'));
+    const fromAttr = attr && attr.match(LN_JOB_ID_PATTERN);
+    if (fromAttr) return fromAttr[1];
+    for (const a of card.querySelectorAll('a[href]')) {
+      const m = a.href.match(/(?:jobs\/view\/(?:[^/?#]*?-)?|currentJobId=)(\d+)/);
+      if (m) return m[1];
+    }
+    return '';
+  }
+
+  /** Scrolls the virtualized results list step by step until enough cards are rendered, the list ends, or progress stalls. */
+  async function lnJobScrollResults(target) {
+    const container = lnJobFindScrollContainer();
+    let lastCount = -1;
+    let stalls = 0;
+    for (let step = 0; step < LN_JOB_SCROLL_MAX_STEPS; step++) {
+      const cards = document.querySelectorAll(LN_JOB_CARD_SELECTOR);
+      const count = new Set(Array.from(cards).map(lnJobCardId).filter(Boolean)).size;
+      if (count >= target) break;
+      stalls = count === lastCount ? stalls + 1 : 0;
+      if (stalls >= LN_JOB_SCROLL_MAX_STALLS) break;
+      lastCount = count;
+      if (cards.length) cards[cards.length - 1].scrollIntoView({ block: 'end' });
+      if (container) container.scrollBy(0, Math.max(container.clientHeight * 0.8, 300));
+      else window.scrollBy(0, Math.max(window.innerHeight * 0.8, 300));
+      await lnJobSleep(LN_JOB_SCROLL_DELAY_MS);
+    }
+  }
+
+  function lnJobWorkplaceType(text) {
+    const m = (text || '').match(LN_JOB_WORKPLACE_PATTERN);
+    return m ? m[1].toLowerCase().replace('onsite', 'on-site') : '';
+  }
+
+  function lnJobParseCard(card) {
+    const jobId = lnJobCardId(card);
+    const title = lnJobFirstText(card, ['.job-card-list__title--link', '.job-card-list__title', '.base-search-card__title', 'a.job-card-container__link', 'a[href*="/jobs/view/"]']);
+    if (!jobId || !title) return null; // virtualized placeholder not rendered yet
+    const companyLink = card.querySelector('a[href*="/company/"]');
+    const company = lnJobFirstText(card, ['.job-card-container__primary-description', '.artdeco-entity-lockup__subtitle', '.base-search-card__subtitle'])
+      || lnJobClean(companyLink && companyLink.textContent);
+    const locationRaw = lnJobFirstText(card, ['.job-card-container__metadata-item', '.artdeco-entity-lockup__caption', '.job-search-card__location']);
+    const timeEl = card.querySelector('.job-card-container__listed-time, .job-search-card__listdate, time');
+    const applyMethod = card.querySelector('.job-card-container__apply-method');
+    return {
+      jobId,
+      title,
+      company,
+      companyUrl: companyLink ? lnJobStripQuery(companyLink.href) : '',
+      location: lnJobStripWorkplace(locationRaw),
+      workplaceType: lnJobWorkplaceType(locationRaw) || lnJobWorkplaceType(card.innerText),
+      postedTimeAgo: timeEl ? (lnJobClean(timeEl.textContent) || timeEl.getAttribute('datetime') || '') : '',
+      isEasyApply: /easy apply/i.test((applyMethod ? applyMethod.textContent : '') + ' ' + card.innerText),
+      url: `https://www.linkedin.com/jobs/view/${jobId}/`
+    };
+  }
+
+  async function scrapeLinkedInJobSearch(maxResults) {
+    const limit = Math.max(1, maxResults || LN_JOB_DEFAULT_LIMIT);
+    await lnJobScrollResults(limit);
+    const jobs = [];
+    const seen = new Set();
+    for (const card of document.querySelectorAll(LN_JOB_CARD_SELECTOR)) {
+      const job = lnJobParseCard(card);
+      if (!job || seen.has(job.jobId)) continue;
+      seen.add(job.jobId);
+      jobs.push(job);
+      if (jobs.length >= limit) break;
+    }
+    return { jobs };
+  }
+
+  function lnJobFindDescriptionEl() {
+    for (const sel of LN_JOB_DESCRIPTION_SELECTORS) {
+      const el = document.querySelector(sel);
+      if (el && lnJobClean(el.textContent)) return el;
+    }
+    return lnJobFindDescriptionByHeading();
+  }
+
+  const LN_JOB_DESCRIPTION_HEADING_RE = /^(about the job|about this job|job description|o ofercie|opis oferty|opis stanowiska|informacje o ofercie)\b/i;
+  const LN_JOB_DESCRIPTION_MIN_EXTRA_CHARS = 200;
+
+  /** Fallback for obfuscated-class layouts: the smallest ancestor of the "About the job" heading that holds real body text. */
+  function lnJobFindDescriptionByHeading() {
+    const heading = Array.from(document.querySelectorAll('h1, h2, h3, h4, span, p'))
+      .find((el) => el.children.length === 0 && LN_JOB_DESCRIPTION_HEADING_RE.test(lnJobClean(el.textContent)));
+    if (!heading) return null;
+    const headingLen = lnJobClean(heading.textContent).length;
+    for (let node = heading.parentElement; node && node !== document.body; node = node.parentElement) {
+      if (lnJobClean(node.innerText).length > headingLen + LN_JOB_DESCRIPTION_MIN_EXTRA_CHARS) return node;
+    }
+    return null;
+  }
+
+  /** Compact DOM hints for a failed description lookup, so the next selector fix needs no manual inspection. */
+  function lnJobDescriptionDiagnostics() {
+    const hints = Array.from(document.querySelectorAll('[id*="description" i], [class*="description" i], [class*="job-details" i]'))
+      .slice(0, 8)
+      .map((el) => `${el.tagName.toLowerCase()}#${el.id}.${String(el.className).split(/\s+/).slice(0, 3).join('.')}(${lnJobClean(el.textContent).length})`);
+    const headings = Array.from(document.querySelectorAll('h1, h2, h3')).slice(0, 8).map((h) => lnJobClean(h.textContent).slice(0, 40));
+    return `candidates=[${hints.join(' | ')}] headings=[${headings.join(' | ')}] bodyLen=${document.body.innerText.length}`;
+  }
+
+  async function lnJobWaitForDescription() {
+    for (let waited = 0; waited < LN_JOB_DETAILS_WAIT_MS; waited += LN_JOB_DETAILS_POLL_MS) {
+      const el = lnJobFindDescriptionEl();
+      if (el) return el;
+      // A small scroll nudges LinkedIn to hydrate the job block.
+      if (waited === LN_JOB_DETAILS_POLL_MS * 3) window.scrollBy(0, 300);
+      await lnJobSleep(LN_JOB_DETAILS_POLL_MS);
+    }
+    return null;
+  }
+
+  async function lnJobExpandDescription() {
+    const specific = document.querySelector('.jobs-description__footer-button, button.show-more-less-html__button--more, [data-tracking-control-name="public_jobs_show-more-html-btn"]');
+    const showMoreRe = /show more|pokaż więcej/i;
+    const generic = Array.from(document.querySelectorAll('button'))
+      .filter((b) => showMoreRe.test(b.getAttribute('aria-label') || '') || showMoreRe.test(b.textContent || ''))
+      .find((b) => b.closest('.jobs-description, .jobs-description__container, .description__text, .show-more-less-html'));
+    const btn = specific || generic;
+    if (btn) {
+      btn.click();
+      await lnJobSleep(LN_JOB_SHOW_MORE_WAIT_MS);
+    }
+  }
+
+  function lnJobCriteria() {
+    const criteria = { seniorityLevel: '', employmentType: '', jobFunction: '', industries: '' };
+    const byHeader = {
+      'seniority level': 'seniorityLevel', 'employment type': 'employmentType', 'job function': 'jobFunction', industries: 'industries'
+    };
+    for (const li of document.querySelectorAll('.description__job-criteria-list li, .description__job-criteria-item')) {
+      const header = li.querySelector('.description__job-criteria-subheader, h3');
+      const value = li.querySelector('.description__job-criteria-text, span');
+      const key = byHeader[lnJobClean(header && header.textContent).toLowerCase()];
+      const text = lnJobClean(value && value.textContent);
+      if (key && text) criteria[key] = text;
+    }
+    // Logged-in layout: free-text insight pills such as "Hybrid · Full-time · Mid-Senior level".
+    const insightText = Array.from(document.querySelectorAll('.job-details-jobs-unified-top-card__job-insight, .job-details-fit-level-preferences button'))
+      .map((el) => el.innerText).join('\n');
+    for (const token of insightText.split(/[\n·]/).map(lnJobClean).filter(Boolean)) {
+      if (/level|director|executive|associate|entry/i.test(token)) {
+        if (!criteria.seniorityLevel) criteria.seniorityLevel = token;
+      } else if (/full-time|part-time|contract|temporary|internship|volunteer/i.test(token)) {
+        if (!criteria.employmentType) criteria.employmentType = token;
+      }
+    }
+    return criteria;
+  }
+
+  function lnJobTopCardText() {
+    const el = document.querySelector('.job-details-jobs-unified-top-card__primary-description-container, .jobs-unified-top-card__primary-description, .top-card-layout__entity-info, .jobs-details__main-content');
+    return el ? el.innerText : '';
+  }
+
+  function lnJobApplicantCount() {
+    const dedicated = document.querySelector('.num-applicants__caption, .jobs-unified-top-card__applicant-count, .job-details-jobs-unified-top-card__applicant-count');
+    const haystack = (dedicated ? dedicated.innerText + '\n' : '') + lnJobTopCardText();
+    const m = haystack.match(/(?:over\s+)?\d[\d,.]*\s+(?:applicants?|people clicked apply)/i);
+    return m ? lnJobClean(m[0]) : '';
+  }
+
+  function lnJobRecruiter() {
+    const anchor = document.querySelector('.hirer-card__hirer-information, .jobs-poster__name, .message-the-recruiter');
+    if (!anchor) return null;
+    const root = anchor.closest('.hirer-card__container, .jobs-poster, section, .jobs-module, .jobs-search__job-details') || anchor.parentElement || anchor;
+    const link = root.querySelector('a[href*="/in/"]');
+    const name = lnJobFirstText(root, ['.jobs-poster__name strong', '.jobs-poster__name', '.hirer-card__hirer-information a strong', '.hirer-card__hirer-information a'])
+      || lnJobClean(link && link.textContent);
+    if (!name) return null;
+    return {
+      name,
+      title: lnJobFirstText(root, ['.hirer-card__hirer-job-title', '.jobs-poster__headline', '.hirer-card__hirer-information .text-body-small']),
+      profileUrl: link ? lnJobStripQuery(link.href) : ''
+    };
+  }
+
+  function lnJobTopCardFields() {
+    let title = lnJobFirstText(document, ['h1.top-card-layout__title', 'h1.jobs-unified-top-card__job-title', '.job-details-jobs-unified-top-card__job-title h1', '.job-details-jobs-unified-top-card__job-title', '.jobs-search__job-details h1', '.jobs-details__main-content h1', '.top-card-layout__title', 'h1']);
+    if (!title && document.title) {
+      // Fallback: "Title | Company | LinkedIn" page title.
+      const raw = document.title.split(/[|\-–]/)[0].trim();
+      if (raw && !/search|linkedin/i.test(raw)) title = raw;
+    }
+    const company = lnJobFirstText(document, ['a.topcard__org-name-link', '.job-details-jobs-unified-top-card__company-name a', '.job-details-jobs-unified-top-card__company-name', '.jobs-search__job-details a[href*="/company/"]', '.jobs-unified-top-card__company-name', 'a[href*="/company/"]']);
+    // Primary description reads "Company · Location · Posted · N applicants".
+    const segments = lnJobTopCardText().split(/[·\n]/).map(lnJobClean).filter(Boolean);
+    const location = lnJobFirstText(document, ['.topcard__flavor--bullet', '.job-details-jobs-unified-top-card__primary-description-container .tvm__text', '.job-details-jobs-unified-top-card__primary-description-container']) || (segments.length > 1 ? segments[1] : '');
+    return { title, company, location: lnJobStripWorkplace(location) };
+  }
+
+  async function scrapeLinkedInJobDetails() {
+    const errors = [];
+    // Each section is extracted independently so one failing parser never drops the others.
+    const safe = (label, fn, fallback) => {
+      try { return fn(); } catch (e) { errors.push(`${label}: ${e.message}`); return fallback; }
+    };
+    const details = {};
+    if (await lnJobWaitForDescription()) {
+      await safe('expand', () => lnJobExpandDescription(), undefined);
+      const descriptionEl = safe('description', () => lnJobFindDescriptionEl(), null);
+      if (descriptionEl) {
+        details.descriptionHtml = safe('descriptionHtml', () => descriptionEl.innerHTML, '');
+        details.descriptionText = safe('descriptionText', () => descriptionEl.innerText.trim(), '');
+      }
+    } else {
+      errors.push(`description container not found (timed out) at URL: ${location.href}, title: ${document.title}, ${lnJobDescriptionDiagnostics()}`);
+    }
+    Object.assign(details, safe('topCard', () => lnJobTopCardFields(), {}));
+    Object.assign(details, safe('criteria', () => lnJobCriteria(), {}));
+    details.applicantCount = safe('applicantCount', () => lnJobApplicantCount(), null);
+    details.isEasyApply = safe('easyApply', () => {
+      const applyBtn = document.querySelector('.jobs-apply-button, .jobs-s-apply button');
+      return !!applyBtn && /easy apply/i.test(applyBtn.innerText + ' ' + (applyBtn.getAttribute('aria-label') || ''));
+    }, false);
+    details.recruiter = safe('recruiter', () => lnJobRecruiter(), null);
+    return errors.length ? { details, error: errors.join('; ') } : { details };
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'AWAIT_HUMAN_TAKEOVER') {
       if (applyFlowOriginalTitle == null) {
@@ -1448,6 +2098,22 @@
       sendResponse({ links: links.slice(0, 50), svgs: svgs.slice(0, 30), docs: docs.slice(0, 50) });
       return;
     }
+    if (msg.type === 'SCRAPE_LINKEDIN_JOB_SEARCH') {
+      scrapeLinkedInJobSearch(msg.maxResults).then(sendResponse).catch((e) => sendResponse({ jobs: [], error: e.message }));
+      return true; // async - keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'SCRAPE_LINKEDIN_POST_SEARCH') {
+      scrapeLinkedInPostSearch(msg.maxResults).then(sendResponse).catch((e) => sendResponse({ posts: [], error: e.message }));
+      return true; // async - keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'SCRAPE_LINKEDIN_POST_DETAILS') {
+      scrapeLinkedInPostDetails(msg.urn, msg.maxComments).then(sendResponse).catch((e) => sendResponse({ post: {}, error: e.message }));
+      return true; // async - keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'SCRAPE_LINKEDIN_JOB_DETAILS') {
+      scrapeLinkedInJobDetails().then(sendResponse).catch((e) => sendResponse({ details: {}, error: e.message }));
+      return true; // async - keep the message channel open for the sendResponse above
+    }
     if (msg.type === 'SCRAPE_LINKEDIN_CHAT') {
       sendResponse({ messages: scrapeLinkedInChat(), name: activeLinkedInConversationName() });
       return;
@@ -1462,6 +2128,21 @@
     }
     if (msg.type === 'DEBUG_SCRAPE_LINKEDIN_CHAT') {
       sendResponse(debugScrapeLinkedInChat());
+      return;
+    }
+    if (msg.type === 'CLICK_PROFILE_MESSAGE') {
+      const btns = Array.from(document.querySelectorAll('button, a'));
+      const msgBtn = btns.find((b) => {
+        const txt = (b.textContent || '').trim().toLowerCase();
+        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+        return (txt === 'message' || aria.includes('message') || aria.includes('wiadomość')) && !txt.includes('more');
+      });
+      if (msgBtn) {
+        msgBtn.click();
+        sendResponse({ ok: true, clicked: true, text: msgBtn.textContent.trim() });
+      } else {
+        sendResponse({ ok: false, error: 'Message button not found on page' });
+      }
       return;
     }
     if (msg.type === 'DEBUG_FIND_SEND_BUTTON') {
@@ -1633,7 +2314,14 @@
       if (!/\/messaging\//.test(location.pathname)) return;
       clearTimeout(mutationDebounce);
       mutationDebounce = setTimeout(() => {
-        chrome.runtime.sendMessage({ type: 'LINKEDIN_THREAD_MUTATED' }).catch(() => {});
+        // After an extension reload this orphaned script's chrome.runtime is dead: sendMessage throws
+        // synchronously ("Extension context invalidated"), so .catch alone is not enough. Stop observing.
+        if (!chrome.runtime?.id) { messageObserver.disconnect(); return; }
+        try {
+          chrome.runtime.sendMessage({ type: 'LINKEDIN_THREAD_MUTATED' }).catch(() => {});
+        } catch (_) {
+          messageObserver.disconnect();
+        }
       }, 800);
     }
     const messageObserver = new MutationObserver((mutations) => {

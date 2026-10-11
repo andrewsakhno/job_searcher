@@ -28,6 +28,8 @@ public class VacancyDto {
     private String cvMatchVectorComputedAt;
     private Boolean marked;
     private String markedAt;
+    private Boolean recommended;
+    private Long id;
 
     public VacancyDto() {}
 
@@ -81,4 +83,8 @@ public class VacancyDto {
     public void setMarked(Boolean marked) { this.marked = marked; }
     public String getMarkedAt() { return markedAt; }
     public void setMarkedAt(String markedAt) { this.markedAt = markedAt; }
+    public Long getId() { return id; }
+    public void setId(Long id) { this.id = id; }
+    public Boolean getRecommended() { return recommended; }
+    public void setRecommended(Boolean recommended) { this.recommended = recommended; }
 }

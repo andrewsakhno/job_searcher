@@ -44,8 +44,11 @@ ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 COPY retrain-scripts/requirements.txt /app/retrain-scripts/requirements.txt
 # The BuildKit cache mount persists successfully-downloaded wheels across build attempts/reruns —
 # --no-cache-dir is dropped so a wheel fetched on a retried attempt isn't re-downloaded next build.
+# pip is upgraded first: jammy's pip 22.0.2 crashes with "assert len(weights) == expected_node_count"
+# in its resolver on the current transitive dependency graph (httpcore2 etc.).
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip3 install -v --timeout 120 --retries 10 --index-url ${TORCH_INDEX_URL} --extra-index-url https://pypi.org/simple torch \
+    pip3 install --timeout 120 --retries 10 --upgrade pip \
+    && pip3 install -v --timeout 120 --retries 10 --index-url ${TORCH_INDEX_URL} --extra-index-url https://pypi.org/simple torch \
     && pip3 install -v --timeout 120 --retries 10 -r /app/retrain-scripts/requirements.txt
 
 COPY --from=build /tmp/job-searcher.jar app.jar

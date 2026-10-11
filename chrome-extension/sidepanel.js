@@ -329,199 +329,15 @@ async function pollDebugCommand() {
 
 setInterval(pollDebugCommand, 2000);
 
-// ---- MCP chat-control bridge ------------------------------------------------------------------------
-// Durable, push-delivered counterpart to the debug bridge above (com.jobsearcher.service.ChatControlBridgeService)
-// — backs the chat_send_message MCP tool so an external MCP client (e.g. Antigravity, Claude Desktop) can
-// drive a LinkedIn conversation without this app's own LLM ever being called for that text. Delivered over
-// Server-Sent Events instead of 2s polling, so a command lands the instant it's dispatched; GET
-// .../chat-control/pending is a one-time catch-up for anything dispatched while this exact panel wasn't
-// connected yet (just opened, briefly reconnecting, ...) — the backend persists every command instead of
-// holding it only in memory, so nothing dispatched while disconnected is silently lost.
-
-/** Local copy of background.js's own helper — separate unbundled scripts, no shared import, same "kept as a literal copy" precedent as this file's FlowState mirror above. */
-function linkedinThreadIdFromUrlForChatControl(url) {
-  try {
-    const match = new URL(url).pathname.match(/\/messaging\/thread\/([^/]+)/);
-    return match ? match[1] : null;
-  } catch (e) {
-    return null;
-  }
-}
-
-/** Same "already-open tab matched by its own URL, no click-through" idiom background.js#trySendManagedLinkedinReply uses — chat_send_message requires the candidate to already have this exact thread open, it never navigates a tab itself. */
-async function findLinkedinMessagingTabByThreadId(threadId) {
-  const tabs = await chrome.tabs.query({ url: 'https://www.linkedin.com/messaging/*' });
-  return tabs.find((t) => linkedinThreadIdFromUrlForChatControl(t.url) === threadId) || null;
-}
-
-/** Any tab already sitting on the LinkedIn messaging inbox — used by LIST_UNREAD/OPEN_CONVERSATION, which (unlike SEND_MESSAGE) don't yet know a real threadId to match on: LIST_UNREAD is the discovery step, OPEN_CONVERSATION's own `id` is the inbox list-item id, not a thread id, until after the click-through resolves the tab's URL. */
-async function findAnyLinkedinMessagingTab() {
-  const [tab] = await chrome.tabs.query({ url: 'https://www.linkedin.com/messaging/*' });
-  return tab || null;
-}
-
-/** Local copy of the apply-flow bridge's own tab-load-wait helper (waitForApplyFlowTabLoad below) — separate unbundled scripts, no shared import, same "kept as a literal copy" precedent as linkedinThreadIdFromUrlForChatControl above. */
-function waitForChatControlTabLoad(tabId, timeoutMs = 20000) {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = () => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(listener); resolve(); } };
-    const timer = setTimeout(finish, timeoutMs);
-    function listener(id, changeInfo) {
-      if (id === tabId && changeInfo.status === 'complete') { clearTimeout(timer); finish(); }
-    }
-    chrome.tabs.onUpdated.addListener(listener);
-  });
-}
-
-/**
- * Ensures a tab is open on this exact thread, navigating to it directly when none is — chat_send_message
- * used to require the candidate to already have the thread open and fail immediately with "no open
- * LinkedIn messaging tab for this thread" otherwise. Reuses an existing messaging tab (chrome.tabs.update,
- * avoids piling up tabs on repeated calls) if one is open on ANY thread, or opens a brand-new one only
- * when no messaging tab exists at all. Returns `{tab, ready}` — `ready` is false if the tab never finished
- * loading or its compose box never appeared (LinkedIn SSO/captcha interstitial, network blip, ...), which
- * the caller reports back as a real error rather than trying to send into a not-yet-loaded page.
- */
-async function ensureLinkedinThreadTab(threadId) {
-  const existing = await findLinkedinMessagingTabByThreadId(threadId);
-  if (existing) return { tab: existing, ready: true };
-  const targetUrl = `https://www.linkedin.com/messaging/thread/${encodeURIComponent(threadId)}/`;
-  const anyMessagingTab = await findAnyLinkedinMessagingTab();
-  const tab = anyMessagingTab
-    ? await chrome.tabs.update(anyMessagingTab.id, { url: targetUrl, active: true })
-    : await chrome.tabs.create({ url: targetUrl, active: true });
-  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
-  await waitForChatControlTabLoad(tab.id);
-  const res = await chrome.tabs.sendMessage(tab.id, { type: 'WAIT_LINKEDIN_COMPOSE_READY', timeoutMs: 15000 }, { frameId: 0 }).catch(() => null);
-  return { tab, ready: !!res?.ready };
-}
-
-/** SEND_MESSAGE's counterpart for LIST_UNREAD/LIST_ALL/OPEN_CONVERSATION: opens the bare messaging inbox when no LinkedIn messaging tab is open at all, instead of failing immediately — these three don't yet know a real threadId (see findAnyLinkedinMessagingTab's own doc), so there's nothing more specific to navigate to than the inbox itself. */
-async function ensureAnyLinkedinMessagingTab() {
-  const existing = await findAnyLinkedinMessagingTab();
-  if (existing) return existing;
-  const tab = await chrome.tabs.create({ url: 'https://www.linkedin.com/messaging/', active: true });
-  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
-  await waitForChatControlTabLoad(tab.id);
-  const res = await chrome.tabs.sendMessage(tab.id, { type: 'WAIT_LINKEDIN_INBOX_READY', timeoutMs: 15000 }, { frameId: 0 }).catch(() => null);
-  return res?.ready ? tab : null;
-}
-
-async function executeChatControlCommand(command) {
-  let result;
-  try {
-    const claimRes = await fetch(`${API_BASE}/api/extension/chat-control/claim/${encodeURIComponent(command.id)}`, { method: 'POST' });
-    if (claimRes.status === 409) return; // another open side panel window already claimed this one
-    if (!claimRes.ok) return;
-    if (command.type === 'SEND_MESSAGE') {
-      const { tab, ready } = await ensureLinkedinThreadTab(command.threadId);
-      if (!tab) {
-        result = { sent: false, error: 'could not open a LinkedIn messaging tab' };
-      } else if (!ready) {
-        result = { sent: false, error: 'opened the thread but its compose box never became ready (LinkedIn login/captcha interstitial?)' };
-      } else {
-        result = await chrome.tabs.sendMessage(tab.id, {
-          type: 'INSERT_AND_SEND_LINKEDIN_REPLY',
-          text: command.payload?.text,
-          attachments: command.payload?.attachments
-        }, { frameId: 0 });
-      }
-    } else if (command.type === 'SET_MODE') {
-      // Both the UI-visible radio (applyAgentMode — the "external" half the candidate can see) and
-      // background.js's own drafting gate (applyExternalAutoMode — the "internal" half) flip together,
-      // so 'auto mode under MCP control' means exactly what the side panel shows, not a hidden mismatch.
-      await applyAgentMode(command.payload?.agentMode || 'auto');
-      await applyExternalAutoMode(!!command.payload?.externalAuto);
-      result = { agentMode: currentAgentMode, externalAuto: !!command.payload?.externalAuto };
-    } else if (command.type === 'LIST_UNREAD') {
-      const tab = await ensureAnyLinkedinMessagingTab();
-      if (!tab) {
-        result = { error: 'could not open a LinkedIn messaging tab' };
-      } else {
-        const res = await chrome.tabs.sendMessage(tab.id, { type: 'CHECK_LINKEDIN_MESSAGES' }, { frameId: 0 });
-        result = { conversations: res?.conversations || [] };
-      }
-    } else if (command.type === 'LIST_ALL') {
-      // Discovery path for a conversation the candidate already read (so it was never unread) but never
-      // Start-clicked into the managed list — LIST_UNREAD's own CHECK_LINKEDIN_MESSAGES scan can't see
-      // it, since it filters to unread rows only.
-      const tab = await ensureAnyLinkedinMessagingTab();
-      if (!tab) {
-        result = { error: 'could not open a LinkedIn messaging tab' };
-      } else {
-        const res = await chrome.tabs.sendMessage(tab.id, { type: 'LIST_ALL_LINKEDIN_CONVERSATIONS' }, { frameId: 0 });
-        result = { conversations: res?.conversations || [] };
-      }
-    } else if (command.type === 'OPEN_CONVERSATION') {
-      const tab = await ensureAnyLinkedinMessagingTab();
-      const { id, folder, name } = command.payload || {};
-      if (!tab) {
-        result = { error: 'could not open a LinkedIn messaging tab' };
-      } else if (!id) {
-        result = { error: 'payload.id is required (from LIST_UNREAD)' };
-      } else {
-        // Same "switch persona, scrape the real thread" step runLinkedinCheck/checkManagedContinuation
-        // already use — grounds the external model in the actual transcript, not just the inbox snippet.
-        const openRes = await chrome.tabs.sendMessage(tab.id, { type: 'OPEN_LINKEDIN_CONVERSATION', id, folder, name }, { frameId: 0 });
-        const messages = openRes?.messages || [];
-        const openedTab = await chrome.tabs.get(tab.id).catch(() => null);
-        const threadId = linkedinThreadId(openedTab?.url || '');
-        if (threadId && messages.length) {
-          // Logged and marked managed right away so chat_list_conversations/chat_read_conversation can
-          // see this thread immediately — an external client shouldn't need a candidate's own Start click
-          // just because it discovered the thread itself via LIST_UNREAD instead.
-          postLinkedinChatHistory(threadId, messages);
-          await markLinkedinContactManaged(threadId, openedTab?.url || '', name || '');
-        }
-        result = { threadId, name: name || '', messages };
-      }
-    } else {
-      result = { error: `unknown chat-control command type: ${command.type}` };
-    }
-  } catch (e) {
-    result = { error: e.message };
-  }
-  try {
-    await fetch(`${API_BASE}/api/extension/chat-control/result/${encodeURIComponent(command.id)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(result || {})
-    });
-  } catch (e) {
-    // best-effort — if this fails, the MCP tool call just times out with "no response" rather than hanging forever
-  }
-}
-
-let chatControlEventSource = null;
-
-/** Opened once per panel lifetime (same scope as sidepanelPort above) — EventSource auto-reconnects on its own on a drop, and onopen re-runs the catch-up fetch every time, including on that first reconnect. */
-function connectChatControlStream() {
-  if (chatControlEventSource) return;
-  chatControlEventSource = new EventSource(`${API_BASE}/api/extension/chat-control/stream`);
-  chatControlEventSource.addEventListener('command', (evt) => {
-    try {
-      executeChatControlCommand(JSON.parse(evt.data));
-    } catch (e) { /* malformed event — ignore */ }
-  });
-  chatControlEventSource.onopen = () => {
-    fetch(`${API_BASE}/api/extension/chat-control/pending`)
-      .then((res) => (res.ok ? res.json() : []))
-      .then((commands) => commands.forEach(executeChatControlCommand))
-      .catch(() => {});
-  };
-}
-
-connectChatControlStream();
-
 // ---- MCP apply-flow bridge --------------------------------------------------------------------------
-// Structural twin of the chat-control bridge above (com.jobsearcher.service.ApplyFlowBridgeService) —
+// Structural twin of the chat-control bridge (now in background.js) (com.jobsearcher.service.ApplyFlowBridgeService) —
 // backs the apply_flow_* MCP tools so an external model can record/replay a "fill out this application"
 // step sequence on a vacancy's own apply page. Routed by tabId rather than a LinkedIn threadId:
 // OPEN_VACANCY has no tab yet (this file creates one and reports its id back); every other command
 // already carries the tabId a prior OPEN_VACANCY returned, so — unlike chat-control's SEND_MESSAGE —
 // there's no need to search open tabs for a URL match.
 
-/** Local copies of background.js's own generic tab-load-wait/retry-send helpers (waitForFacebookTabLoad/sendTabMessageWithRetry) — separate unbundled scripts, no shared import, same "kept as a literal copy" precedent as linkedinThreadIdFromUrlForChatControl above. */
+/** Local copies of background.js's own generic tab-load-wait/retry-send helpers (waitForFacebookTabLoad/sendTabMessageWithRetry) — separate unbundled scripts, no shared import, same "kept as a literal copy" precedent as the rest of this file. */
 function waitForApplyFlowTabLoad(tabId, timeoutMs = 20000) {
   return new Promise((resolve) => {
     let done = false;
@@ -801,7 +617,7 @@ async function loadAgentMode() {
 
 /**
  * Shared body behind the radio group's own onchange handler below AND the MCP chat-control 'SET_MODE'
- * command (see executeChatControlCommand) — an external MCP client flips this same switch, so it must
+ * command (see background.js#executeChatControlCommand) — an external MCP client flips this same switch, so it must
  * go through the exact same storage-write + AGENT_MODE_UPDATED broadcast + countdown bookkeeping a
  * candidate's own click would, rather than a parallel path that could drift from it.
  */
@@ -845,7 +661,7 @@ agentModeRadios.forEach((radio) => {
 // drafting call sites (runLinkedinCheck's managed branch, checkManagedContinuation,
 // checkCurrentUserConversation) are unconditionally skipped for every thread, not just ones the
 // external client happened to touch in the last 15 minutes — chat history keeps being logged either
-// way. Set by the MCP 'linkedin_set_auto_mode' tool (see executeChatControlCommand's 'SET_MODE' case
+// way. Set by the MCP 'linkedin_set_auto_mode' tool (see background.js#executeChatControlCommand's 'SET_MODE' case
 // below) AND, since this app's own 'auto' radio option was redefined to mean the same thing, by
 // applyAgentMode/loadAgentMode above whenever the candidate picks (or the panel loads onto) 'auto' —
 // the banner in sidepanel.html is the only place this shows up, there's no separate checkbox for it.
@@ -864,6 +680,15 @@ async function applyExternalAutoMode(enabled) {
 }
 
 loadExternalAutoMode();
+
+// Mode flipped by the MCP chat-control SET_MODE command, executed in background.js (works with no panel
+// open) — background already persisted both flags, so this only refreshes this panel's own UI.
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === 'CHAT_CONTROL_MODE_CHANGED') {
+    applyAgentMode(msg.mode);
+    applyExternalAutoMode(!!msg.externalAuto);
+  }
+});
 
 loadAgentMode();
 
@@ -964,7 +789,7 @@ function isLinkedinConversationUrl(url) {
 function linkedinThreadId(url) {
   try {
     const match = new URL(url).pathname.match(/\/messaging\/thread\/([^/]+)/);
-    return match ? match[1] : null;
+    return match ? decodeURIComponent(match[1]) : null;
   } catch (e) {
     return null;
   }
@@ -1242,8 +1067,16 @@ let autoSendDeadline = null;
 let autoSendTabId = null;
 let autoSendThreadId = null;
 let autoSendReplyText = null;
+let autoSendDraftId = null;
+
+/** Tells the backend this LinkedinReadyDraft actually went out, mirroring background.js#reportLinkedinDraftSent — otherwise the row stays sent=false and piles up in Android. Best-effort. */
+function reportLinkedinDraftSent(draftId) {
+  if (!draftId) return;
+  fetch(`${API_BASE}/api/extension/linkedin-chat/ready-drafts/${draftId}/mark-sent`, { method: 'PATCH' }).catch(() => {});
+}
 
 function cancelAutoSendCountdown() {
+  autoSendDraftId = null;
   if (autoSendTimer) clearInterval(autoSendTimer);
   autoSendTimer = null;
   autoSendDeadline = null;
@@ -1279,9 +1112,12 @@ async function tickAutoSendCountdown() {
   }
   const tabId = autoSendTabId;
   const replyText = autoSendReplyText;
+  const draftId = autoSendDraftId;
   cancelAutoSendCountdown();
   const result = await chrome.tabs.sendMessage(tabId, { type: 'SEND_LINKEDIN_REPLY', text: replyText })
     .catch(() => ({ sent: false, alreadyAnswered: false }));
+  // Same resolution rule as background.js#processLinkedinAutoSend: sent, or the candidate already answered.
+  if (result?.sent || result?.alreadyAnswered) reportLinkedinDraftSent(draftId);
   agentStatus.textContent = result?.sent
     ? 'Reply sent'
     : result?.alreadyAnswered
@@ -1289,9 +1125,10 @@ async function tickAutoSendCountdown() {
       : 'Auto-send timer elapsed, but could not find the Send button — send it yourself';
 }
 
-function startAutoSendCountdown(tabId, threadId, replyText) {
+function startAutoSendCountdown(tabId, threadId, replyText, draftId) {
   cancelAutoSendCountdown();
   stopManagedAutoSendCountdown(); // this widget can only show one countdown at a time
+  autoSendDraftId = draftId ?? null;
   autoSendTabId = tabId;
   autoSendThreadId = threadId;
   autoSendReplyText = replyText;
@@ -1541,7 +1378,7 @@ async function applyLinkedinDraft(tabId, draft, threadId) {
   if (draft.confident && draft.reply) {
     const insertRes = await chrome.tabs.sendMessage(tabId, { type: 'INSERT_LINKEDIN_REPLY', text: draft.reply });
     if (insertRes?.ok && currentAgentMode !== 'manual') {
-      startAutoSendCountdown(tabId, threadId, draft.reply);
+      startAutoSendCountdown(tabId, threadId, draft.reply, draft.draftId);
       agentStatus.textContent = 'Reply drafted and inserted';
     } else {
       agentStatus.textContent = insertRes?.ok ? 'Reply drafted and inserted — review and hit Send yourself' : 'Drafted, but could not find the compose box';
@@ -1590,7 +1427,7 @@ agentProposedSubmitBtn.onclick = async () => {
     // The candidate supplied the content this time — always insert, don't loop back into "not confident".
     const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text: draft.reply }, { frameId: 0 });
     if (insertRes?.ok && currentAgentMode !== 'manual') {
-      startAutoSendCountdown(tab.id, agentPendingThreadId, draft.reply);
+      startAutoSendCountdown(tab.id, agentPendingThreadId, draft.reply, draft.draftId);
       agentStatus.textContent = 'Reply inserted';
     } else {
       agentStatus.textContent = insertRes?.ok ? 'Reply inserted — review and hit Send yourself' : 'Drafted, but could not find the compose box';

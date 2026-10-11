@@ -2,10 +2,14 @@ package com.jobsearcher.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jobsearcher.manager.ExternalLlmRequestManager;
 import com.jobsearcher.manager.LlmProcessingQueueManager;
 import com.jobsearcher.manager.JsPropertyManager;
+import com.jobsearcher.model.ExternalLlmOrigin;
 import com.jobsearcher.model.LlmProcessingQueueEntry;
 import com.jobsearcher.model.JsProperty;
+import com.jobsearcher.service.llm.ExternalLlmContext;
+import com.jobsearcher.service.llm.ExternalLlmDeferredException;
 import com.jobsearcher.service.llm.LLMAbstractEngine;
 import com.jobsearcher.service.llm.LlmProvider;
 import jakarta.annotation.PreDestroy;
@@ -177,6 +181,8 @@ public class RateLimiterService {
 
     private final JsPropertyManager jsPropertyManager;
     private final LlmProcessingQueueManager queueManager;
+    private final ExternalLlmPolicy externalLlmPolicy;
+    private final ExternalLlmRequestManager externalRequestManager;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Map<RequestType, RequestHandler> handlers = new ConcurrentHashMap<>();
     private final Map<String, CachedResult> resultCache = new ConcurrentHashMap<>();
@@ -190,9 +196,12 @@ public class RateLimiterService {
     private final Lane interactiveLane = new Lane("llm-processing-interactive-worker");
 
     public RateLimiterService(JsPropertyManager jsPropertyManager, LlmProcessingQueueManager queueManager,
+                               ExternalLlmPolicy externalLlmPolicy, ExternalLlmRequestManager externalRequestManager,
                                List<LLMAbstractEngine> llmEngines) {
         this.jsPropertyManager = jsPropertyManager;
         this.queueManager = queueManager;
+        this.externalLlmPolicy = externalLlmPolicy;
+        this.externalRequestManager = externalRequestManager;
         this.engines = new EnumMap<>(LlmProvider.class);
         llmEngines.forEach(engine -> engines.put(engine.getProviderId(), engine));
     }
@@ -323,8 +332,11 @@ public class RateLimiterService {
 
     private void runPersisted(String id, RequestType type, Map<String, String> payload) {
         RequestHandler handler = handlers.get(type);
+        Optional<ExternalLlmContext.Mode> externalMode = externalLlmPolicy.contextModeFor(type);
         try {
             if (handler == null) throw new IllegalStateException("No handler registered for " + type);
+            // The handler runs on this thread (see Lane#callWithQuotaBackoff), so the thread-local context reaches the engine.
+            externalMode.ifPresent(mode -> ExternalLlmContext.install(mode, List.of()));
             Map<String, Object> result = laneFor(type).callWithQuotaBackoff(() -> handler.handle(payload));
             // A handler may return normally yet signal "needs human input" via the sentinel key —
             // a third terminal outcome recorded as NEEDS_INPUT instead of DONE (queue row still removed).
@@ -332,12 +344,69 @@ public class RateLimiterService {
                     ? PersistedResult.needsInput(result)
                     : PersistedResult.done(result);
             resultCache.put(id, new CachedResult(persisted, System.currentTimeMillis()));
+        } catch (ExternalLlmDeferredException deferred) {
+            // Not cached: pollers keep seeing "still running" until an external model's result is applied.
+            boolean forced = externalMode.filter(m -> m == ExternalLlmContext.Mode.DEFER_ALWAYS).isPresent();
+            parkExternally(id, type, payload, deferred.getPrompt(),
+                    forced ? ExternalLlmOrigin.FORCED_MODE : ExternalLlmOrigin.AUTO_FALLBACK);
         } catch (Exception e) {
             log.warn("Persisted LLM request {} ({}) failed: {}", id, type, responseBodyOrMessage(e));
             resultCache.put(id, new CachedResult(PersistedResult.failed(e.getMessage()), System.currentTimeMillis()));
         } finally {
+            ExternalLlmContext.clear();
             queueManager.remove(id);
         }
+    }
+
+    /** Payload key carrying the original queue id, so an applied external result can be published under it for the original pollers. */
+    public static final String QUEUE_ID_KEY = "__queueId";
+
+    private void parkExternally(String id, RequestType type, Map<String, String> payload, String prompt, ExternalLlmOrigin origin) {
+        String jobId = payload.get("jobId");
+        if (jobId != null && externalRequestManager.existsActive(type.name(), jobId)) {
+            log.info("External LLM queue: {} for jobId={} already waiting; not parking a duplicate (id={})", type, jobId, id);
+            return;
+        }
+        try {
+            Map<String, String> stored = new HashMap<>(payload);
+            stored.put(QUEUE_ID_KEY, id);
+            externalRequestManager.create(type.name(), jobId, objectMapper.writeValueAsString(stored),
+                    ExternalLlmEnvelope.wrapPrompt(prompt), origin);
+            log.info("External LLM queue: parked {} id={} jobId={} origin={}", type, id, jobId, origin);
+        } catch (Exception e) {
+            log.warn("External LLM queue: failed to park {} id={}: {}", type, id, e.getMessage());
+            resultCache.put(id, new CachedResult(PersistedResult.failed("Could not park request for external model: " + e.getMessage()),
+                    System.currentTimeMillis()));
+        }
+    }
+
+    /**
+     * Re-runs a registered handler directly (no lane pacing, no provider call) with {@code responses}
+     * as the answers of its LLM calls, in call order. Throws {@link ExternalLlmDeferredException} when
+     * the handler needs a further answer — the caller parks that as the next step.
+     */
+    public Map<String, Object> replay(RequestType type, Map<String, String> payload, List<String> responses) throws Exception {
+        RequestHandler handler = handlers.get(type);
+        if (handler == null) throw new IllegalStateException("No handler registered for " + type);
+        ExternalLlmContext.install(ExternalLlmContext.Mode.REPLAY, responses);
+        try {
+            return handler.handle(payload);
+        } finally {
+            ExternalLlmContext.clear();
+        }
+    }
+
+    /** Publishes the outcome of an applied external result under the original queue id, where the original pollers look. */
+    public void publishExternalOutcome(String queueId, Map<String, Object> result) {
+        PersistedResult persisted = Boolean.TRUE.equals(result.get(NEEDS_INPUT_SENTINEL_KEY))
+                ? PersistedResult.needsInput(result)
+                : PersistedResult.done(result);
+        resultCache.put(queueId, new CachedResult(persisted, System.currentTimeMillis()));
+    }
+
+    /** Publishes a failure/refusal under the original queue id. */
+    public void publishExternalFailure(String queueId, String error) {
+        resultCache.put(queueId, new CachedResult(PersistedResult.failed(error), System.currentTimeMillis()));
     }
 
     private boolean isQuotaExceeded(Throwable e) {

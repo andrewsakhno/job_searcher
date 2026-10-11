@@ -15,8 +15,10 @@ import com.jobsearcher.android.db.dao.FacebookPostDao;
 import com.jobsearcher.android.db.dao.FilterEntryDao;
 import com.jobsearcher.android.db.dao.KnowledgeBankEntryDao;
 import com.jobsearcher.android.db.dao.LinkedinNotificationDao;
+import com.jobsearcher.android.db.dao.LinkedinPostDao;
 import com.jobsearcher.android.db.dao.NoteDao;
 import com.jobsearcher.android.db.dao.PendingKbInterviewDao;
+import com.jobsearcher.android.db.dao.SyncQueueDao;
 import com.jobsearcher.android.db.dao.VacancyDao;
 import com.jobsearcher.android.db.dao.VacancyPdfDao;
 import com.jobsearcher.android.db.entity.EmailMatchEntity;
@@ -25,14 +27,18 @@ import com.jobsearcher.android.db.entity.FacebookPostEntity;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.KnowledgeBankEntryEntity;
 import com.jobsearcher.android.db.entity.LinkedinNotificationEntity;
+import com.jobsearcher.android.db.entity.LinkedinPostEntity;
+import com.jobsearcher.android.db.entity.InboxRecordEntity;
 import com.jobsearcher.android.db.entity.NoteEntity;
+import com.jobsearcher.android.db.entity.OutboxRecordEntity;
 import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
+import com.jobsearcher.android.db.entity.ProcessedRecordEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.db.entity.VacancyPdfEntity;
 
 @Database(
-    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class, PendingKbInterviewEntity.class, LinkedinNotificationEntity.class, FacebookPostEntity.class, VacancyPdfEntity.class, FacebookGroupFilterEntity.class},
-    version = 26,
+    entities = {VacancyEntity.class, FilterEntryEntity.class, NoteEntity.class, EmailMatchEntity.class, KnowledgeBankEntryEntity.class, PendingKbInterviewEntity.class, LinkedinNotificationEntity.class, FacebookPostEntity.class, VacancyPdfEntity.class, FacebookGroupFilterEntity.class, OutboxRecordEntity.class, InboxRecordEntity.class, ProcessedRecordEntity.class, LinkedinPostEntity.class},
+    version = 30,
     exportSchema = false
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -356,6 +362,63 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    /** "Recommended" vacancy flag (MCP-set, clear-only on the device) — see VacancyEntity#recommended. */
+    static final Migration MIGRATION_26_27 = new Migration(26, 27) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE vacancies ADD COLUMN recommended INTEGER");
+            db.execSQL("ALTER TABLE vacancies ADD COLUMN pending_recommended_clear INTEGER");
+        }
+    };
+
+    /** Numeric webapp id shown on the vacancy pill — see VacancyEntity#serverId. */
+    static final Migration MIGRATION_27_28 = new Migration(27, 28) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE vacancies ADD COLUMN server_id INTEGER");
+        }
+    };
+
+    /** Outbox/inbox/processed-id tables for vacancies and Facebook posts — see com.jobsearcher.android.sync. */
+    static final Migration MIGRATION_28_29 = new Migration(28, 29) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS sync_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
+                + "uuid TEXT NOT NULL, entity TEXT, entity_key TEXT, kind TEXT, ts INTEGER NOT NULL, payload TEXT)");
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_sync_outbox_uuid ON sync_outbox (uuid)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_sync_outbox_entity_entity_key ON sync_outbox (entity, entity_key)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS sync_inbox (seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
+                + "uuid TEXT NOT NULL, entity TEXT, entity_key TEXT, kind TEXT, ts INTEGER NOT NULL, payload TEXT, "
+                + "attempts INTEGER NOT NULL)");
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_sync_inbox_uuid ON sync_inbox (uuid)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_sync_inbox_entity_entity_key ON sync_inbox (entity, entity_key)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS sync_processed (uuid TEXT NOT NULL, processed_at INTEGER NOT NULL, PRIMARY KEY(uuid))");
+        }
+    };
+
+    /** LinkedIn posts (with embedded comment tree) saved by an external model, synced as the "linkedin_post" entity. */
+    static final Migration MIGRATION_29_30 = new Migration(29, 30) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS linkedin_posts ("
+                + "id INTEGER PRIMARY KEY NOT NULL, "
+                + "external_id TEXT, "
+                + "search_keywords TEXT, "
+                + "author TEXT, "
+                + "author_url TEXT, "
+                + "author_headline TEXT, "
+                + "text TEXT, "
+                + "post_url TEXT, "
+                + "posted_at_text TEXT, "
+                + "reactions_count INTEGER, "
+                + "comments_count INTEGER, "
+                + "scraped_at TEXT, "
+                + "comments_json TEXT, "
+                + "pending_delete INTEGER NOT NULL DEFAULT 0)");
+        }
+    };
+
+    public abstract SyncQueueDao syncQueueDao();
     public abstract VacancyDao vacancyDao();
     public abstract VacancyPdfDao vacancyPdfDao();
     public abstract FilterEntryDao filterEntryDao();
@@ -366,6 +429,7 @@ public abstract class AppDatabase extends RoomDatabase {
     public abstract LinkedinNotificationDao linkedinNotificationDao();
     public abstract FacebookPostDao facebookPostDao();
     public abstract FacebookGroupFilterDao facebookGroupFilterDao();
+    public abstract LinkedinPostDao linkedinPostDao();
 
     public static AppDatabase get(Context context) {
         if (instance == null) {
@@ -375,7 +439,7 @@ public abstract class AppDatabase extends RoomDatabase {
                             context.getApplicationContext(),
                             AppDatabase.class,
                             "job_searcher.db")
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30)
                         .build();
                 }
             }

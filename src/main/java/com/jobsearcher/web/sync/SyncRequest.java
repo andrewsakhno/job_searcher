@@ -5,6 +5,11 @@ import java.util.List;
 
 public class SyncRequest {
     private String lastSyncAt;
+    /**
+     * Set by clients that move vacancies and Facebook posts through {@code POST /api/sync/exchange}
+     * (outbox/inbox): the server then leaves those entities out of this legacy response entirely.
+     */
+    private boolean outboxMode;
     private List<VacancyStatusUpdateDto> vacancyStatusUpdates = new ArrayList<>();
     private List<FilterEntryDto> filterAdds = new ArrayList<>();
     private List<FilterEntryDto> filterRemoves = new ArrayList<>();
@@ -12,6 +17,8 @@ public class SyncRequest {
     private List<Long> noteDeletes = new ArrayList<>();
     private List<MarkedUpdateDto> markedUpdates = new ArrayList<>();
     private List<String> acknowledgedVacancyJobIds = new ArrayList<>();
+    /** jobIds whose "recommended" flag was cleared on Android — monotonic (clear-only; only the MCP tool can set it). */
+    private List<String> recommendedClears = new ArrayList<>();
     /** Terminal outcomes of AI Assistant dialogues run locally on Android since the last sync. */
     private List<KnowledgeBankResolutionDto> knowledgeBankResolutions = new ArrayList<>();
     /** New "skill gap" captures queued offline from the CV-match Differences pills since the last sync. */
@@ -26,7 +33,14 @@ public class SyncRequest {
     private List<Long> facebookPostUseful = new ArrayList<>();
     /** How many days back to fetch, from the FB Groups tab's local "days" filter — null falls back to {@code SyncService#DEFAULT_FACEBOOK_POSTS_SYNC_DAYS}. */
     private Integer facebookPostsDays;
+    /** jobId → stamp of every CV PDF already in Android's file cache; the server sends only CVs whose stamp differs. */
+    private java.util.Map<String, Long> cachedCvStamps = new java.util.HashMap<>();
 
+    public java.util.Map<String, Long> getCachedCvStamps() { return cachedCvStamps; }
+    public void setCachedCvStamps(java.util.Map<String, Long> cachedCvStamps) { this.cachedCvStamps = cachedCvStamps; }
+
+    public boolean isOutboxMode() { return outboxMode; }
+    public void setOutboxMode(boolean outboxMode) { this.outboxMode = outboxMode; }
     public String getLastSyncAt() { return lastSyncAt; }
     public void setLastSyncAt(String lastSyncAt) { this.lastSyncAt = lastSyncAt; }
     public List<VacancyStatusUpdateDto> getVacancyStatusUpdates() { return vacancyStatusUpdates; }
@@ -43,6 +57,8 @@ public class SyncRequest {
     public void setMarkedUpdates(List<MarkedUpdateDto> markedUpdates) { this.markedUpdates = markedUpdates; }
     public List<String> getAcknowledgedVacancyJobIds() { return acknowledgedVacancyJobIds; }
     public void setAcknowledgedVacancyJobIds(List<String> acknowledgedVacancyJobIds) { this.acknowledgedVacancyJobIds = acknowledgedVacancyJobIds; }
+    public List<String> getRecommendedClears() { return recommendedClears; }
+    public void setRecommendedClears(List<String> recommendedClears) { this.recommendedClears = recommendedClears; }
     public List<KnowledgeBankResolutionDto> getKnowledgeBankResolutions() { return knowledgeBankResolutions; }
     public void setKnowledgeBankResolutions(List<KnowledgeBankResolutionDto> knowledgeBankResolutions) { this.knowledgeBankResolutions = knowledgeBankResolutions; }
     public List<KnowledgeBankInterviewDto> getKnowledgeBankInterviews() { return knowledgeBankInterviews; }

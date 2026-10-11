@@ -58,6 +58,11 @@
             android:documentLaunchMode="always"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Detail window for one saved LinkedIn post: post + comment tree, see LinkedinPostDetailActivity. -->
+        <activity
+            android:name=".ui.posts.LinkedinPostDetailActivity"
+            android:exported="false" />
+
         <!-- FCM push for LinkedIn ready-draft notifications — see FcmService. -->
         <service
             android:name=".notifications.FcmService"

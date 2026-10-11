@@ -5,6 +5,9 @@ import com.jobsearcher.manager.JsPropertyManager;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.PushNotificationService;
 import com.jobsearcher.service.SyncService;
+import com.jobsearcher.sync.SyncExchangeService;
+import com.jobsearcher.web.sync.ExchangeRequest;
+import com.jobsearcher.web.sync.ExchangeResponse;
 import com.jobsearcher.web.sync.FacebookPostDto;
 import com.jobsearcher.web.sync.FacebookPostsSyncRequest;
 import com.jobsearcher.web.sync.SyncRequest;
@@ -23,11 +26,14 @@ import java.util.Map;
 public class SyncController {
 
     private final SyncService syncService;
+    private final SyncExchangeService exchangeService;
     private final DeviceLogManager deviceLogManager;
     private final JsPropertyManager jsPropertyManager;
 
-    public SyncController(SyncService syncService, DeviceLogManager deviceLogManager, JsPropertyManager jsPropertyManager) {
+    public SyncController(SyncService syncService, SyncExchangeService exchangeService,
+                          DeviceLogManager deviceLogManager, JsPropertyManager jsPropertyManager) {
         this.syncService = syncService;
+        this.exchangeService = exchangeService;
         this.deviceLogManager = deviceLogManager;
         this.jsPropertyManager = jsPropertyManager;
     }
@@ -35,6 +41,16 @@ public class SyncController {
     @GetMapping("/ping")
     public Map<String, String> ping() {
         return Map.of("service", "job-searcher");
+    }
+
+    /**
+     * Outbox/inbox transport for vacancies and Facebook posts: stores the device's records (acking
+     * them), drops what the device acked, optionally answers a reconcile, and returns the next batch
+     * of server records. Applying received records happens later in {@code SyncInboxProcessor}.
+     */
+    @PostMapping("/exchange")
+    public ExchangeResponse exchange(@RequestBody ExchangeRequest request) {
+        return exchangeService.exchange(request);
     }
 
     @PostMapping

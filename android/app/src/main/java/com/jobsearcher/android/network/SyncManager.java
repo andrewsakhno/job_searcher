@@ -1,8 +1,25 @@
 package com.jobsearcher.android.network;
 
 import android.content.Context;
+import android.util.Base64;
 import android.util.Log;
 
+import com.jobsearcher.android.cache.CvFileCache;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.jobsearcher.android.db.dao.SyncQueueDao;
+import com.jobsearcher.android.db.entity.InboxRecordEntity;
+import com.jobsearcher.android.db.entity.OutboxRecordEntity;
+import com.jobsearcher.android.network.model.ExchangeRequest;
+import com.jobsearcher.android.network.model.ExchangeResponse;
+import com.jobsearcher.android.network.model.ReconcileDto;
+import com.jobsearcher.android.network.model.SyncRecordDto;
+import com.jobsearcher.android.sync.FacebookPostApplier;
+import com.jobsearcher.android.sync.LinkedinPostApplier;
+import com.jobsearcher.android.sync.InboxProcessor;
+import com.jobsearcher.android.sync.SyncClock;
+import com.jobsearcher.android.sync.VacancyApplier;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.EmailMatchEntity;
 import com.jobsearcher.android.db.entity.FacebookPostEntity;
@@ -13,19 +30,16 @@ import com.jobsearcher.android.db.entity.NoteEntity;
 import com.jobsearcher.android.db.entity.PendingKbInterviewEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
 import com.jobsearcher.android.network.model.EmailMatchDto;
-import com.jobsearcher.android.network.model.FacebookPostDto;
-import com.jobsearcher.android.network.model.FacebookPostsSyncRequest;
 import com.jobsearcher.android.network.model.FilterEntryDto;
+import com.jobsearcher.android.network.model.GeneratedCvDto;
 import com.jobsearcher.android.network.model.KnowledgeBankEntryDto;
 import com.jobsearcher.android.network.model.KnowledgeBankInterviewDto;
 import com.jobsearcher.android.network.model.KnowledgeBankResolutionDto;
 import com.jobsearcher.android.network.model.LinkedinReadyDraftDto;
-import com.jobsearcher.android.network.model.MarkedUpdateDto;
 import com.jobsearcher.android.network.model.NoteDto;
 import com.jobsearcher.android.network.model.SyncRequest;
 import com.jobsearcher.android.network.model.SyncResponse;
 import com.jobsearcher.android.network.model.VacancyDto;
-import com.jobsearcher.android.network.model.VacancyStatusUpdateDto;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.notifications.FcmService;
 import com.jobsearcher.android.notifications.NotificationHelper;
@@ -37,10 +51,15 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import okhttp3.OkHttpClient;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -51,6 +70,13 @@ import retrofit2.converter.gson.GsonConverterFactory;
 public class SyncManager {
 
     private static final String TAG = "SyncManager";
+
+    /** Upper bound on exchange round-trips per sync (300 server records each) so a runaway loop cannot spin forever. */
+    private static final int MAX_EXCHANGE_ROUNDS = 400;
+    /** SQLite caps bound variables per statement; IN (...) lists are chunked under it. */
+    private static final int SQL_IN_CHUNK = 500;
+    /** Caps one exchange request body; the rest of the outbox follows in the next round. */
+    private static final int OUTBOX_RECORDS_PER_ROUND = 300;
 
     public enum SyncStatus { IDLE, SCANNING, SYNCING, SUCCESS, ERROR_NO_WEBAPP, ERROR_SYNC_FAILED }
 
@@ -65,6 +91,7 @@ public class SyncManager {
     private final Context context;
     private final SyncPreferences prefs;
     private final SubnetScanner scanner;
+    private final CvFileCache cvFileCache;
     private final Executor executor = Executors.newSingleThreadExecutor();
     private SyncListener listener;
 
@@ -95,6 +122,7 @@ public class SyncManager {
         this.context = context.getApplicationContext();
         this.prefs = new SyncPreferences(context);
         this.scanner = new SubnetScanner(context);
+        this.cvFileCache = new CvFileCache(this.context);
     }
 
     public void setListener(SyncListener listener) {
@@ -111,18 +139,27 @@ public class SyncManager {
      * {@link SyncWorker} to drive the adaptive backoff.
      */
     public boolean syncNow() {
+        return syncNow(false);
+    }
+
+    /**
+     * Same as {@link #syncNow()}; {@code reconcileVacancies} additionally sends the vacancy
+     * reconcile (pull-to-refresh): the webapp answers with FULL records for vacancies the phone
+     * lacks or holds incompletely, and delete records for ones it no longer has.
+     */
+    public boolean syncNow(boolean reconcileVacancies) {
         if (!SYNC_IN_PROGRESS.compareAndSet(false, true)) {
             Log.d(TAG, "Sync already in progress on another SyncManager instance — skipping");
             return true;
         }
         try {
-            return doSyncNow();
+            return doSyncNow(reconcileVacancies);
         } finally {
             SYNC_IN_PROGRESS.set(false);
         }
     }
 
-    private boolean doSyncNow() {
+    private boolean doSyncNow(boolean reconcileVacancies) {
         notifyStatus(SyncStatus.SCANNING, localized().getString(R.string.sync_status_searching));
 
         String host = resolveHost();
@@ -147,18 +184,30 @@ public class SyncManager {
                 return false;
             }
 
-            applyResponse(response.body());
+            applyResponse(response.body(), request);
             registerFcmTokenIfNeeded(api);
             // The webapp applied this request's knowledgeBankInterviews in the same round-trip that
             // just succeeded, so it's now safe to drop exactly the rows that were sent.
             if (!pendingInterviewIdsInRequest.isEmpty()) {
                 AppDatabase.get(context).pendingKbInterviewDao().deleteByIds(pendingInterviewIdsInRequest);
             }
-            // Only now, after the vacancies delta above was durably applied, do we consider this
-            // response's jobIds confirmable — sent back as acknowledgedVacancyJobIds on the *next*
-            // request, so the webapp can safely mark them android_synced_at (see SyncService).
-            prefs.setPendingAckJobIds(extractJobIds(response.body().vacancies));
             prefs.setLastSyncAt(response.body().syncedAt);
+
+            // Vacancies and Facebook posts: move the outboxes, then let the inbox processor apply
+            // what arrived in the background. The first run after the upgrade seeds both entities.
+            Set<String> reconcile = new HashSet<>();
+            if (reconcileVacancies) reconcile.add(VacancyApplier.ENTITY);
+            // LinkedIn posts only appear when an external model saves them, so every sync asks for what is missing.
+            reconcile.add(LinkedinPostApplier.ENTITY);
+            if (!prefs.isOutboxReconciled()) {
+                reconcile.add(VacancyApplier.ENTITY);
+                reconcile.add(FacebookPostApplier.ENTITY);
+            }
+            if (!exchange(api, reconcile)) {
+                notifyStatus(SyncStatus.ERROR_SYNC_FAILED, localized().getString(R.string.sync_status_sync_error, "exchange failed"));
+                return false;
+            }
+            if (!prefs.isOutboxReconciled()) prefs.setOutboxReconciled(true);
             notifyStatus(SyncStatus.SUCCESS,
                     localized().getString(R.string.sync_status_synced_at, formatSyncedAt(response.body().syncedAt)));
             return true;
@@ -171,12 +220,11 @@ public class SyncManager {
     }
 
     /**
-     * FB Groups tab's pull-to-refresh: a scoped counterpart to {@link #syncNow()} that touches only
-     * {@code facebook_posts} — pushes pending swipe-deletions/hidden/useful status changes (the
-     * webapp applies these and, for hidden/useful, recalculates that post's relevance right there —
-     * see {@code SyncService#syncFacebookPosts}) and replaces the local mirror with a fresh snapshot,
-     * without running a full sync (which would also push/pull vacancies, notes, filters, etc.). Must
-     * not be called on the main thread. Returns {@code true} only if the round-trip succeeded.
+     * FB Groups tab's pull-to-refresh: a scoped counterpart to {@link #syncNow()} that only runs the
+     * outbox exchange with a Facebook-post reconcile (the phone's held post ids and "days" window),
+     * so it never touches the legacy-synced tables (notes, filters, ...) or vacancies. Pending hide/
+     * delete/useful changes ride in the outbox; the webapp answers with the posts the phone lacks and
+     * delete records for ones outside the window. Must not be called on the main thread.
      */
     public boolean syncFacebookPostsOnly() {
         notifyStatus(SyncStatus.SCANNING, localized().getString(R.string.sync_status_searching));
@@ -191,20 +239,12 @@ public class SyncManager {
         notifyStatus(SyncStatus.SYNCING, localized().getString(R.string.sync_status_syncing_with, host));
 
         try {
-            AppDatabase db = AppDatabase.get(context);
-            FacebookPostsSyncRequest request = new FacebookPostsSyncRequest();
-            request.deletions = db.facebookPostDao().findPendingDeleteIds();
-            request.hidden = db.facebookPostDao().findPendingHiddenIds();
-            request.useful = db.facebookPostDao().findPendingUsefulIds();
-            request.days = prefs.getFacebookPostsDaysFilter();
             SyncApiService api = buildApi(host);
-            Response<List<FacebookPostDto>> response = api.syncFacebookPosts(request).execute();
-            if (!response.isSuccessful() || response.body() == null) {
-                notifyStatus(SyncStatus.ERROR_SYNC_FAILED,
-                        localized().getString(R.string.sync_status_sync_failed_http, response.code()));
+            // The Posts tab hosts both sources, so its pull-to-refresh reconciles Facebook and LinkedIn posts together.
+            if (!exchange(api, new HashSet<>(Arrays.asList(FacebookPostApplier.ENTITY, LinkedinPostApplier.ENTITY)))) {
+                notifyStatus(SyncStatus.ERROR_SYNC_FAILED, localized().getString(R.string.sync_status_sync_error, "exchange failed"));
                 return false;
             }
-            applyFacebookPosts(db, response.body());
             notifyStatus(SyncStatus.SUCCESS,
                     localized().getString(R.string.sync_status_synced_at, formatSyncedAt(
                             LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME))));
@@ -213,6 +253,126 @@ public class SyncManager {
             Log.e(TAG, "FB posts sync error", e);
             notifyStatus(SyncStatus.ERROR_SYNC_FAILED, localized().getString(R.string.sync_status_sync_error, e.getMessage()));
             return false;
+        }
+    }
+
+    /**
+     * Moves records between the two outboxes: sends the local outbox (plus a reconcile for
+     * {@code reconcileEntities} on the first round), stores what the webapp sends into the inbox and
+     * acks it on the next round, and keeps going while the webapp has more. The inbox is then drained
+     * by {@link InboxProcessor} on a background thread - applying never blocks the exchange.
+     */
+    private boolean exchange(SyncApiService api, Set<String> reconcileEntities) throws java.io.IOException {
+        AppDatabase db = AppDatabase.get(context);
+        SyncQueueDao queue = db.syncQueueDao();
+        List<String> toAck = new ArrayList<>();
+        for (int round = 0; round < MAX_EXCHANGE_ROUNDS; round++) {
+            ExchangeRequest req = new ExchangeRequest();
+            req.ackedUuids = toAck;
+            List<OutboxRecordEntity> outbox = queue.allOutbox();
+            int sending = Math.min(outbox.size(), OUTBOX_RECORDS_PER_ROUND);
+            for (int i = 0; i < sending; i++) req.records.add(toRecordDto(outbox.get(i)));
+            boolean outboxRemains = outbox.size() > sending;
+            if (round == 0) req.reconcile = buildReconcile(db, reconcileEntities);
+
+            long startedAt = System.currentTimeMillis();
+            Response<ExchangeResponse> response = api.exchange(req).execute();
+            if (!response.isSuccessful() || response.body() == null) return false;
+            ExchangeResponse body = response.body();
+
+            SyncClock.update(prefs, body.serverTime, startedAt);
+            if (body.acceptedUuids != null) {
+                for (int i = 0; i < body.acceptedUuids.size(); i += SQL_IN_CHUNK) {
+                    queue.deleteOutboxByUuids(body.acceptedUuids.subList(i, Math.min(body.acceptedUuids.size(), i + SQL_IN_CHUNK)));
+                }
+            }
+            toAck = storeInInbox(db, body.records);
+            InboxProcessor.requestDrain(context, this::onVacanciesCreated);
+
+            // Done once the webapp has nothing more and our last acks have been delivered.
+            if (!body.hasMore && toAck.isEmpty() && !outboxRemains) return true;
+        }
+        return true;
+    }
+
+    /** Stores received records in the inbox (a duplicate uuid is ignored) and returns every received uuid for acking. */
+    private List<String> storeInInbox(AppDatabase db, List<SyncRecordDto> records) {
+        List<String> uuids = new ArrayList<>();
+        if (records == null || records.isEmpty()) return uuids;
+        SyncQueueDao queue = db.syncQueueDao();
+        Set<String> alreadyProcessed = new HashSet<>();
+        List<String> all = new ArrayList<>();
+        for (SyncRecordDto r : records) if (r.uuid != null) all.add(r.uuid);
+        for (int i = 0; i < all.size(); i += SQL_IN_CHUNK) {
+            alreadyProcessed.addAll(queue.processedAmong(all.subList(i, Math.min(all.size(), i + SQL_IN_CHUNK))));
+        }
+        db.runInTransaction(() -> {
+            for (SyncRecordDto r : records) {
+                if (r.uuid == null) continue;
+                uuids.add(r.uuid);
+                if (alreadyProcessed.contains(r.uuid)) continue;
+                InboxRecordEntity e = new InboxRecordEntity();
+                e.uuid = r.uuid;
+                e.entity = r.entity;
+                e.entityKey = r.key;
+                e.kind = r.kind;
+                e.ts = r.ts;
+                e.payload = r.fields != null ? r.fields.toString() : "{}";
+                queue.insertInbox(e);
+            }
+        });
+        return uuids;
+    }
+
+    private static SyncRecordDto toRecordDto(OutboxRecordEntity o) {
+        SyncRecordDto dto = new SyncRecordDto();
+        dto.uuid = o.uuid;
+        dto.entity = o.entity;
+        dto.key = o.entityKey;
+        dto.kind = o.kind;
+        dto.ts = o.ts;
+        dto.fields = o.payload != null ? JsonParser.parseString(o.payload).getAsJsonObject() : new JsonObject();
+        return dto;
+    }
+
+    private List<ReconcileDto> buildReconcile(AppDatabase db, Set<String> entities) {
+        List<ReconcileDto> out = new ArrayList<>();
+        if (entities.contains(VacancyApplier.ENTITY)) {
+            ReconcileDto r = new ReconcileDto();
+            r.entity = VacancyApplier.ENTITY;
+            r.haveKeys = db.vacancyDao().jobIdsWithServerId();
+            r.staleKeys = db.vacancyDao().jobIdsWithoutServerId();
+            out.add(r);
+        }
+        if (entities.contains(FacebookPostApplier.ENTITY)) {
+            ReconcileDto r = new ReconcileDto();
+            r.entity = FacebookPostApplier.ENTITY;
+            for (Long id : db.facebookPostDao().allIds()) r.haveKeys.add(String.valueOf(id));
+            r.params.put("days", String.valueOf(prefs.getFacebookPostsDaysFilter()));
+            out.add(r);
+        }
+        if (entities.contains(LinkedinPostApplier.ENTITY)) {
+            ReconcileDto r = new ReconcileDto();
+            r.entity = LinkedinPostApplier.ENTITY;
+            for (Long id : db.linkedinPostDao().allIds()) r.haveKeys.add(String.valueOf(id));
+            out.add(r);
+        }
+        return out;
+    }
+
+    /** Notifies about vacancies the inbox processor just created - only ones discovered recently, so a bulk reconcile of old rows stays silent. */
+    private void onVacanciesCreated(List<VacancyEntity> created) {
+        String cutoff = LocalDateTime.now().minusDays(1).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        List<VacancyEntity> recent = new ArrayList<>();
+        for (VacancyEntity v : created) {
+            if (v.discoveredAt != null && v.discoveredAt.compareTo(cutoff) >= 0) recent.add(v);
+        }
+        if (recent.isEmpty()) return;
+        List<FilterEntryEntity> filters = AppDatabase.get(context).filterEntryDao().all();
+        int visible = VacancyFilter.countVisible(recent, filters, prefs.isHideAppliedDeleted(), prefs.getVectorScoreMinFilter());
+        if (visible > 0) {
+            if (listener != null) listener.onNewVacanciesFound(visible);
+            NotificationHelper.notifyNewVacancies(context, visible);
         }
     }
 
@@ -301,35 +461,23 @@ public class SyncManager {
 
             VacancyDto dto = response.body();
             AppDatabase db = AppDatabase.get(context);
-            VacancyEntity existing = db.vacancyDao().findByJobId(jobId);
-            if (existing == null) return ReloadResult.NOT_FOUND;
+            if (db.vacancyDao().findByJobId(jobId) == null) return ReloadResult.NOT_FOUND;
 
-            existing.title = dto.title;
-            existing.company = dto.company;
-            existing.locations = dto.locations != null ? String.join(", ", dto.locations) : null;
-            existing.url = dto.url;
-            existing.source = dto.source;
-            existing.subSource = dto.subSource;
-            existing.salary = dto.salary;
-            existing.skills = dto.skills != null ? String.join(", ", dto.skills) : null;
-            existing.discoveredAt = dto.discoveredAt;
-            existing.appliedAt = dto.appliedAt;
-            existing.dismissed = dto.dismissed;
-            existing.recruiter = dto.recruiter;
-            existing.lastModifiedAt = dto.lastModifiedAt;
-            existing.duplicateOf = dto.duplicateOf;
-            existing.postedAtLabel = dto.postedAtLabel;
-            existing.cvMatchScore = dto.cvMatchScore;
-            existing.cvMatchMatches = dto.cvMatchMatches != null ? String.join("\n", dto.cvMatchMatches) : null;
-            existing.cvMatchDifferences = dto.cvMatchDifferences != null ? String.join("\n", dto.cvMatchDifferences) : null;
-            existing.cvMatchComputedAt = dto.cvMatchComputedAt;
-            existing.cvMatchVectorScore = dto.cvMatchVectorScore;
-            existing.cvMatchVectorMissingSkills = dto.cvMatchVectorMissingSkills != null ? String.join("\n", dto.cvMatchVectorMissingSkills) : null;
-            existing.cvMatchVectorComputedAt = dto.cvMatchVectorComputedAt;
-            existing.marked = dto.marked;
-            existing.markedAt = dto.markedAt;
-
-            db.vacancyDao().update(existing);
+            // Same field-level rules as the inbox: a field with a not-yet-delivered local edit keeps
+            // the local value (the webapp has not seen that edit yet), everything else is overwritten.
+            JsonObject fields = new GsonBuilder().serializeNulls().create().toJsonTree(dto).getAsJsonObject();
+            VacancyApplier applier = new VacancyApplier();
+            Map<String, String> companions = applier.companionFields();
+            for (OutboxRecordEntity pending : db.syncQueueDao().outboxFor(VacancyApplier.ENTITY, jobId)) {
+                if (pending.payload == null) continue;
+                for (String field : JsonParser.parseString(pending.payload).getAsJsonObject().keySet()) {
+                    fields.remove(field);
+                    for (Map.Entry<String, String> c : companions.entrySet()) {
+                        if (c.getValue().equals(field)) fields.remove(c.getKey());
+                    }
+                }
+            }
+            applier.apply(db, jobId, fields, true);
             return ReloadResult.OK;
         } catch (Exception e) {
             Log.e(TAG, "Reload vacancy error", e);
@@ -352,19 +500,9 @@ public class SyncManager {
         AppDatabase db = AppDatabase.get(context);
         SyncRequest req = new SyncRequest();
         req.lastSyncAt = prefs.getLastSyncAt();
-        req.acknowledgedVacancyJobIds = new ArrayList<>(prefs.getPendingAckJobIds());
-
-        // Pending vacancy status updates
-        List<VacancyEntity> pendingVacancies = db.vacancyDao().findPendingStatusUpdates();
-        req.vacancyStatusUpdates = new ArrayList<>();
-        for (VacancyEntity v : pendingVacancies) {
-            VacancyStatusUpdateDto dto = new VacancyStatusUpdateDto();
-            dto.jobId = v.jobId;
-            dto.appliedAt = v.pendingAppliedAt;
-            dto.dismissed = v.pendingDismiss;
-            dto.recruiter = v.pendingRecruiter;
-            req.vacancyStatusUpdates.add(dto);
-        }
+        // Vacancy status/marked/recommended changes and Facebook post actions are outbox records now
+        // (see exchange()); outboxMode makes the webapp leave those entities out of this request/response.
+        req.outboxMode = true;
 
         // Pending filter changes
         List<FilterEntryEntity> pendingFilters = db.filterEntryDao().findPending();
@@ -400,17 +538,8 @@ public class SyncManager {
             }
         }
 
-        // Pending marked toggles — bidirectional (unlike apply/dismiss), so each carries its own
-        // timestamp for the server to compare against its own row's markedAt ("newer wins", same
-        // shape as note conflict resolution).
-        req.markedUpdates = new ArrayList<>();
-        for (VacancyEntity v : db.vacancyDao().findPendingMarkedUpdates()) {
-            MarkedUpdateDto dto = new MarkedUpdateDto();
-            dto.jobId = v.jobId;
-            dto.marked = v.marked;
-            dto.markedAt = v.pendingMarkedAt;
-            req.markedUpdates.add(dto);
-        }
+        // CV PDFs already cached on disk, so the webapp only sends new/changed ones.
+        req.cachedCvStamps = cvFileCache.stamps();
 
         // Pending AI Assistant dialogue resolutions (confirmed/skipped on-device) — resent every
         // attempt, same "resend until acked" idiom as vacancyStatusUpdates/markedUpdates above.
@@ -444,23 +573,27 @@ public class SyncManager {
         // next full replace drops the local pending_dismiss row along with everything else.
         req.linkedinNotificationDismissals = db.linkedinNotificationDao().findPendingDismissIds();
 
-        // Ids swiped away on the FB Groups tab since the last sync — same resend-until-acked idiom;
-        // once the webapp soft-deletes the post, buildFacebookPosts stops including it and this
-        // table's own next full replace drops the local pending_delete row along with everything else.
-        req.facebookPostDeletions = db.facebookPostDao().findPendingDeleteIds();
-
-        // Ids hidden/marked useful via the FB Groups pill's buttons since the last sync — same
-        // resend-until-acked idiom as facebookPostDeletions above.
-        req.facebookPostHidden = db.facebookPostDao().findPendingHiddenIds();
-        req.facebookPostUseful = db.facebookPostDao().findPendingUsefulIds();
-
-        // "За, дней" filter on the FB Groups tab — see SyncPreferences#getFacebookPostsDaysFilter.
-        req.facebookPostsDays = prefs.getFacebookPostsDaysFilter();
-
         return req;
     }
 
-    private void applyResponse(SyncResponse resp) {
+    /** Stores the CV PDFs delivered by this sync, then drops cached PDFs whose CV the webapp no longer has. */
+    private void applyGeneratedCvFiles(SyncResponse resp) {
+        if (resp.generatedCvs != null) {
+            for (GeneratedCvDto cv : resp.generatedCvs) {
+                try {
+                    String name = cv.candidateName == null || cv.candidateName.isEmpty() ? "CV" : cv.candidateName;
+                    cvFileCache.store(cv.jobId, cv.stamp, name, Base64.decode(cv.pdfBase64, Base64.DEFAULT));
+                } catch (Exception e) {
+                    Log.w(TAG, "Failed to cache CV for " + cv.jobId, e);
+                }
+            }
+        }
+        if (resp.generatedCvJobIds != null) {
+            cvFileCache.retainOnly(new HashSet<>(resp.generatedCvJobIds));
+        }
+    }
+
+    private void applyResponse(SyncResponse resp, SyncRequest request) {
         AppDatabase db = AppDatabase.get(context);
 
         prefs.setCvMatchThresholds(
@@ -472,98 +605,8 @@ public class SyncManager {
             ? toFilterEntities(resp.filterEntries)
             : db.filterEntryDao().all();
 
-        // Apply vacancies
-        int newVacanciesCount = 0;
-        if (resp.vacancies != null && !resp.vacancies.isEmpty()) {
-            int existingCountBeforeSync = db.vacancyDao().countAll();
-
-            List<VacancyEntity> entities = new ArrayList<>();
-            for (VacancyDto dto : resp.vacancies) {
-                VacancyEntity e = new VacancyEntity();
-                e.jobId = dto.jobId;
-                e.title = dto.title;
-                e.company = dto.company;
-                e.locations = dto.locations != null ? String.join(", ", dto.locations) : null;
-                e.url = dto.url;
-                e.source = dto.source;
-                e.subSource = dto.subSource;
-                e.salary = dto.salary;
-                e.skills = dto.skills != null ? String.join(", ", dto.skills) : null;
-                e.discoveredAt = dto.discoveredAt;
-                e.appliedAt = dto.appliedAt;
-                e.dismissed = dto.dismissed;
-                e.recruiter = dto.recruiter;
-                e.lastModifiedAt = dto.lastModifiedAt;
-                e.duplicateOf = dto.duplicateOf;
-                e.postedAtLabel = dto.postedAtLabel;
-                e.cvMatchScore = dto.cvMatchScore;
-                e.cvMatchMatches = dto.cvMatchMatches != null ? String.join("\n", dto.cvMatchMatches) : null;
-                e.cvMatchDifferences = dto.cvMatchDifferences != null ? String.join("\n", dto.cvMatchDifferences) : null;
-                e.cvMatchComputedAt = dto.cvMatchComputedAt;
-                e.cvMatchVectorScore = dto.cvMatchVectorScore;
-                e.cvMatchVectorMissingSkills = dto.cvMatchVectorMissingSkills != null ? String.join("\n", dto.cvMatchVectorMissingSkills) : null;
-                e.cvMatchVectorComputedAt = dto.cvMatchVectorComputedAt;
-                e.marked = dto.marked;
-                e.markedAt = dto.markedAt;
-                entities.add(e);
-            }
-
-            if (existingCountBeforeSync > 0) {
-                List<String> incomingIds = new ArrayList<>();
-                for (VacancyDto dto : resp.vacancies) incomingIds.add(dto.jobId);
-                Set<String> alreadyInDb = new HashSet<>(db.vacancyDao().findExistingJobIds(incomingIds));
-
-                List<VacancyEntity> newEntities = new ArrayList<>();
-                for (VacancyEntity e : entities) {
-                    if (!alreadyInDb.contains(e.jobId)) newEntities.add(e);
-                }
-                // Count only vacancies that would actually show up under the current filters
-                // (excluded companies/locations/titles/skills, source include-list, hide
-                // applied/deleted) — matches what VacanciesFragment renders, not the raw delta.
-                newVacanciesCount = VacancyFilter.countVisible(
-                    newEntities, filterEntities, prefs.isHideAppliedDeleted(), prefs.getVectorScoreMinFilter());
-            }
-
-            // pdf_bytes lives in its own vacancy_pdfs table (VacancyPdfEntity), untouched by this
-            // REPLACE upsert of `vacancies` — no more capture/restore dance needed to keep a
-            // locally-cached CV download surviving a sync.
-            db.vacancyDao().upsertAll(entities);
-        }
-
-        // Vacancies compacted on the webapp ("Compact Vacancies") since last sync — soft-delete
-        // locally too (kept as a row, styled "no longer available", rather than removed outright —
-        // see VacancyEntity#removedRemotely).
-        if (resp.removedJobIds != null && !resp.removedJobIds.isEmpty()) {
-            db.vacancyDao().markRemovedRemotely(resp.removedJobIds);
-        }
-
-        // Full-reconciliation safety net: the webapp is authoritative, so activeJobIds is the complete
-        // current snapshot of every job_id it still has (not a delta like removedJobIds above). Any
-        // local row whose job_id is absent from it is stale.
-        //
-        // Two-stage removal, not an immediate hard delete: a row missing for the first time is only
-        // soft-deleted (removedRemotely, red pill — still visible, smart filters still apply, see
-        // VacancyFilter#isExcluded), so a vacancy the user is mid-read on doesn't vanish out from under
-        // them from a single sync blip. Only a row that was ALREADY red from a previous sync and is
-        // STILL missing this sync — i.e. confirmed gone across two consecutive syncs — gets hard-deleted.
-        if (resp.activeJobIds != null) {
-            Set<String> stale = new HashSet<>(db.vacancyDao().getAllJobIds());
-            stale.removeAll(resp.activeJobIds);
-            if (!stale.isEmpty()) {
-                Set<String> alreadyRemovedRemotely = new HashSet<>(db.vacancyDao().getRemovedRemotelyJobIds());
-                List<String> toHardDelete = new ArrayList<>();
-                List<String> toSoftDelete = new ArrayList<>();
-                for (String jobId : stale) {
-                    if (alreadyRemovedRemotely.contains(jobId)) {
-                        toHardDelete.add(jobId);
-                    } else {
-                        toSoftDelete.add(jobId);
-                    }
-                }
-                if (!toSoftDelete.isEmpty()) db.vacancyDao().markRemovedRemotely(toSoftDelete);
-                if (!toHardDelete.isEmpty()) db.vacancyDao().deleteByJobIds(toHardDelete);
-            }
-        }
+        // Vacancies and Facebook posts are no longer part of this response: they arrive as outbox
+        // records through exchange() and are applied by InboxProcessor.
 
         // Generated-CV flags: full webapp-authoritative state, reapplied after the vacancy upserts
         // above (an upserted row REPLACEs with a null flag, so this pass restores/refreshes all).
@@ -575,17 +618,7 @@ public class SyncManager {
             });
         }
 
-        // Clear pending vacancy flags — batched (one UPDATE ... IN (...) per kind) instead of one
-        // UPDATE per row, since a user who applied/dismissed/marked several vacancies while offline
-        // would otherwise turn this into that many individual write transactions right after every
-        // sync response.
-        List<String> statusUpdateIds = new ArrayList<>();
-        for (VacancyEntity v : db.vacancyDao().findPendingStatusUpdates()) statusUpdateIds.add(v.jobId);
-        if (!statusUpdateIds.isEmpty()) db.vacancyDao().clearPendingBatch(statusUpdateIds);
-
-        List<String> markedUpdateIds = new ArrayList<>();
-        for (VacancyEntity v : db.vacancyDao().findPendingMarkedUpdates()) markedUpdateIds.add(v.jobId);
-        if (!markedUpdateIds.isEmpty()) db.vacancyDao().clearMarkedPendingBatch(markedUpdateIds);
+        applyGeneratedCvFiles(resp);
 
         // Replace filter entries with webapp's authoritative state, but preserve any
         // locally-added (pendingAdd=true) entries that this sync did not include in filterAdds
@@ -653,47 +686,12 @@ public class SyncManager {
             });
         }
 
-        if (newVacanciesCount > 0) {
-            final int finalCount = newVacanciesCount;
-            if (listener != null) listener.onNewVacanciesFound(finalCount);
-            NotificationHelper.notifyNewVacancies(context, finalCount);
-        }
-
         // Cache Gemini credentials/prompt for the AI Assistant tab to call generateContent directly,
         // independent of the webapp being reachable afterward.
         prefs.setGeminiConfig(resp.geminiApiKey, resp.geminiModels, resp.geminiFreeApiKey, resp.geminiFreeModels,
                 resp.kbDialoguePrompt, resp.kbQuizPrompt);
         applyKnowledgeBankDrafts(db, resp.knowledgeBankDrafts);
         applyLinkedinNotifications(db, resp.linkedinNotifications);
-        applyFacebookPosts(db, resp.facebookPosts);
-    }
-
-    /**
-     * Full webapp-authoritative snapshot of the recent-posts window, deleteAll+insertAll like email
-     * matches — read-only, no local per-item state to preserve, so no diffing needed.
-     */
-    private void applyFacebookPosts(AppDatabase db, List<FacebookPostDto> posts) {
-        if (posts == null) return;
-        List<FacebookPostEntity> entities = new ArrayList<>();
-        for (FacebookPostDto dto : posts) {
-            FacebookPostEntity e = new FacebookPostEntity();
-            e.id = dto.id != null ? dto.id : 0L;
-            e.groupName = dto.groupName;
-            e.groupUrl = dto.groupUrl;
-            e.author = dto.author;
-            e.authorUrl = dto.authorUrl;
-            e.text = dto.text;
-            e.postUrl = dto.postUrl;
-            e.postedAtText = dto.postedAtText;
-            e.scrapedAt = dto.scrapedAt;
-            e.relevanceScore = dto.relevanceScore;
-            e.useful = dto.useful != null && dto.useful;
-            entities.add(e);
-        }
-        db.runInTransaction(() -> {
-            db.facebookPostDao().deleteAll();
-            db.facebookPostDao().insertAll(entities);
-        });
     }
 
     /**
@@ -797,14 +795,6 @@ public class SyncManager {
         });
     }
 
-    private static Set<String> extractJobIds(List<VacancyDto> vacancies) {
-        Set<String> jobIds = new HashSet<>();
-        if (vacancies != null) {
-            for (VacancyDto dto : vacancies) jobIds.add(dto.jobId);
-        }
-        return jobIds;
-    }
-
     private static List<FilterEntryEntity> toFilterEntities(List<FilterEntryDto> dtos) {
         List<FilterEntryEntity> out = new ArrayList<>();
         for (FilterEntryDto dto : dtos) {
@@ -821,7 +811,14 @@ public class SyncManager {
     }
 
     private SyncApiService buildApi(String host) {
+        // OkHttp's 10s defaults are too short for the first exchange (large reconcile key lists + big responses).
+        OkHttpClient client = new OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .build();
         return new Retrofit.Builder()
+            .client(client)
             .baseUrl(prefs.buildBaseUrl(host))
             .addConverterFactory(GsonConverterFactory.create())
             .build()

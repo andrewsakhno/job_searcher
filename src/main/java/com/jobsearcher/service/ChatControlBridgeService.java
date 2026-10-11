@@ -10,6 +10,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +39,10 @@ public class ChatControlBridgeService {
     private final List<SseEmitter> emitters = new CopyOnWriteArrayList<>();
     /** Fast-path completion signal for whichever request thread is blocked in {@link #dispatchAndWait} — a best-effort optimization on top of the durable row; a future missing here (e.g. this JVM restarted mid-wait) just means that one caller's HTTP request times out, the row itself is still there for the next attempt. */
     private final Map<Long, CompletableFuture<Map<String, Object>>> waiting = new ConcurrentHashMap<>();
+
+    /** The extension's service worker polls {@link #pendingCatchup} on a 30s alarm; a poll newer than this means a live extension is on the other end (replaces the old "an SSE panel is connected" liveness gate). */
+    private static final Duration EXTENSION_ALIVE_WINDOW = Duration.ofSeconds(90);
+    private volatile Instant lastPollAt = Instant.EPOCH;
 
     public ChatControlBridgeService(ChatControlCommandRepository repository, ObjectMapper objectMapper) {
         this.repository = repository;
@@ -68,9 +74,9 @@ public class ChatControlBridgeService {
      */
     @Transactional
     public CompletableFuture<Map<String, Object>> dispatchAndWait(String type, String threadId, Map<String, Object> payload, long timeoutSeconds) {
-        if (emitters.isEmpty()) {
+        if (Duration.between(lastPollAt, Instant.now()).compareTo(EXTENSION_ALIVE_WINDOW) > 0) {
             CompletableFuture<Map<String, Object>> future = new CompletableFuture<>();
-            future.complete(Map.of("sent", false, "error", "the extension's side panel is not open in Chrome"));
+            future.complete(Map.of("sent", false, "error", "the Chrome extension has not polled the backend recently (is Chrome running with the extension enabled?)"));
             return future;
         }
         ChatControlCommand command = repository.save(new ChatControlCommand(type, threadId, toJson(payload)));
@@ -102,6 +108,7 @@ public class ChatControlBridgeService {
     /** Every command a (re)connecting side panel should treat as if it had just been pushed — see the class javadoc. */
     @Transactional(readOnly = true)
     public List<ChatControlCommand> pendingCatchup() {
+        lastPollAt = Instant.now();
         return repository.findByStatusOrderByCreatedAtAsc(ChatControlCommandStatus.PENDING);
     }
 

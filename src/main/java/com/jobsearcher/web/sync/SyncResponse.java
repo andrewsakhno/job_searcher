@@ -60,6 +60,11 @@ public class SyncResponse {
      * state to preserve, so Android just replaces its local mirror wholesale.
      */
     private List<FacebookPostDto> facebookPosts;
+    /** CV PDFs missing/stale in the client's file cache (capped per sync; the rest follow on later syncs). */
+    private List<GeneratedCvDto> generatedCvs;
+
+    public List<GeneratedCvDto> getGeneratedCvs() { return generatedCvs; }
+    public void setGeneratedCvs(List<GeneratedCvDto> generatedCvs) { this.generatedCvs = generatedCvs; }
 
     public SyncResponse(String syncedAt, List<VacancyDto> vacancies, List<String> removedJobIds,
                         List<FilterEntryDto> filterEntries, List<NoteDto> notes,

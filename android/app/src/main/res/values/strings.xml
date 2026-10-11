@@ -10,6 +10,7 @@
     <string name="sync_status_sync_failed_http">Sync failed: HTTP %1$d</string>
     <string name="sync_status_synced_at">Synced at %1$s</string>
     <string name="sync_status_sync_error">Sync error: %1$s</string>
+    <string name="sync_status_processing">Processing %1$d…</string>
     <string name="notification_new_vacancy_singular">1 new vacancy found</string>
     <string name="notification_new_vacancies_plural">%1$d new vacancies found</string>
     <string name="notification_channel_name">New vacancies</string>
@@ -24,7 +25,7 @@
     <string name="nav_applications">Applications</string>
     <string name="nav_linkedin_notifications">LinkedIn Notifications</string>
     <string name="nav_ai_assistant">AI Assistant</string>
-    <string name="nav_fbgroups">FB Groups</string>
+    <string name="nav_fbgroups">Posts</string>
     <string name="nav_settings">Settings</string>
     <string name="nav_menu_desc">Menu</string>
 
@@ -69,6 +70,17 @@
     <string name="fbgroups_useful_marked">Marked useful</string>
     <string name="fbgroups_hide">Hide</string>
     <string name="fbgroups_visible_count">Visible: %1$d</string>
+    <string name="posts_source_facebook">Facebook</string>
+    <string name="posts_source_linkedin">LinkedIn</string>
+    <string name="linkedin_posts_empty">No saved LinkedIn posts yet. Ask the external model to search and save some.</string>
+    <string name="linkedin_posts_unknown_author">Unknown author</string>
+    <string name="linkedin_posts_comments_count">%1$d comments</string>
+    <string name="linkedin_posts_reactions_count">%1$d reactions</string>
+    <string name="linkedin_post_detail_title">LinkedIn post</string>
+    <string name="linkedin_post_open">Open on LinkedIn</string>
+    <string name="linkedin_post_no_comments">No comments were saved for this post.</string>
+    <string name="linkedin_post_comments_header">Comments (%1$d)</string>
+    <string name="linkedin_post_back">Back</string>
 
     <string name="kb_queue_empty">No drafts to interview right now.</string>
     <string name="kb_queue_pick_skill">Which skill should we start with?</string>

@@ -177,6 +177,50 @@
         </div>
     </div>
 
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h5 class="card-title">LinkedIn: лимит действий внешнего агента (MCP)</h5>
+            <p class="text-muted small mb-2">
+                Поиск вакансий / чтение вакансий через MCP идёт только через этот лимитер. N действий с интервалом,
+                затем пауза; паузы циклично перебираются по списку (например 10,15 → 10 мин, 15 мин, 10 мин, …).
+                Чат не затрагивается.
+            </p>
+            <div class="row g-2 align-items-end">
+                <div class="col-auto"><label class="form-label small mb-1">Действий в пачке</label>
+                    <input id="liRlClicks" type="number" min="1" class="form-control form-control-sm" style="width: 110px;"></div>
+                <div class="col-auto"><label class="form-label small mb-1">Интервал, сек</label>
+                    <input id="liRlInterval" type="number" min="1" class="form-control form-control-sm" style="width: 110px;"></div>
+                <div class="col-auto"><label class="form-label small mb-1">Паузы после пачек, мин (через запятую)</label>
+                    <input id="liRlPauses" type="text" class="form-control form-control-sm" style="width: 160px;"></div>
+                <div class="col-auto"><button id="liRlSave" class="btn btn-sm btn-primary">Сохранить</button></div>
+            </div>
+            <div id="liRlMsg" class="small mt-2"></div>
+        </div>
+    </div>
+    <script>
+        (function () {
+            const msg = document.getElementById('liRlMsg');
+            fetch('/api/linkedin-rate-limit').then((r) => r.json()).then((s) => {
+                document.getElementById('liRlClicks').value = s.clicksPerBatch;
+                document.getElementById('liRlInterval').value = s.intervalSecs;
+                document.getElementById('liRlPauses').value = s.batchPausesMinutes;
+            });
+            document.getElementById('liRlSave').addEventListener('click', async () => {
+                const res = await fetch('/api/linkedin-rate-limit', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        clicksPerBatch: document.getElementById('liRlClicks').value,
+                        intervalSecs: document.getElementById('liRlInterval').value,
+                        batchPausesMinutes: document.getElementById('liRlPauses').value
+                    })
+                });
+                msg.className = 'small mt-2 ' + (res.ok ? 'text-success' : 'text-danger');
+                msg.textContent = res.ok ? 'Сохранено' : ((await res.json().catch(() => ({}))).error || 'Ошибка');
+            });
+        })();
+    </script>
+
     <!-- Gmail Sync (preview) — read-only OAuth connect flow (phase 1: authorization only, no message reading yet) -->
     <div class="card shadow-sm mb-4">
         <div class="card-body">

@@ -86,6 +86,14 @@
                         Hide applied &amp; deleted
                     </label>
                 </div>
+
+                <!-- Recommended-only toggle (flag is set by the MCP model; see JobPosting#recommended) -->
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="recommendedFirstToggle" th:checked="${recommendedFirst}">
+                    <label class="form-check-label small text-muted" for="recommendedFirstToggle">
+                        <i class="bi bi-star-fill recommended-icon"></i> Recommended first
+                    </label>
+                </div>
             </div>
 
             <!-- Filter buttons — click to open draggable popup with pills -->
@@ -310,6 +318,9 @@
                                     <button type="button" class="title-exclude-btn mini-filter-btn exclude" th:attr="data-title=${job.title}" title="Exclude from filter">&minus;</button>
                                 </span>
                             </span>
+                            <button th:if="${job.recommended}" type="button" class="recommended-btn"
+                                    th:attr="data-id=${job.jobId}"
+                                    title="Recommended — click to clear"><i class="bi bi-star-fill"></i></button>
                             <i th:if="${job.linkStatus != null and job.linkStatus.name() == 'GONE'}"
                                class="bi bi-x-octagon-fill link-status-icon text-danger"
                                title="Ссылка не работает — вакансия удалена"></i>

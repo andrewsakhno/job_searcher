@@ -19,9 +19,13 @@ import com.jobsearcher.model.LinkedinManagedContact;
 import com.jobsearcher.service.ApplyFlowBridgeService;
 import com.jobsearcher.service.AtsPlatformDetector;
 import com.jobsearcher.service.ChatControlBridgeService;
+import com.jobsearcher.service.CvGenerationService;
 import com.jobsearcher.service.ExtensionDataService;
 import com.jobsearcher.service.ExtensionDebugCommandService;
 import com.jobsearcher.service.LinkedinChatSendService;
+import com.jobsearcher.service.RateLimiterService;
+import com.jobsearcher.service.VacancyDescriptionRefresher;
+import com.jobsearcher.service.VacancyFilterQueryService;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpServerFeatures;
 import io.modelcontextprotocol.server.McpSyncServer;
@@ -32,6 +36,7 @@ import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -70,7 +75,7 @@ public class ExtensionMcpConfig {
     private static final String MCP_MESSAGE_ENDPOINT = "/mcp/message";
     private static final long LINKEDIN_DEBUG_TIMEOUT_SECONDS = 20;
     /** 45s, not 30 — chat-control commands now navigate/open a tab first when none is already sitting on the right thread/inbox (chrome-extension/sidepanel.js#ensureLinkedinThreadTab/ensureAnyLinkedinMessagingTab), and a full LinkedIn page load + SPA hydration can itself take 10-15s before the actual claim/execute work even starts. */
-    private static final long LINKEDIN_SWITCH_TIMEOUT_SECONDS = 45;
+    private static final long LINKEDIN_SWITCH_TIMEOUT_SECONDS = 100; // chat-control commands are picked up by the extension's 30s alarm poll, then may navigate a tab
     /** Not a real LinkedIn thread id — the {@code chat_control_commands.thread_id} column is {@code NOT NULL}, and these three tools dispatch commands that aren't scoped to one thread (a global mode switch, an inbox-wide scan). */
     private static final String GLOBAL_COMMAND_THREAD_ID = "GLOBAL";
 
@@ -126,7 +131,14 @@ public class ExtensionMcpConfig {
                                         AtsPlatformDetector atsPlatformDetector,
                                         JobPostingManager jobPostingManager,
                                         ExtensionDataService extensionDataService,
-                                        GeneratedCvManager generatedCvManager) {
+                                        GeneratedCvManager generatedCvManager,
+                                        VacancyFilterQueryService vacancyFilterQueryService,
+                                        VacancyDescriptionRefresher vacancyDescriptionRefresher,
+                                        CvGenerationService cvGenerationService,
+                                        RateLimiterService rateLimiterService,
+                                        ExternalLlmMcpTools externalLlmMcpTools,
+                                        LinkedinJobMcpTools linkedinJobMcpTools,
+                                        LinkedinToolGuard linkedinToolGuard) {
         McpSyncServer server = McpServer.sync(transportProvider)
                 .serverInfo("job-searcher", "0.1.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
@@ -134,7 +146,8 @@ public class ExtensionMcpConfig {
         registerTools(server, debugCommandService, databaseAccessService, chatControlBridgeService,
                 managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService,
                 applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager,
-                extensionDataService, generatedCvManager);
+                extensionDataService, generatedCvManager, vacancyFilterQueryService,
+                vacancyDescriptionRefresher, cvGenerationService, rateLimiterService, externalLlmMcpTools, linkedinJobMcpTools, linkedinToolGuard);
         return server;
     }
 
@@ -156,7 +169,14 @@ public class ExtensionMcpConfig {
                                                  AtsPlatformDetector atsPlatformDetector,
                                                  JobPostingManager jobPostingManager,
                                                  ExtensionDataService extensionDataService,
-                                                 GeneratedCvManager generatedCvManager) {
+                                                 GeneratedCvManager generatedCvManager,
+                                                 VacancyFilterQueryService vacancyFilterQueryService,
+                                                 VacancyDescriptionRefresher vacancyDescriptionRefresher,
+                                                 CvGenerationService cvGenerationService,
+                                                 RateLimiterService rateLimiterService,
+                                                 ExternalLlmMcpTools externalLlmMcpTools,
+                                        LinkedinJobMcpTools linkedinJobMcpTools,
+                                        LinkedinToolGuard linkedinToolGuard) {
         McpSyncServer server = McpServer.sync(legacyTransportProvider)
                 .serverInfo("job-searcher", "0.1.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
@@ -164,7 +184,8 @@ public class ExtensionMcpConfig {
         registerTools(server, debugCommandService, databaseAccessService, chatControlBridgeService,
                 managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService,
                 applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager,
-                extensionDataService, generatedCvManager);
+                extensionDataService, generatedCvManager, vacancyFilterQueryService,
+                vacancyDescriptionRefresher, cvGenerationService, rateLimiterService, externalLlmMcpTools, linkedinJobMcpTools, linkedinToolGuard);
         return server;
     }
 
@@ -181,20 +202,30 @@ public class ExtensionMcpConfig {
                                 AtsPlatformDetector atsPlatformDetector,
                                 JobPostingManager jobPostingManager,
                                 ExtensionDataService extensionDataService,
-                                GeneratedCvManager generatedCvManager) {
-        server.addTool(linkedinDebugScrapeTool(debugCommandService));
-        server.addTool(linkedinDebugActionTool(debugCommandService));
+                                GeneratedCvManager generatedCvManager,
+                                VacancyFilterQueryService vacancyFilterQueryService,
+                                VacancyDescriptionRefresher vacancyDescriptionRefresher,
+                                CvGenerationService cvGenerationService,
+                                RateLimiterService rateLimiterService,
+                                ExternalLlmMcpTools externalLlmMcpTools,
+                                        LinkedinJobMcpTools linkedinJobMcpTools,
+                                        LinkedinToolGuard linkedinToolGuard) {
+        externalLlmMcpTools.all().forEach(server::addTool);
+        linkedinJobMcpTools.all().forEach(t -> server.addTool(linkedinToolGuard.exclusive(LinkedinActivityCoordinator.Kind.JOBS, t)));
+        server.addTool(linkedinToolGuard.queuedResultTool());
+        server.addTool(linkedinToolGuard.exclusive(LinkedinActivityCoordinator.Kind.MESSAGING, linkedinDebugScrapeTool(debugCommandService)));
+        server.addTool(linkedinToolGuard.exclusive(LinkedinActivityCoordinator.Kind.MESSAGING, linkedinToolGuard.paced(linkedinDebugActionTool(debugCommandService))));
         server.addTool(facebookDebugScrapeTool(debugCommandService));
         server.addTool(databaseQueryTool(databaseAccessService));
         server.addTool(databaseExecuteTool(databaseAccessService));
         server.addTool(chatListConversationsTool(managedContactManager));
         server.addTool(chatReadConversationTool(managedContactManager, chatMessageManager, chatAttachmentManager));
-        server.addTool(chatSendMessageTool(chatSendService));
+        server.addTool(linkedinToolGuard.exclusive(LinkedinActivityCoordinator.Kind.MESSAGING, chatSendMessageTool(chatSendService)));
         server.addTool(chatDownloadAttachmentTool(chatAttachmentManager));
         server.addTool(linkedinSetAutoModeTool(chatControlBridgeService));
-        server.addTool(linkedinListUnreadConversationsTool(chatControlBridgeService));
-        server.addTool(linkedinListConversationsTool(chatControlBridgeService));
-        server.addTool(linkedinOpenConversationTool(chatControlBridgeService, managedContactManager));
+        server.addTool(linkedinToolGuard.exclusive(LinkedinActivityCoordinator.Kind.MESSAGING, linkedinListUnreadConversationsTool(chatControlBridgeService)));
+        server.addTool(linkedinToolGuard.exclusive(LinkedinActivityCoordinator.Kind.MESSAGING, linkedinListConversationsTool(chatControlBridgeService)));
+        server.addTool(linkedinToolGuard.exclusive(LinkedinActivityCoordinator.Kind.MESSAGING, linkedinOpenConversationTool(chatControlBridgeService, managedContactManager)));
         server.addTool(applyFlowOpenVacancyTool(applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager, extensionDataService));
         server.addTool(applyFlowReadPageTool(applyFlowBridgeService));
         server.addTool(applyFlowStartRecordingTool(applyFlowManager));
@@ -205,6 +236,13 @@ public class ExtensionMcpConfig {
         server.addTool(applyFlowListBrokenTool(applyFlowManager));
         server.addTool(applyFlowMarkNoFlowTool(applyFlowManager));
         server.addTool(applyFlowExecuteMarkedTool(applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager));
+        server.addTool(vacanciesListTool(vacancyFilterQueryService));
+        server.addTool(vacancyGetDetailsTool(jobPostingManager, vacancyDescriptionRefresher, generatedCvManager));
+        server.addTool(vacanciesFindSimilarTool(vacancyFilterQueryService));
+        server.addTool(vacancySetRecommendedTool(jobPostingManager));
+        server.addTool(cvAttachToVacancyTool(cvGenerationService));
+        server.addTool(cvGenerateForVacancyTool(jobPostingManager, vacancyDescriptionRefresher, cvGenerationService, rateLimiterService));
+        server.addTool(cvGetForVacancyTool(generatedCvManager));
     }
 
     /**
@@ -661,10 +699,17 @@ public class ExtensionMcpConfig {
                         + "tab if one is open, otherwise opens a new one), so this can take a few extra seconds on the first "
                         + "call for a given thread. Marks the thread as under external control, pausing the extension's "
                         + "own automatic reply-drafting for it. Each attachment must be under "
-                        + (LinkedinChatSendService.MAX_ATTACHMENT_BYTES / (1024 * 1024)) + "MB.")
+                        + (LinkedinChatSendService.MAX_ATTACHMENT_BYTES / (1024 * 1024)) + "MB. "
+                        + "Optional autoSendDelaySeconds: instead of clicking Send immediately, only types the text into the "
+                        + "compose box and lets the extension send it after that many seconds (the candidate sees a countdown "
+                        + "and can cancel or edit first). Returns {queued:true, draftId, autoSendDelaySeconds} instead of "
+                        + "{sent:true} in that case — the message has NOT been sent yet. Text only, cannot be combined with "
+                        + "attachments. Omit it for the normal immediate send.")
                 .inputSchema(Map.of("type", "object", "properties", Map.of(
                         "threadId", Map.of("type", "string", "description", "The LinkedIn thread id, as returned by chat_list_conversations"),
                         "text", Map.of("type", "string", "description", "Message text to send. May be omitted/empty if at least one attachment is given."),
+                        "autoSendDelaySeconds", Map.of("type", "integer", "description", "Optional. If set (1-" + LinkedinChatSendService.MAX_AUTO_SEND_DELAY_SECONDS
+                                + "), insert the text and let the extension auto-send it after this delay instead of sending now. Omit to send immediately."),
                         "attachments", Map.of("type", "array", "description", "Files to attach (images or documents), each under "
                                         + (LinkedinChatSendService.MAX_ATTACHMENT_BYTES / (1024 * 1024)) + "MB",
                                 "items", Map.of("type", "object", "properties", Map.of(
@@ -703,6 +748,19 @@ public class ExtensionMcpConfig {
                     if (text.isBlank() && attachments.isEmpty()) {
                         return McpSchema.CallToolResult.builder().isError(true)
                                 .addTextContent("text or at least one attachment is required").build();
+                    }
+                    if (arguments.get("autoSendDelaySeconds") instanceof Number delayArg && delayArg.intValue() != 0) {
+                        if (!attachments.isEmpty()) {
+                            return McpSchema.CallToolResult.builder().isError(true)
+                                    .addTextContent("autoSendDelaySeconds cannot be combined with attachments — omit it to send immediately").build();
+                        }
+                        LinkedinChatSendService.QueuedOutcome queued = chatSendService.queueForAutoSend(threadId, text, delayArg.intValue());
+                        if (!queued.queued()) {
+                            return McpSchema.CallToolResult.builder().isError(true)
+                                    .addTextContent("Not queued: " + queued.error()).build();
+                        }
+                        return toResult(Map.of("sent", false, "queued", true, "draftId", queued.draftId(),
+                                "autoSendDelaySeconds", queued.autoSendDelaySeconds()));
                     }
                     LinkedinChatSendService.SendOutcome outcome = chatSendService.send(threadId, text, attachments);
                     if (!outcome.sent()) {
@@ -1404,7 +1462,412 @@ public class ExtensionMcpConfig {
                 .build();
     }
 
-    private static final ObjectMapper DEBUG_RESULT_MAPPER = new ObjectMapper();
+    private static final int DESCRIPTION_SHORT_THRESHOLD = 200;
+    private static final long CV_GENERATE_WAIT_TIMEOUT_SECONDS = 60;
+    private static final long CV_GENERATE_POLL_INTERVAL_MS = 1000;
+
+    /**
+     * Vacancies exactly as {@code /vacancies} would show them for the candidate right now (current
+     * smart-filters + preferred-match boost order, unless {@code useActiveSmartFilters=false}) — see
+     * {@link VacancyFilterQueryService#getFilteredVacancies}.
+     */
+    private McpServerFeatures.SyncToolSpecification vacanciesListTool(VacancyFilterQueryService vacancyFilterQueryService) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("vacancies_list")
+                .description("Returns a page of vacancies exactly as the /vacancies page shows them: current smart-filters "
+                        + "(company/location/title/skill/source include-exclude lists, the 'hide applied & deleted' toggle, the "
+                        + "min vector-score threshold) and the same preferred-match boost sort order, unless "
+                        + "useActiveSmartFilters=false (then just keyword, no other filters). Each item has jobId, title, "
+                        + "company, locations, source, subSource, salary, url, discoveredAt, marked, appliedAt, dismissed, "
+                        + "recommended, cvMatchScore, cvMatchVectorScore, generatedCvStatus (OK/ERROR/NEEDS_INPUT/NONE). Returns "
+                        + "{content, page, size, totalElements, totalPages}.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "page", Map.of("type", "integer", "description", "0-based, default 0"),
+                        "pageSize", Map.of("type", "integer", "description", "default 20, max 100"),
+                        "useActiveSmartFilters", Map.of("type", "boolean", "description", "default true"),
+                        "keyword", Map.of("type", "string", "description", "Overrides the persisted title-keyword filter"),
+                        "onlyMarked", Map.of("type", "boolean", "description", "Only vacancies with marked=true"),
+                        "onlyWithoutCv", Map.of("type", "boolean", "description", "Only vacancies with no generated_cvs row yet"),
+                        "minVectorScore", Map.of("type", "integer", "description", "Overrides the persisted min vector-score threshold")
+                ), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    int page = intArg(arguments, "page", 0);
+                    int pageSize = intArg(arguments, "pageSize", 20);
+                    Boolean useActiveSmartFilters = boolArg(arguments, "useActiveSmartFilters");
+                    Object keywordArg = arguments.get("keyword");
+                    String keyword = keywordArg instanceof String ? (String) keywordArg : null;
+                    Boolean onlyMarked = boolArg(arguments, "onlyMarked");
+                    Boolean onlyWithoutCv = boolArg(arguments, "onlyWithoutCv");
+                    Integer minVectorScore = arguments.get("minVectorScore") instanceof Number n ? n.intValue() : null;
+
+                    var jobPage = vacancyFilterQueryService.getFilteredVacancies(
+                            page, pageSize, useActiveSmartFilters, keyword, onlyMarked, onlyWithoutCv, minVectorScore);
+                    List<Map<String, Object>> content = jobPage.getContent().stream()
+                            .map(this::vacancyViewMap).toList();
+                    Map<String, Object> result = new HashMap<>();
+                    result.put("content", content);
+                    result.put("page", jobPage.getNumber());
+                    result.put("size", jobPage.getSize());
+                    result.put("totalElements", jobPage.getTotalElements());
+                    result.put("totalPages", jobPage.getTotalPages());
+                    return toResult(result);
+                })
+                .build();
+    }
+
+    private Map<String, Object> vacancyViewMap(VacancyFilterQueryService.VacancyView v) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("jobId", v.jobId());
+        m.put("title", v.title());
+        m.put("company", v.company());
+        m.put("locations", v.locations());
+        m.put("source", v.source());
+        m.put("subSource", v.subSource());
+        m.put("salary", v.salary());
+        m.put("url", v.url());
+        m.put("discoveredAt", v.discoveredAt() == null ? null : v.discoveredAt().toString());
+        m.put("marked", v.marked());
+        m.put("appliedAt", v.appliedAt() == null ? null : v.appliedAt().toString());
+        m.put("dismissed", v.dismissed());
+        m.put("recommended", v.recommended());
+        m.put("cvMatchScore", v.cvMatchScore());
+        m.put("cvMatchVectorScore", v.cvMatchVectorScore());
+        m.put("generatedCvStatus", v.generatedCvStatus());
+        return m;
+    }
+
+    private int intArg(Map<String, Object> arguments, String key, int defaultValue) {
+        return arguments.get(key) instanceof Number n ? n.intValue() : defaultValue;
+    }
+
+    private Boolean boolArg(Map<String, Object> arguments, String key) {
+        return arguments.get(key) instanceof Boolean b ? b : null;
+    }
+
+    /**
+     * Full vacancy record, with an automatic description backfill (see {@link
+     * VacancyDescriptionRefresher#ensureDescription}) when the stored description is missing/short —
+     * the periodic listing scrape often only carries a card summary, not the full posting text.
+     */
+    private McpServerFeatures.SyncToolSpecification vacancyGetDetailsTool(JobPostingManager jobPostingManager,
+                                                                             VacancyDescriptionRefresher descriptionRefresher,
+                                                                             GeneratedCvManager generatedCvManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("vacancy_get_details")
+                .description("Returns full details for one vacancy by jobId: title, company, locations, source, subSource, "
+                        + "salary, url, description, skills, roles, discoveredAt, marked, appliedAt, dismissed, recommended, cvMatchScore, "
+                        + "cvMatchVectorScore, generatedCvStatus. When fetchDescriptionIfMissing=true (default) and the stored "
+                        + "description is empty or under " + DESCRIPTION_SHORT_THRESHOLD + " characters (the periodic listing "
+                        + "scrape often only has a card summary), fetches the full posting text from its source URL first "
+                        + "(VacancyDescriptionRefresher#ensureDescription) and persists it.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "jobId", Map.of("type", "string"),
+                        "fetchDescriptionIfMissing", Map.of("type", "boolean", "description", "default true")
+                ), "required", List.of("jobId"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object jobIdArg = arguments.get("jobId");
+                    if (!(jobIdArg instanceof String) || ((String) jobIdArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("jobId is required").build();
+                    }
+                    String jobId = (String) jobIdArg;
+                    JobPosting job = jobPostingManager.findByJobId(jobId).orElse(null);
+                    if (job == null) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("No vacancy with jobId " + jobId).build();
+                    }
+                    boolean fetchIfMissing = !(arguments.get("fetchDescriptionIfMissing") instanceof Boolean b) || b;
+                    boolean descriptionShort = job.getDescription() == null || job.getDescription().length() < DESCRIPTION_SHORT_THRESHOLD;
+                    if (fetchIfMissing && descriptionShort) {
+                        job = descriptionRefresher.ensureDescription(job);
+                    }
+                    String cvStatus = generatedCvManager.findByJobId(jobId)
+                            .map(cv -> cv.getStatus() == null ? "OK" : cv.getStatus())
+                            .orElse("NONE");
+                    Map<String, Object> view = new HashMap<>();
+                    view.put("jobId", job.getJobId());
+                    view.put("title", job.getTitle());
+                    view.put("company", job.getCompany());
+                    view.put("locations", job.getLocations());
+                    view.put("source", job.getSource());
+                    view.put("subSource", job.getSubSource());
+                    view.put("salary", job.getSalary());
+                    view.put("url", job.getUrl());
+                    view.put("description", job.getDescription());
+                    view.put("skills", job.getSkills());
+                    view.put("roles", job.getRoles());
+                    view.put("discoveredAt", job.getDiscoveredAt() == null ? null : job.getDiscoveredAt().toString());
+                    view.put("marked", job.isMarked());
+                    view.put("appliedAt", job.getAppliedAt() == null ? null : job.getAppliedAt().toString());
+                    view.put("dismissed", job.isDismissed());
+                    view.put("recommended", job.isRecommended());
+                    view.put("cvMatchScore", job.getCvMatchScore());
+                    view.put("cvMatchVectorScore", job.getCvMatchVectorScore());
+                    view.put("generatedCvStatus", cvStatus);
+                    return toResult(view);
+                })
+                .build();
+    }
+
+    /**
+     * The only way to SET the "recommended" flag — the webapp icon and the Android app can only clear it
+     * (see {@code JobApiController#clearRecommended}, {@code SyncService#applyRecommendedClears}).
+     */
+    private McpServerFeatures.SyncToolSpecification vacancySetRecommendedTool(JobPostingManager jobPostingManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("vacancy_set_recommended")
+                .description("Flags vacancies as 'recommended' (shown first in the Android app, with an icon in the webapp; the "
+                        + "user can only clear the flag, never set it). Takes jobIds (array) and optional recommended "
+                        + "(default true; false clears). Returns {updated, notFound}.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "jobIds", Map.of("type", "array", "items", Map.of("type", "string")),
+                        "recommended", Map.of("type", "boolean", "description", "default true")
+                ), "required", List.of("jobIds"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    if (!(arguments.get("jobIds") instanceof List<?> rawIds) || rawIds.isEmpty()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("jobIds (non-empty array) is required").build();
+                    }
+                    boolean recommended = !(arguments.get("recommended") instanceof Boolean b) || b;
+                    List<String> updated = new ArrayList<>();
+                    List<String> notFound = new ArrayList<>();
+                    for (Object rawId : rawIds) {
+                        String jobId = String.valueOf(rawId);
+                        JobPosting job = jobPostingManager.findByJobId(jobId).orElse(null);
+                        if (job == null) {
+                            notFound.add(jobId);
+                            continue;
+                        }
+                        if (job.isRecommended() != recommended) {
+                            job.setRecommended(recommended);
+                            job.setLastModifiedAt(LocalDateTime.now());
+                            jobPostingManager.save(job);
+                        }
+                        updated.add(jobId);
+                    }
+                    return toResult(Map.of("updated", updated, "notFound", notFound));
+                })
+                .build();
+    }
+
+    /** Similar vacancies by title/skills/company — see {@link VacancyFilterQueryService#findSimilar}. */
+    private McpServerFeatures.SyncToolSpecification vacanciesFindSimilarTool(VacancyFilterQueryService vacancyFilterQueryService) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("vacancies_find_similar")
+                .description("Finds vacancies similar to jobId (shared significant title words, overlapping skill tags, or the "
+                        + "same company), most recently discovered first. Each candidate has jobId, title, company, "
+                        + "discoveredAt, generatedCvStatus, and readyToAttach (true when it already has a fully-rendered OK CV "
+                        + "with a PDF — a safe source for cv_attach_to_vacancy).")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "jobId", Map.of("type", "string"),
+                        "limit", Map.of("type", "integer", "description", "default 5")
+                ), "required", List.of("jobId"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object jobIdArg = arguments.get("jobId");
+                    if (!(jobIdArg instanceof String) || ((String) jobIdArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("jobId is required").build();
+                    }
+                    int limit = intArg(arguments, "limit", 5);
+                    List<Map<String, Object>> views = vacancyFilterQueryService.findSimilar((String) jobIdArg, limit).stream()
+                            .map(sv -> {
+                                Map<String, Object> m = new HashMap<>();
+                                m.put("jobId", sv.jobId());
+                                m.put("title", sv.title());
+                                m.put("company", sv.company());
+                                m.put("discoveredAt", sv.discoveredAt() == null ? null : sv.discoveredAt().toString());
+                                m.put("generatedCvStatus", sv.generatedCvStatus());
+                                m.put("readyToAttach", sv.readyToAttach());
+                                return m;
+                            })
+                            .toList();
+                    return toResult(views);
+                })
+                .build();
+    }
+
+    /** Attaches (copies or directly stores) a Tailored CV onto a vacancy — see {@link CvGenerationService#attachCv}. */
+    private McpServerFeatures.SyncToolSpecification cvAttachToVacancyTool(CvGenerationService cvGenerationService) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("cv_attach_to_vacancy")
+                .description("Attaches a Tailored CV to targetJobId, no LLM call. Exactly one of sourceJobId (copies an "
+                        + "already-generated CV from another vacancy — see vacancies_find_similar's readyToAttach flag) or "
+                        + "contentJson (a CV document you authored yourself, matching the schema used by cv_get_for_vacancy's "
+                        + "contentJson) must be given. Either way, the document's vacancy title is patched to targetJobId's own "
+                        + "title before its HTML/PDF are rendered and stored. Returns the stored CV's status/contentJson.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "targetJobId", Map.of("type", "string"),
+                        "sourceJobId", Map.of("type", "string", "description", "jobId of a vacancy with an existing generated CV to copy"),
+                        "contentJson", Map.of("type", "string", "description", "A CvDocument JSON string to store directly instead of copying"),
+                        "language", Map.of("type", "string", "description", "Only used with contentJson; default English")
+                ), "required", List.of("targetJobId"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object targetJobIdArg = arguments.get("targetJobId");
+                    if (!(targetJobIdArg instanceof String) || ((String) targetJobIdArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("targetJobId is required").build();
+                    }
+                    Object sourceJobIdArg = arguments.get("sourceJobId");
+                    Object contentJsonArg = arguments.get("contentJson");
+                    String sourceJobId = sourceJobIdArg instanceof String s && !s.isBlank() ? s : null;
+                    String contentJson = contentJsonArg instanceof String s && !s.isBlank() ? s : null;
+                    if (sourceJobId == null && contentJson == null) {
+                        return McpSchema.CallToolResult.builder().isError(true)
+                                .addTextContent("Either sourceJobId or contentJson is required").build();
+                    }
+                    Object languageArg = arguments.get("language");
+                    String language = languageArg instanceof String s ? s : null;
+                    try {
+                        GeneratedCv cv = cvGenerationService.attachCv((String) targetJobIdArg, sourceJobId, contentJson, language);
+                        return toResult(generatedCvMap(cv));
+                    } catch (IllegalArgumentException | IllegalStateException e) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent(e.getMessage()).build();
+                    } catch (Exception e) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("Failed to attach CV: " + e.getMessage()).build();
+                    }
+                })
+                .build();
+    }
+
+    private Map<String, Object> generatedCvMap(GeneratedCv cv) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("jobId", cv.getJobId());
+        m.put("language", cv.getLanguage());
+        m.put("provider", cv.getProvider());
+        m.put("status", cv.getStatus() == null ? "OK" : cv.getStatus());
+        m.put("atsWarning", cv.getAtsWarning());
+        m.put("pendingClarifications", cv.getPendingClarifications());
+        m.put("contentJson", cv.getContentJson());
+        m.put("hasPdf", cv.getPdfBytes() != null && cv.getPdfBytes().length > 0);
+        return m;
+    }
+
+    /**
+     * Ensures a description, enqueues generation ({@link CvGenerationService#enqueue}), and either
+     * returns the {@code taskId} immediately or (waitForCompletion=true) polls {@link
+     * RateLimiterService#pollResult} for up to {@link #CV_GENERATE_WAIT_TIMEOUT_SECONDS}s.
+     */
+    private McpServerFeatures.SyncToolSpecification cvGenerateForVacancyTool(JobPostingManager jobPostingManager,
+                                                                                VacancyDescriptionRefresher descriptionRefresher,
+                                                                                CvGenerationService cvGenerationService,
+                                                                                RateLimiterService rateLimiterService) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("cv_generate_for_vacancy")
+                .description("Generates a Tailored CV for jobId via the LLM pipeline. Ensures the vacancy has a full "
+                        + "description first (same backfill as vacancy_get_details), then enqueues generation "
+                        + "(CvGenerationService#enqueue). With waitForCompletion=false (default) returns {taskId, status: "
+                        + "'PENDING'} immediately — poll via cv_get_for_vacancy. With waitForCompletion=true, waits up to "
+                        + CV_GENERATE_WAIT_TIMEOUT_SECONDS + "s for completion and returns the finished CV (or {taskId, "
+                        + "status:'PENDING'} if it didn't finish in time — check back later with cv_get_for_vacancy). A "
+                        + "NEEDS_INPUT outcome means the LLM asked clarifying questions instead of finishing; contentJson is null "
+                        + "then and 'clarifications' carries the questions.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "jobId", Map.of("type", "string"),
+                        "language", Map.of("type", "string", "description", "default English"),
+                        "waitForCompletion", Map.of("type", "boolean", "description", "default false, up to " + CV_GENERATE_WAIT_TIMEOUT_SECONDS + "s")
+                ), "required", List.of("jobId"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object jobIdArg = arguments.get("jobId");
+                    if (!(jobIdArg instanceof String) || ((String) jobIdArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("jobId is required").build();
+                    }
+                    String jobId = (String) jobIdArg;
+                    JobPosting job = jobPostingManager.findByJobId(jobId).orElse(null);
+                    if (job == null) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("No vacancy with jobId " + jobId).build();
+                    }
+                    if (cvGenerationService.getMasterCv().isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true)
+                                .addTextContent("Master CV on /profile is empty — import or paste it first").build();
+                    }
+                    if (job.getDescription() == null || job.getDescription().length() < DESCRIPTION_SHORT_THRESHOLD) {
+                        descriptionRefresher.ensureDescription(job);
+                    }
+                    Object languageArg = arguments.get("language");
+                    String language = languageArg instanceof String s && !s.isBlank() ? s : "English";
+                    boolean waitForCompletion = Boolean.TRUE.equals(arguments.get("waitForCompletion"));
+                    String taskId = cvGenerationService.enqueue(jobId, language);
+
+                    if (!waitForCompletion) {
+                        return toResult(Map.of("taskId", taskId, "status", "PENDING"));
+                    }
+                    long deadline = System.currentTimeMillis() + CV_GENERATE_WAIT_TIMEOUT_SECONDS * 1000;
+                    while (System.currentTimeMillis() < deadline) {
+                        Optional<RateLimiterService.PersistedResult> polled = rateLimiterService.pollResult(taskId);
+                        if (polled.isPresent()) {
+                            RateLimiterService.PersistedResult r = polled.get();
+                            if ("DONE".equals(r.status())) {
+                                return toResult(r.result());
+                            } else if ("NEEDS_INPUT".equals(r.status())) {
+                                Map<String, Object> result = new HashMap<>(r.result());
+                                result.put("status", "NEEDS_INPUT");
+                                return toResult(result);
+                            } else {
+                                return McpSchema.CallToolResult.builder().isError(true)
+                                        .addTextContent("Generation failed: " + r.error()).build();
+                            }
+                        }
+                        try {
+                            Thread.sleep(CV_GENERATE_POLL_INTERVAL_MS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return toResult(Map.of("taskId", taskId, "status", "PENDING"));
+                        }
+                    }
+                    return toResult(Map.of("taskId", taskId, "status", "PENDING"));
+                })
+                .build();
+    }
+
+    /** Current stored CV state for a vacancy — see {@link GeneratedCvManager#findByJobId}. */
+    private McpServerFeatures.SyncToolSpecification cvGetForVacancyTool(GeneratedCvManager generatedCvManager) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name("cv_get_for_vacancy")
+                .description("Returns the stored generated CV for jobId: {jobId, language, provider, status "
+                        + "(OK/ERROR/NEEDS_INPUT), atsWarning, pendingClarifications, contentJson, hasPdf}. Errors if no "
+                        + "generated_cvs row exists yet for this vacancy — use cv_generate_for_vacancy first.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "jobId", Map.of("type", "string")
+                ), "required", List.of("jobId"), "additionalProperties", false))
+                .build();
+        return McpServerFeatures.SyncToolSpecification.builder()
+                .tool(tool)
+                .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    Object jobIdArg = arguments.get("jobId");
+                    if (!(jobIdArg instanceof String) || ((String) jobIdArg).isBlank()) {
+                        return McpSchema.CallToolResult.builder().isError(true).addTextContent("jobId is required").build();
+                    }
+                    GeneratedCv cv = generatedCvManager.findByJobId((String) jobIdArg).orElse(null);
+                    if (cv == null) {
+                        return McpSchema.CallToolResult.builder().isError(true)
+                                .addTextContent("No generated CV for " + jobIdArg).build();
+                    }
+                    return toResult(generatedCvMap(cv));
+                })
+                .build();
+    }
+
+    private static final ObjectMapper DEBUG_RESULT_MAPPER = new ObjectMapper().findAndRegisterModules();
 
     /** Shared enqueue/wait/format logic for both debug tools above. */
     private McpSchema.CallToolResult runDebugCommand(ExtensionDebugCommandService debugCommandService, String type, Map<String, Object> payload) {

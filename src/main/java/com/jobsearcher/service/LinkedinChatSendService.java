@@ -31,8 +31,16 @@ public class LinkedinChatSendService {
 
     /** Same cap {@code chat_download_attachment} inlines under — a file too big to inline both ways is rejected up front rather than blowing up the SSE payload or the chat_control_commands.payload_json column. */
     public static final long MAX_ATTACHMENT_BYTES = 15L * 1024 * 1024;
+    /** Upper bound for a delayed ("insert, then let the extension's tick send") request — a longer window just risks the compose box going stale. */
+    public static final int MAX_AUTO_SEND_DELAY_SECONDS = 3600;
+    private static final String COMMAND_SEND_MESSAGE = "SEND_MESSAGE";
+    private static final String PAYLOAD_TEXT = "text";
+    private static final String PAYLOAD_AUTO_SEND_DELAY = "autoSendDelaySeconds";
+    private static final String PAYLOAD_DRAFT_ID = "draftId";
+    private static final String PAYLOAD_CONTACT_NAME = "contactName";
+    private static final String RESULT_INSERTED = "inserted";
     /** 45s, not 30 — chat_send_message now navigates/opens the thread's tab first when it isn't already open (chrome-extension/sidepanel.js#ensureLinkedinThreadTab), and a full LinkedIn page load + SPA hydration can itself take 10-15s before the send even starts. */
-    private static final long DEFAULT_TIMEOUT_SECONDS = 45;
+    private static final long DEFAULT_TIMEOUT_SECONDS = 100; // 30s extension poll interval + tab navigation/send time
 
     private final ChatControlBridgeService chatControlBridgeService;
     private final LinkedinManagedContactManager managedContactManager;
@@ -63,6 +71,64 @@ public class LinkedinChatSendService {
 
     /** {@code error} is set (and {@code sent} is false) either when the dispatch itself failed (no side panel open, timeout) or when the side panel reported {@code sent: false}; per-attachment outcomes are always returned so a caller can tell "message sent but this one file didn't attach" apart from a total failure. */
     public record SendOutcome(boolean sent, String error, List<Map<String, Object>> attachmentResults) {}
+
+    /** {@code draftId} is the backing {@link LinkedinReadyDraft} the extension will report {@code mark-sent} for once its own tick clicks Send; {@code error} is set (and {@code queued} false) when the text never made it into the compose box. */
+    public record QueuedOutcome(boolean queued, String error, Long draftId, int autoSendDelaySeconds) {}
+
+    /**
+     * Delayed counterpart to {@link #send}: the extension only types the text into the compose box and
+     * hands it to its own auto-send machinery (countdown + cancel widget, 1-minute tick, {@code mark-sent})
+     * instead of clicking Send right away — the same flow a locally-drafted reply goes through, so the
+     * candidate gets a window to review/cancel an externally-authored message too. A backing
+     * {@link LinkedinReadyDraft} (+ a DRAFT transcript row) is created up front so that flow has something
+     * to report {@code mark-sent} against; if the insert fails it is cancelled again rather than left pending.
+     * Text only — attachments need the immediate path.
+     */
+    public QueuedOutcome queueForAutoSend(String threadId, String text, int delaySeconds) {
+        if (text == null || text.isBlank()) {
+            return new QueuedOutcome(false, "text is required for a delayed send", null, delaySeconds);
+        }
+        if (delaySeconds <= 0 || delaySeconds > MAX_AUTO_SEND_DELAY_SECONDS) {
+            return new QueuedOutcome(false, "autoSendDelaySeconds must be between 1 and " + MAX_AUTO_SEND_DELAY_SECONDS, null, delaySeconds);
+        }
+        managedContactManager.markExternalControl(threadId, null, null);
+        String contactName = managedContactManager.findContactName(threadId).orElse(null);
+        LinkedinReadyDraft draft = readyDraftManager.create(threadId, null, contactName, null, text, true);
+        chatMessageManager.createDraft(threadId, text, draft.getId());
+
+        Map<String, Object> payload = new HashMap<>();
+        payload.put(PAYLOAD_TEXT, text);
+        payload.put(PAYLOAD_AUTO_SEND_DELAY, delaySeconds);
+        payload.put(PAYLOAD_DRAFT_ID, draft.getId());
+        if (contactName != null) payload.put(PAYLOAD_CONTACT_NAME, contactName);
+
+        Map<String, Object> result;
+        try {
+            result = chatControlBridgeService.dispatchAndWait(COMMAND_SEND_MESSAGE, threadId, payload, DEFAULT_TIMEOUT_SECONDS).get();
+        } catch (ExecutionException e) {
+            abandonDraft(draft.getId());
+            boolean timedOut = e.getCause() instanceof TimeoutException;
+            return new QueuedOutcome(false, timedOut
+                    ? "No response from the extension within " + DEFAULT_TIMEOUT_SECONDS
+                            + "s. Is a LinkedIn messaging tab open on this thread, with the side panel open?"
+                    : "Failed: " + e.getCause(), null, delaySeconds);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            abandonDraft(draft.getId());
+            return new QueuedOutcome(false, "Interrupted", null, delaySeconds);
+        }
+        if (!Boolean.TRUE.equals(result.get(RESULT_INSERTED))) {
+            abandonDraft(draft.getId());
+            return new QueuedOutcome(false, String.valueOf(result.getOrDefault("error", "text was not inserted into the compose box")), null, delaySeconds);
+        }
+        return new QueuedOutcome(true, null, draft.getId(), delaySeconds);
+    }
+
+    /** The insert never happened, so nothing should ever be sent or shown as pending for this draft. */
+    private void abandonDraft(Long draftId) {
+        readyDraftManager.setCancelled(draftId, true);
+        readyDraftManager.dismiss(draftId);
+    }
 
     public SendOutcome send(String threadId, String text, List<AttachmentInput> attachments) {
         String safeText = text == null ? "" : text;

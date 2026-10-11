@@ -69,6 +69,7 @@ public class SyncService {
     private final JsPropertyManager jsPropertyManager;
     private final DefaultValuesConfig defaultValuesConfig;
     private final FacebookPostManager facebookPostManager;
+    private final GeneratedCvSyncBuilder generatedCvSyncBuilder;
 
     public SyncService(JobPostingManager jobPostingManager,
                        AppliedVacancyManager appliedVacancyManager,
@@ -82,7 +83,8 @@ public class SyncService {
                        LLMGeminiEngine geminiEngine,
                        JsPropertyManager jsPropertyManager,
                        DefaultValuesConfig defaultValuesConfig,
-                       FacebookPostManager facebookPostManager) {
+                       FacebookPostManager facebookPostManager,
+                       GeneratedCvSyncBuilder generatedCvSyncBuilder) {
         this.jobPostingManager = jobPostingManager;
         this.appliedVacancyManager = appliedVacancyManager;
         this.noteManager = noteManager;
@@ -96,36 +98,47 @@ public class SyncService {
         this.jsPropertyManager = jsPropertyManager;
         this.defaultValuesConfig = defaultValuesConfig;
         this.facebookPostManager = facebookPostManager;
+        this.generatedCvSyncBuilder = generatedCvSyncBuilder;
     }
 
     public SyncResponse sync(SyncRequest request) {
         LocalDateTime lastSyncAt = parseDateTime(request.getLastSyncAt());
+        // Outbox clients get vacancies and Facebook posts through /api/sync/exchange instead.
+        boolean outbox = request.isOutboxMode();
 
-        applyVacancyDeliveryAcks(request.getAcknowledgedVacancyJobIds());
-        applyVacancyStatusUpdates(request.getVacancyStatusUpdates());
+        if (!outbox) {
+            applyVacancyDeliveryAcks(request.getAcknowledgedVacancyJobIds());
+            applyVacancyStatusUpdates(request.getVacancyStatusUpdates());
+        }
         applyFilterChanges(request.getFilterAdds(), request.getFilterRemoves());
         applyNoteChanges(request.getNoteUpserts(), request.getNoteDeletes());
-        applyMarkedChanges(request.getMarkedUpdates());
+        if (!outbox) {
+            applyMarkedChanges(request.getMarkedUpdates());
+            applyRecommendedClears(request.getRecommendedClears());
+        }
         applyKnowledgeBankResolutions(request.getKnowledgeBankResolutions());
         applyKnowledgeBankInterviews(request.getKnowledgeBankInterviews());
         applyLinkedinNotificationDismissals(request.getLinkedinNotificationDismissals());
-        applyFacebookPostDeletions(request.getFacebookPostDeletions());
-        applyFacebookPostHidden(request.getFacebookPostHidden());
-        applyFacebookPostUseful(request.getFacebookPostUseful());
+        if (!outbox) {
+            applyFacebookPostDeletions(request.getFacebookPostDeletions());
+            applyFacebookPostHidden(request.getFacebookPostHidden());
+            applyFacebookPostUseful(request.getFacebookPostUseful());
+        }
 
         LocalDateTime syncedAt = LocalDateTime.now().minusSeconds(SYNC_CURSOR_SAFETY_BUFFER_SECONDS);
         CvMatchService.Thresholds thresholds = cvMatchService.getThresholds();
-        return new SyncResponse(
+        SyncResponse response = new SyncResponse(
             formatDateTime(syncedAt),
-            buildVacancyDelta(lastSyncAt),
-            buildRemovedJobIds(lastSyncAt),
+            outbox ? List.of() : buildVacancyDelta(lastSyncAt),
+            outbox ? List.of() : buildRemovedJobIds(lastSyncAt),
             buildFilterEntries(),
             buildNotes(),
             thresholds.green(),
             thresholds.yellowLow(),
             thresholds.yellowHigh(),
             generatedCvManager.findAllJobIds(),
-            jobPostingManager.findAllJobIds(),
+            // null = "no reconcile this time": the device keeps whatever vacancies it has.
+            outbox ? null : jobPostingManager.findAllJobIds(),
             buildEmailMatches(),
             geminiEngine.currentApiKey(),
             geminiEngine.configuredPaidModels(),
@@ -135,8 +148,10 @@ public class SyncService {
             currentKbQuizPrompt(),
             buildKnowledgeBankDrafts(),
             buildLinkedinNotifications(),
-            buildFacebookPosts(request.getFacebookPostsDays())
+            outbox ? null : buildFacebookPosts(request.getFacebookPostsDays())
         );
+        response.setGeneratedCvs(generatedCvSyncBuilder.build(request.getCachedCvStamps()));
+        return response;
     }
 
     /** Applies Android-run AI Assistant dialogue outcomes — see {@link KnowledgeBankManager#applyAndroidResolution}. */
@@ -226,7 +241,7 @@ public class SyncService {
         jobPostingManager.confirmAndroidSynced(acknowledgedJobIds);
     }
 
-    private void applyVacancyStatusUpdates(List<VacancyStatusUpdateDto> updates) {
+    public void applyVacancyStatusUpdates(List<VacancyStatusUpdateDto> updates) {
         if (updates == null || updates.isEmpty()) return;
         for (VacancyStatusUpdateDto u : updates) {
             jobPostingManager.findByJobId(u.getJobId()).ifPresent(job -> {
@@ -329,7 +344,7 @@ public class SyncService {
      * side, so it needs real timestamp-based conflict resolution — mirrors {@code applyNoteChanges}'s
      * "newer wins" compare against the incoming {@code markedAt}.
      */
-    private void applyMarkedChanges(List<MarkedUpdateDto> updates) {
+    public void applyMarkedChanges(List<MarkedUpdateDto> updates) {
         if (updates == null || updates.isEmpty()) return;
         for (MarkedUpdateDto u : updates) {
             jobPostingManager.findByJobId(u.getJobId()).ifPresent(job -> {
@@ -337,6 +352,24 @@ public class SyncService {
                 if (incoming != null && (job.getMarkedAt() == null || incoming.isAfter(job.getMarkedAt()))) {
                     job.setMarked(u.getMarked());
                     job.setMarkedAt(incoming);
+                    job.setLastModifiedAt(LocalDateTime.now());
+                    jobPostingManager.save(job);
+                }
+            });
+        }
+    }
+
+    /**
+     * Clear-only: Android can only ever un-recommend a vacancy (the flag is set exclusively by the
+     * MCP {@code vacancy_set_recommended} tool), so no timestamp compare is needed — same monotonic
+     * "flag pushed up, never reset" idiom as dismissed in {@link #applyVacancyStatusUpdates}.
+     */
+    public void applyRecommendedClears(List<String> jobIds) {
+        if (jobIds == null || jobIds.isEmpty()) return;
+        for (String jobId : jobIds) {
+            jobPostingManager.findByJobId(jobId).ifPresent(job -> {
+                if (job.isRecommended()) {
+                    job.setRecommended(false);
                     job.setLastModifiedAt(LocalDateTime.now());
                     jobPostingManager.save(job);
                 }
@@ -525,7 +558,7 @@ public class SyncService {
         }).collect(Collectors.toList());
     }
 
-    private VacancyDto toVacancyDto(JobPosting j) {
+    public VacancyDto toVacancyDto(JobPosting j) {
         VacancyDto dto = new VacancyDto();
         dto.setJobId(j.getJobId());
         dto.setTitle(j.getTitle());
@@ -552,6 +585,8 @@ public class SyncService {
         dto.setCvMatchVectorComputedAt(j.getCvMatchVectorComputedAt() != null ? formatDateTime(j.getCvMatchVectorComputedAt()) : null);
         dto.setMarked(j.isMarked());
         dto.setMarkedAt(j.getMarkedAt() != null ? formatDateTime(j.getMarkedAt()) : null);
+        dto.setRecommended(j.isRecommended());
+        dto.setId(j.getId());
         return dto;
     }
 

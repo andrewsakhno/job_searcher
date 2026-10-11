@@ -40,6 +40,7 @@ import com.google.android.material.color.MaterialColors;
 import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import com.jobsearcher.android.MainActivity;
 import com.jobsearcher.android.R;
+import com.jobsearcher.android.cache.CvFileCache;
 import com.jobsearcher.android.db.AppDatabase;
 import com.jobsearcher.android.db.entity.FilterEntryEntity;
 import com.jobsearcher.android.db.entity.VacancyEntity;
@@ -51,6 +52,7 @@ import com.jobsearcher.android.ui.CardShatterView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -71,7 +73,10 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     private static final int SEARCH_DEBOUNCE_MS = 300;
     private static final int VECTOR_SCORE_MIN_SAVE_DELAY_MS = 5000;
     private static final int VECTOR_SCORE_MIN_STEP = 5;
-    private static final String[] CV_LANGUAGES = {"English", "Polish", "Russian", "Ukrainian"};
+    /** Sub-folder of the public Downloads directory that CV PDFs are saved into. */
+    private static final String CV_DOWNLOAD_SUBDIR = "js";
+    private static final String DEFAULT_CV_NAME = "CV";
+    private static final String[] CV_LANGUAGES ={"English", "Polish", "Russian", "Ukrainian"};
 
     /**
      * Both re-created in onViewCreated and torn down in onDestroyView, so leaving this tab
@@ -179,12 +184,26 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
             }
             rv.smoothScrollToPosition(0);
         });
+        // Keep the FAB laid out permanently and fade it via alpha: toggling GONE/VISIBLE (or Material
+        // show()/hide()) left it measured at 0x0 after a pull-to-refresh sync.
+        fabScrollTop.setAlpha(0f);
+        fabScrollTop.setClickable(false);
+        Runnable updateFabVisibility = () -> {
+                boolean show = rv.canScrollVertically(-1);
+                if (show == fabScrollTop.isClickable()) return;
+                fabScrollTop.setClickable(show);
+                fabScrollTop.animate().alpha(show ? 1f : 0f).setDuration(150).start();
+        };
         rv.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
-                fabScrollTop.setVisibility(recyclerView.canScrollVertically(-1) ? View.VISIBLE : View.GONE);
+                updateFabVisibility.run();
             }
         });
+        // The async DiffUtil list swap (after a sync/refresh) can change scrollability without any
+        // scroll event; re-evaluate after every completed layout pass (post-from-observer ran before
+        // layout and saw stale offsets).
+        rv.getViewTreeObserver().addOnGlobalLayoutListener(updateFabVisibility::run);
 
         tvBanner = view.findViewById(R.id.tv_new_vacancies_banner);
 
@@ -463,6 +482,19 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     }
 
     @Override
+    public void onClearRecommended(VacancyEntity vacancy) {
+        String keyword = etSearch.getText().toString().trim();
+        dbExecutor.execute(() -> {
+            db.vacancyDao().clearRecommended(vacancy.jobId);
+            List<VacancyEntity> updated = db.vacancyDao().searchOnce(keyword);
+            runOnUi(() -> {
+                rawVacancies = updated != null ? updated : new ArrayList<>();
+                recompute();
+            });
+        });
+    }
+
+    @Override
     public void onReload(VacancyEntity vacancy) {
         String keyword = etSearch.getText().toString().trim();
         networkExecutor.execute(() -> {
@@ -614,24 +646,37 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
     private void downloadPdf(String host, VacancyEntity vacancy, String candidateName) {
         networkExecutor.execute(() -> {
             try {
-                byte[] bytes = db.vacancyPdfDao().getPdfBytes(vacancy.jobId);
-                if (bytes == null || bytes.length == 0) {
+                byte[] bytes;
+                String name = candidateName;
+                // Cache-first: sync keeps the PDFs in the app's file cache, so this is usually offline.
+                CvFileCache.Entry cached = new CvFileCache(requireContext()).find(vacancy.jobId);
+                if (cached != null) {
+                    bytes = Files.readAllBytes(cached.file.toPath());
+                    name = cached.candidateName;
+                } else {
+                    String resolvedHost = host != null ? host : syncManager.resolveHost();
+                    if (resolvedHost == null) {
+                        toastOnUi(getString(R.string.toast_webapp_unreachable));
+                        return;
+                    }
                     Response<okhttp3.ResponseBody> resp =
-                        syncManager.apiFor(host).getGeneratedCvPdf(vacancy.jobId).execute();
-                    if (resp.isSuccessful() && resp.body() != null) {
-                        bytes = resp.body().bytes();
-                        // Persist so the next download of this CV is fully offline.
-                        db.vacancyPdfDao().updatePdfBytes(vacancy.jobId, bytes);
-                    } else {
+                        syncManager.apiFor(resolvedHost).getGeneratedCvPdf(vacancy.jobId).execute();
+                    if (!resp.isSuccessful() || resp.body() == null) {
                         toastOnUi(getString(R.string.toast_download_failed, "HTTP " + resp.code()));
                         return;
                     }
+                    bytes = resp.body().bytes();
                 }
-                savePdfToDownloads(host, vacancy, candidateName, bytes);
+                savePdfToDownloads(host, vacancy, name, bytes);
             } catch (Exception e) {
                 toastOnUi(getString(R.string.toast_download_failed, e.getMessage()));
             }
         });
+    }
+
+    @Override
+    public void onDownloadCv(VacancyEntity vacancy) {
+        downloadPdf(null, vacancy, DEFAULT_CV_NAME);
     }
 
     /**
@@ -648,7 +693,7 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
                 values.put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf");
-                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + CV_DOWNLOAD_SUBDIR);
                 Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (uri == null) {
                     toastOnUi(getString(R.string.toast_download_failed, "MediaStore insert failed"));
@@ -666,7 +711,12 @@ public class VacanciesFragment extends Fragment implements VacancyAdapter.Action
                     runOnUi(() -> storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE));
                     return;
                 }
-                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                File dir = new File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), CV_DOWNLOAD_SUBDIR);
+                if (!dir.isDirectory() && !dir.mkdirs()) {
+                    toastOnUi(getString(R.string.toast_download_failed, "Cannot create " + dir));
+                    return;
+                }
                 File file = new File(dir, filename);
                 try (FileOutputStream out = new FileOutputStream(file)) {
                     out.write(bytes);

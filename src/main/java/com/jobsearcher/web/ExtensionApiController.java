@@ -928,6 +928,13 @@ public class ExtensionApiController {
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of("id", requestId));
     }
 
+    /** The extension has an approved draft to send but no LinkedIn messaging tab is open (it never opens one itself) — surfaces a "please open LinkedIn" prompt to the webapp/Android agent status. */
+    @PostMapping("/api/extension/linkedin-chat/needs-tab")
+    public ResponseEntity<Void> needsLinkedinTab() {
+        agentStatusService.publish("error", null, null, "No LinkedIn messaging tab is open in Chrome. Open https://www.linkedin.com/messaging/ so the approved message can be sent.");
+        return ResponseEntity.noContent().build();
+    }
+
     /** The extension actually clicked LinkedIn's Send button for this draft — closes the loop back to the webapp/Android. */
     @PatchMapping("/api/extension/linkedin-chat/ready-drafts/{id}/mark-sent")
     public ResponseEntity<ReadyDraftView> markSent(@PathVariable Long id) {

@@ -204,6 +204,17 @@ public class JobApiController {
         jobPostingManager.save(job);
     }
 
+    /** Clear-only: the "recommended" flag can only be set via the MCP {@code vacancy_set_recommended} tool. */
+    @PatchMapping("/recommended/clear")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void clearRecommended(@RequestParam String jobId) {
+        JobPosting job = jobPostingManager.findByJobId(jobId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        job.setRecommended(false);
+        job.setLastModifiedAt(LocalDateTime.now());
+        jobPostingManager.save(job);
+    }
+
     /** Step 1 of the "Flow" auto-apply button: remember the vacancy is being applied to before the extension does anything. */
     @PatchMapping("/flow/start")
     @ResponseStatus(HttpStatus.NO_CONTENT)

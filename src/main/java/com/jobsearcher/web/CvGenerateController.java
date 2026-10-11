@@ -176,6 +176,36 @@ public class CvGenerateController {
         }
     }
 
+    /**
+     * Attaches an existing Tailored CV from another vacancy ({@code sourceJobId}) onto {@code
+     * targetJobId} — no LLM call, see {@link CvGenerationService#attachCv}. 404 if either vacancy or the
+     * source CV doesn't exist.
+     */
+    @PostMapping("/api/cv-generate/attach")
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> attach(@RequestBody Map<String, String> body) {
+        String targetJobId = body.get("targetJobId");
+        String sourceJobId = body.get("sourceJobId");
+        if (targetJobId == null || targetJobId.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "targetJobId is required"));
+        }
+        if (sourceJobId == null || sourceJobId.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "sourceJobId is required"));
+        }
+        if (jobPostingManager.findByJobId(targetJobId).isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Vacancy not found: " + targetJobId));
+        }
+        try {
+            GeneratedCv cv = generationService.attachCv(targetJobId, sourceJobId, null, body.get("language"));
+            return ResponseEntity.ok(meta(cv));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            log.warn("Failed to attach CV from {} to {}: {}", sourceJobId, targetJobId, e.getMessage());
+            return ResponseEntity.badRequest().body(Map.of("error", "Failed to attach CV: " + e.getMessage()));
+        }
+    }
+
     @GetMapping("/api/cv-generate/poll/{id}")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> poll(@PathVariable String id) {

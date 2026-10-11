@@ -136,8 +136,7 @@
                 android:layout_margin="16dp"
                 app:fabSize="mini"
                 app:srcCompat="@android:drawable/arrow_up_float"
-                android:contentDescription="@string/fab_scroll_top_desc"
-                android:visibility="gone"/>
+                android:contentDescription="@string/fab_scroll_top_desc"/>
         </FrameLayout>
     </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 

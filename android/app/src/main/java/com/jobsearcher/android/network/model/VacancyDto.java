@@ -29,4 +29,6 @@ public class VacancyDto {
     @SerializedName("cvMatchVectorComputedAt")    public String cvMatchVectorComputedAt;
     @SerializedName("marked")   public Boolean marked;
     @SerializedName("markedAt") public String markedAt;
+    @SerializedName("recommended") public Boolean recommended;
+    @SerializedName("id") public Long id;
 }

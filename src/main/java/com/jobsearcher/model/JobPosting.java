@@ -241,6 +241,14 @@ public class JobPosting {
     @Column(name = "marked_at")
     private LocalDateTime markedAt;
 
+    /**
+     * "Recommended" flag — set only by an external model through the MCP {@code vacancy_set_recommended}
+     * tool, never by a UI toggle; the user can only clear it (webapp icon click / Android clear sync).
+     * Nullable on purpose (see ddl-auto note: new NOT NULL columns on a populated table never get added).
+     */
+    @Column(columnDefinition = "boolean")
+    private Boolean recommended;
+
     /** Set once, the moment the "Flow" auto-apply button is clicked — persists even if the extension never finishes. */
     @Column(name = "flow_started_at")
     private LocalDateTime flowStartedAt;
@@ -424,6 +432,9 @@ public class JobPosting {
 
     public boolean isMarked() { return Boolean.TRUE.equals(marked); }
     public void setMarked(Boolean marked) { this.marked = marked; }
+
+    public boolean isRecommended() { return Boolean.TRUE.equals(recommended); }
+    public void setRecommended(Boolean recommended) { this.recommended = recommended; }
 
     public LocalDateTime getMarkedAt() { return markedAt; }
     public void setMarkedAt(LocalDateTime markedAt) { this.markedAt = markedAt; }

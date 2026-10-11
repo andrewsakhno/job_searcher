@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -19,6 +20,17 @@ public interface GeneratedCvRepository extends JpaRepository<GeneratedCv, Long> 
     /** jobIds with a usable generated CV; NULL status predates the ERROR state and counts as OK. */
     @Query("select g.jobId from GeneratedCv g where g.status is null or g.status = 'OK'")
     List<String> findAllJobIds();
+
+    /** Lightweight (no BLOB) view of a syncable CV: usable status and a rendered PDF present. */
+    interface CvStamp {
+        String getJobId();
+        LocalDateTime getUpdatedAt();
+    }
+
+    /** Stamps of every usable CV that already has a rendered PDF — the candidates for Android's file cache. */
+    @Query("select g.jobId as jobId, g.updatedAt as updatedAt from GeneratedCv g "
+            + "where g.pdfBytes is not null and (g.status is null or g.status = 'OK') order by g.updatedAt desc")
+    List<CvStamp> findSyncableStamps();
 
     @Query("select g.jobId from GeneratedCv g where g.status = 'ERROR'")
     List<String> findErrorJobIds();

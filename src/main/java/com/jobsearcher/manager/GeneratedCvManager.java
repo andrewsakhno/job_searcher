@@ -145,8 +145,16 @@ public class GeneratedCvManager {
             cv.setHtmlText(htmlText);
             cv.setPdfBytes(pdfBytes);
             cv.setAtsWarning(atsWarning);
+            // New PDF bytes: bump the stamp so Android's file cache (keyed on it) re-downloads.
+            cv.setUpdatedAt(LocalDateTime.now());
             repository.save(cv);
         });
+    }
+
+    /** Stamps (jobId + updatedAt, no BLOB) of usable CVs with a rendered PDF — see {@code GeneratedCvSyncBuilder}. */
+    @Transactional(readOnly = true)
+    public java.util.List<GeneratedCvRepository.CvStamp> findSyncableStamps() {
+        return repository.findSyncableStamps();
     }
 
     /** jobIds of every vacancy that currently has a usable generated CV — for the webapp table and Android sync. */
@@ -176,5 +184,32 @@ public class GeneratedCvManager {
     @Transactional
     public void deleteByJobId(String jobId) {
         repository.deleteByJobId(jobId);
+    }
+
+    /**
+     * Copies an already-generated CV from {@code sourceJobId} onto {@code targetJobId} — content,
+     * language, provider, and the already-rendered HTML/PDF pair — overwriting whatever
+     * {@code targetJobId} already had. Empty if {@code sourceJobId} has no {@link GeneratedCv} row.
+     * The copied {@link GeneratedCv#getContentJson()} still names the source vacancy in its
+     * {@code vacancy_title} field and the HTML/PDF still reflect that — callers that care (see
+     * {@code CvGenerationService#attachCv}) are expected to patch the title and re-render afterward.
+     */
+    @Transactional
+    public Optional<GeneratedCv> attachExistingCv(String targetJobId, String sourceJobId) {
+        Optional<GeneratedCv> sourceOpt = repository.findByJobId(sourceJobId);
+        if (sourceOpt.isEmpty()) return Optional.empty();
+        GeneratedCv source = sourceOpt.get();
+        GeneratedCv target = repository.findByJobId(targetJobId)
+                .orElseGet(() -> new GeneratedCv(targetJobId, source.getLanguage(), source.getContentJson(), source.getProvider()));
+        target.setLanguage(source.getLanguage());
+        target.setContentJson(source.getContentJson());
+        target.setProvider(source.getProvider());
+        target.setStatus("OK");
+        target.setHtmlText(source.getHtmlText());
+        target.setPdfBytes(source.getPdfBytes());
+        target.setAtsWarning(source.getAtsWarning());
+        target.setPendingClarifications(null);
+        target.setUpdatedAt(LocalDateTime.now());
+        return Optional.of(repository.save(target));
     }
 }

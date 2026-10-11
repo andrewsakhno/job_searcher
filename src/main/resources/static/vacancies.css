@@ -359,6 +359,19 @@ th .col-filter-btn.active { color: #ffc107; }
     font-size: 0.85rem;
     vertical-align: middle;
 }
+.recommended-icon,
+.recommended-btn {
+    color: #f0ad00;
+}
+.recommended-btn {
+    background: none;
+    border: 0;
+    padding: 0 2px;
+    font-size: 0.95rem;
+    vertical-align: middle;
+    cursor: pointer;
+}
+.recommended-btn:hover { color: #b37d00; }
 .preferred-badge {
     background-color: #d1e7dd !important;
     border-color: #a3cfbb !important;

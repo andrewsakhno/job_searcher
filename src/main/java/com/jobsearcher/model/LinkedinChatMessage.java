@@ -2,8 +2,7 @@ package com.jobsearcher.model;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
+import jakarta.persistence.Convert;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -51,7 +50,7 @@ public class LinkedinChatMessage {
      * once actually sent — see {@code LinkedinChatMessageManager#markSent}/{@code #appendNew}) is
      * {@link LinkedinMessageStatus#SEND}.
      */
-    @Enumerated(EnumType.STRING)
+    @Convert(converter = LinkedinMessageStatusConverter.class)
     @Column(name = "status", nullable = false)
     private LinkedinMessageStatus status = LinkedinMessageStatus.SEND;
 
