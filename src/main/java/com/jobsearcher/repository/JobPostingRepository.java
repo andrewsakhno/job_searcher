@@ -393,4 +393,22 @@ public interface JobPostingRepository extends JpaRepository<JobPosting, Long>, J
             ORDER BY j.cvMatchVectorComputedAt ASC NULLS FIRST, j.discoveredAt DESC
             """)
     List<JobPosting> findUnscoredForVectorMatch(@Param("retryBefore") LocalDateTime retryBefore, Pageable pageable);
+
+    /**
+     * Batch for {@code DescriptionBackfillScheduler}: live, non-dismissed jobs with no description text,
+     * never attempted or last attempted before {@code retryBefore} (so a source that never yields a
+     * description isn't refetched every tick). Never-attempted rows first, then most recently discovered.
+     */
+    @Query("""
+            SELECT j FROM JobPosting j
+            WHERE (j.description IS NULL OR j.description = '')
+              AND j.url IS NOT NULL
+              AND (j.dismissed IS NULL OR j.dismissed = false)
+              AND j.linkStatus NOT IN :deadStatuses
+              AND (j.descriptionFetchAttemptedAt IS NULL OR j.descriptionFetchAttemptedAt < :retryBefore)
+            ORDER BY j.descriptionFetchAttemptedAt ASC NULLS FIRST, j.discoveredAt DESC
+            """)
+    List<JobPosting> findMissingDescription(@Param("deadStatuses") List<LinkStatus> deadStatuses,
+                                            @Param("retryBefore") LocalDateTime retryBefore,
+                                            Pageable pageable);
 }

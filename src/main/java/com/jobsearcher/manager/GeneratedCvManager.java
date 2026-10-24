@@ -11,6 +11,10 @@ import java.util.Optional;
 @Component
 public class GeneratedCvManager {
 
+    public static final String STATUS_OK = "OK";
+    public static final String STATUS_ERROR = "ERROR";
+    public static final String STATUS_NEEDS_INPUT = "NEEDS_INPUT";
+
     private final GeneratedCvRepository repository;
 
     public GeneratedCvManager(GeneratedCvRepository repository) {
@@ -46,7 +50,7 @@ public class GeneratedCvManager {
                     existing.setLanguage(language);
                     existing.setContentJson(contentJson);
                     existing.setProvider(provider);
-                    existing.setStatus("OK");
+                    existing.setStatus(STATUS_OK);
                     existing.setHtmlText(null);
                     existing.setPdfBytes(null);
                     existing.setAtsWarning(null);
@@ -73,7 +77,7 @@ public class GeneratedCvManager {
         GeneratedCv cv = existing.orElseGet(() -> new GeneratedCv(jobId, language, null, provider));
         cv.setLanguage(language);
         cv.setProvider(provider);
-        cv.setStatus("ERROR");
+        cv.setStatus(STATUS_ERROR);
         cv.setContentJson(null);
         cv.setHtmlText(errorHtml);
         cv.setPdfBytes(null);
@@ -97,7 +101,7 @@ public class GeneratedCvManager {
         GeneratedCv cv = existing.orElseGet(() -> new GeneratedCv(jobId, language, null, provider));
         cv.setLanguage(language);
         cv.setProvider(provider);
-        cv.setStatus("NEEDS_INPUT");
+        cv.setStatus(STATUS_NEEDS_INPUT);
         cv.setContentJson(null);
         cv.setHtmlText(null);
         cv.setPdfBytes(null);
@@ -118,7 +122,7 @@ public class GeneratedCvManager {
 
     /** NULL status predates the ERROR/NEEDS_INPUT states and counts as a working CV. */
     private boolean isOk(String status) {
-        return status == null || "OK".equals(status);
+        return status == null || STATUS_OK.equals(status);
     }
 
     /** Saves user-edited JSON content, keeping language/provider as-is; clears the now-stale rendered HTML/PDF. */
@@ -126,12 +130,29 @@ public class GeneratedCvManager {
     public Optional<GeneratedCv> updateContent(String jobId, String contentJson) {
         return repository.findByJobId(jobId).map(cv -> {
             cv.setContentJson(contentJson);
-            cv.setStatus("OK");
+            cv.setStatus(STATUS_OK);
             cv.setHtmlText(null);
             cv.setPdfBytes(null);
             cv.setAtsWarning(null);
             cv.setUpdatedAt(LocalDateTime.now());
             return repository.save(cv);
+        });
+    }
+
+    /**
+     * Like {@link #updateRendered}, but for a render the ATS check judged blank/unreadable: keeps the
+     * artifacts for inspection while flipping the row to {@code ERROR} so it never counts as a working
+     * CV (excluded from {@link #findLatestWorking}, sync, and attach-by-copy candidates).
+     */
+    @Transactional
+    public void updateRenderedUnusable(String jobId, String htmlText, byte[] pdfBytes, String atsWarning) {
+        repository.findByJobId(jobId).ifPresent(cv -> {
+            cv.setHtmlText(htmlText);
+            cv.setPdfBytes(pdfBytes);
+            cv.setAtsWarning(atsWarning);
+            cv.setStatus(STATUS_ERROR);
+            cv.setUpdatedAt(LocalDateTime.now());
+            repository.save(cv);
         });
     }
 
@@ -147,6 +168,18 @@ public class GeneratedCvManager {
             cv.setAtsWarning(atsWarning);
             // New PDF bytes: bump the stamp so Android's file cache (keyed on it) re-downloads.
             cv.setUpdatedAt(LocalDateTime.now());
+            repository.save(cv);
+        });
+    }
+
+    /**
+     * Backfills only the viewer HTML of an existing row, leaving {@code pdf_bytes}, the ATS outcome and
+     * {@code updatedAt} untouched — a read path must never replace a stored PDF. No-op if the row is gone.
+     */
+    @Transactional
+    public void updateHtml(String jobId, String htmlText) {
+        repository.findByJobId(jobId).ifPresent(cv -> {
+            cv.setHtmlText(htmlText);
             repository.save(cv);
         });
     }
@@ -204,7 +237,7 @@ public class GeneratedCvManager {
         target.setLanguage(source.getLanguage());
         target.setContentJson(source.getContentJson());
         target.setProvider(source.getProvider());
-        target.setStatus("OK");
+        target.setStatus(STATUS_OK);
         target.setHtmlText(source.getHtmlText());
         target.setPdfBytes(source.getPdfBytes());
         target.setAtsWarning(source.getAtsWarning());

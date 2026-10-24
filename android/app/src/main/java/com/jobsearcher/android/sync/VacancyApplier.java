@@ -102,6 +102,7 @@ public class VacancyApplier implements EntityApplier {
             case "marked": e.marked = JsonFields.bool(v); break;
             case "markedAt": e.markedAt = JsonFields.string(v); break;
             case "recommended": e.recommended = JsonFields.bool(v); break;
+            case "imported": e.imported = JsonFields.bool(v); break;
             case "id": e.serverId = JsonFields.longValue(v); break;
             default: break; // jobId (the key) and anything this build doesn't know about
         }

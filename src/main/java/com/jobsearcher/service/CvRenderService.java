@@ -40,6 +40,10 @@ public class CvRenderService {
 
     /** Below this expected-content size the length ratio check is skipped — too small to reason about. */
     private static final int MIN_EXPECTED_CHARS = 200;
+    /** Absolute floor of extracted non-space text: anything shorter is a blank/corrupt render regardless of the source. */
+    static final int MIN_EXTRACTED_CHARS = 150;
+    static final String BLANK_RENDER_WARNING =
+            "Extracted text too short (< " + MIN_EXTRACTED_CHARS + " chars); probable empty or corrupt document rendering";
     /** Warn when extracted non-space text is under this fraction of the source content (clipping/overlap). */
     private static final double MIN_LENGTH_RATIO = 0.5;
     /** Absolute floor of replacement/undefined chars before the ratio gate even applies (font/glyph loss). */
@@ -80,10 +84,12 @@ public class CvRenderService {
     /**
      * Best-effort ATS-readability check of a freshly-rendered CV PDF. Extracts the text back out
      * (PDFBox {@link PDFTextStripper}) and tests three signals against the {@link CvDocument} that
-     * produced it; returns a human-readable warning reason (multiple joined with {@code "; "}) or
-     * {@code null} when nothing looks wrong. Thresholds are intentionally loose — this is a passive
+     * produced it; returns an {@link AtsResult} whose human-readable warning (multiple joined with
+     * {@code "; "}) is {@code null} when nothing looks wrong. Thresholds are intentionally loose — this is a passive
      * quality signal, so it errs toward staying silent rather than crying wolf on a fine CV:
      * <ul>
+     *   <li><b>Blank floor</b> — fewer than {@value #MIN_EXTRACTED_CHARS} non-space chars extracted
+     *       (or a missing/unparseable PDF) short-circuits as a {@link AtsResult#blank()} result.</li>
      *   <li><b>Name presence</b> — fewer than half of the candidate name's significant tokens
      *       survive in the extracted text (a strong sign the header rendered as unselectable
      *       image-like glyphs or got pushed off-page).</li>
@@ -97,16 +103,21 @@ public class CvRenderService {
      * </ul>
      * A PDF that cannot even be re-opened/parsed is itself reported as unreadable.
      */
-    public String verifyAts(CvDocument doc, byte[] pdfBytes) {
-        if (doc == null || pdfBytes == null || pdfBytes.length == 0) return null;
+    public AtsResult verifyAts(CvDocument doc, byte[] pdfBytes) {
+        if (pdfBytes == null || pdfBytes.length == 0) return AtsResult.blank(BLANK_RENDER_WARNING);
+        if (doc == null) return AtsResult.PASSED;
         String extracted;
         try (PDDocument document = PDDocument.load(pdfBytes)) {
             extracted = new PDFTextStripper().getText(document);
         } catch (Exception e) {
             log.warn("ATS check: could not extract text from rendered PDF: {}", e.getMessage());
-            return "rendered PDF is not machine-readable (" + e.getMessage() + ")";
+            return AtsResult.blank("rendered PDF is not machine-readable (" + e.getMessage() + ")");
         }
         if (extracted == null) extracted = "";
+        // Signal 0 — sanity floor: a near-empty PDF is unusable no matter how small the source was.
+        if (nonSpaceLength(extracted) < MIN_EXTRACTED_CHARS) {
+            return AtsResult.blank(BLANK_RENDER_WARNING);
+        }
         String norm = extracted.toLowerCase().replaceAll("\\s+", " ").trim();
         List<String> warnings = new ArrayList<>();
 
@@ -134,7 +145,23 @@ public class CvRenderService {
             warnings.add("many unreadable/replacement characters (" + bad + ") — possible missing font glyphs");
         }
 
-        return warnings.isEmpty() ? null : String.join("; ", warnings);
+        return warnings.isEmpty() ? AtsResult.PASSED : AtsResult.warning(String.join("; ", warnings));
+    }
+
+    /**
+     * Outcome of {@link #verifyAts}: {@code warning} is null when nothing looks wrong; {@code blank}
+     * marks a PDF that is empty/unreadable and must never be stored as a working ({@code OK}) CV.
+     */
+    public record AtsResult(String warning, boolean blank) {
+        public static final AtsResult PASSED = new AtsResult(null, false);
+
+        static AtsResult warning(String warning) {
+            return new AtsResult(warning, false);
+        }
+
+        static AtsResult blank(String warning) {
+            return new AtsResult(warning, true);
+        }
     }
 
     /** Letter-only, lowercased name tokens of length ≥ 2 (drops initials/punctuation so one diacritic slip doesn't fail the check). */

@@ -10,6 +10,8 @@ public interface LinkedinChatMessageRepository extends JpaRepository<LinkedinCha
 
     List<LinkedinChatMessage> findByThreadIdOrderByPositionAsc(String threadId);
 
+    Optional<LinkedinChatMessage> findFirstByThreadIdAndStatusOrderByPositionDesc(String threadId, com.jobsearcher.model.LinkedinMessageStatus status);
+
     long countByThreadId(String threadId);
 
     void deleteByThreadId(String threadId);

@@ -86,34 +86,73 @@
 
   document.addEventListener('click', onClick, true);
 
+  const FILE_INPUT_SELECTOR = 'input[type="file"]';
+  const FILE_INPUT_FALLBACK_SELECTOR = '#file-input, spl-dropzone input, oc-apply-with-resume input, .dropzone input, ' +
+      '[class*="dropzone" i] input, [class*="upload" i] input, input[type="file"]';
+  // Containers custom upload widgets (React Dropzone, PrimeNG p-fileupload, Ant Design Upload, ...) listen on for drops.
+  const FILE_DROPZONE_SELECTOR = '.dropzone, [class*="dropzone" i], [class*="upload" i], spl-dropzone, ' +
+      'oc-apply-with-resume, p-fileupload, [data-testid*="drop" i]';
+  const FILE_DRAG_EVENT_TYPES = ['dragenter', 'dragover', 'drop'];
+  const FILE_DEFAULT_NAME = 'ANDREI SAKHNO - CV.pdf';
+  const FILE_DEFAULT_MIME = 'application/pdf';
+
+  const isFileInput = (el) => el instanceof HTMLInputElement && el.type === 'file';
+
+  /** First element under `root` (open shadow roots included, recursively) matching `selector` and `predicate`. */
+  function deepFind(root, selector, predicate = () => true) {
+    const direct = Array.from(root.querySelectorAll(selector)).find(predicate);
+    if (direct) return direct;
+    for (const host of root.querySelectorAll('*')) {
+      const deep = host.shadowRoot && deepFind(host.shadowRoot, selector, predicate);
+      if (deep) return deep;
+    }
+    return null;
+  }
+
+  function resolveXPathOrCss(selector) {
+    if (!selector) return null;
+    try {
+      const el = document.evaluate(selector, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+      if (el) return el;
+    } catch (e) {}
+    try { return document.querySelector(selector); } catch (e) { return null; }
+  }
+
+  /** The selector's own file input, else one inside the element it names (a dropzone wrapper), else any on the page. */
+  function findFileInput(target) {
+    if (isFileInput(target)) return target;
+    if (target instanceof Element) {
+      const inside = deepFind(target, FILE_INPUT_SELECTOR, isFileInput)
+          || (target.shadowRoot && deepFind(target.shadowRoot, FILE_INPUT_SELECTOR, isFileInput));
+      if (inside) return inside;
+    }
+    return deepFind(document, FILE_INPUT_FALLBACK_SELECTOR, isFileInput);
+  }
+
   /** Drops a base64-encoded file into a file input via DataTransfer — the only way script can populate `input.files`, since assigning a path is blocked by browsers. */
   function insertFile(xpath, base64, filename, mime) {
-    let el = null;
-    if (xpath) {
-      try {
-        el = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
-      } catch (e) {}
-      if (!el) {
-        try { el = document.querySelector(xpath); } catch (e) {}
-      }
-    }
-    if (!(el instanceof HTMLInputElement) || el.type !== 'file') {
-      el = document.querySelector('#file-input, input[type="file"], spl-dropzone input, oc-apply-with-resume input');
-      if (!(el instanceof HTMLInputElement) || el.type !== 'file') {
-        const deepInputs = Array.from(document.querySelectorAll('*')).flatMap(n => n.shadowRoot ? Array.from(n.shadowRoot.querySelectorAll('input[type="file"], #file-input')) : []);
-        if (deepInputs.length > 0) el = deepInputs[0];
-      }
-      if (!(el instanceof HTMLInputElement) || el.type !== 'file') return false;
-    }
+    const target = resolveXPathOrCss(xpath);
+    const input = findFileInput(target);
+    if (!input) return false;
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    const file = new File([bytes], filename || 'ANDREI SAKHNO - CV.pdf', { type: mime || 'application/pdf' });
+    const file = new File([bytes], filename || FILE_DEFAULT_NAME, { type: mime || FILE_DEFAULT_MIME });
     const dt = new DataTransfer();
     dt.items.add(file);
-    el.files = dt.files;
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new Event('input', { bubbles: true }));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    // Drop-driven widgets (React Dropzone, PrimeNG, Ant Design) only register a file through their own
+    // drop handler, so replay a drag cycle on the dropzone itself — once, on the zone only, since a drop
+    // dispatched on the inner input would bubble to the same zone listener a second time.
+    const zone = (target instanceof Element && target !== input && target.contains(input) ? target : null)
+        || input.closest(FILE_DROPZONE_SELECTOR);
+    if (zone) {
+      for (const type of FILE_DRAG_EVENT_TYPES) {
+        zone.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      }
+    }
     return true;
   }
 
@@ -632,11 +671,39 @@
     sel.removeAllRanges();
     sel.addRange(range);
     document.execCommand('insertText', false, text);
+    // execCommand silently no-ops when the box can't take focus (e.g. a backgrounded tab) — fall back to
+    // writing the paragraph directly so the input event below still has real content behind it.
+    if (normalizeComposeText(box.textContent) !== normalizeComposeText(text)) {
+      const p = document.createElement('p');
+      p.textContent = text;
+      box.replaceChildren(p);
+    }
     try {
       box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
       box.dispatchEvent(new Event('change', { bubbles: true }));
     } catch (e) {}
-    return true;
+    return normalizeComposeText(box.textContent) === normalizeComposeText(text);
+  }
+
+  function normalizeComposeText(s) {
+    return (s || '').replace(/\s+/g, ' ').trim();
+  }
+
+  const COMPOSE_BOX_READY_TIMEOUT_MS = 4000;
+
+  /**
+   * Insert path shared by the immediate send and the delayed (insert-only) chat_send_message: an
+   * unaccepted InMail / message request has no editable compose box until its banner's Accept is clicked,
+   * so accept first, then wait for the box before typing. Returns a precise error instead of a bare false.
+   */
+  async function prepareAndInsertLinkedInReply(text) {
+    const inmailAccepted = await acceptLinkedInInmailIfPresent();
+    const box = await waitUntil(() =>
+      document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]'),
+      COMPOSE_BOX_READY_TIMEOUT_MS, 150);
+    if (!box) return { ok: false, inmailAccepted, error: inmailAccepted ? 'compose box not found after accepting InMail' : 'compose box not found (unaccepted InMail / message request?)' };
+    if (!insertLinkedInReply(text)) return { ok: false, inmailAccepted, error: 'text did not land in the compose box' };
+    return { ok: true, inmailAccepted };
   }
 
   /**
@@ -754,6 +821,23 @@
     return results;
   }
 
+  const INMAIL_ACCEPT_KEYWORDS = ['accept', 'interested'];
+
+  /** An unaccepted InMail locks the compose form until its banner's Accept/Interested button is clicked — click it (if present) and give the form a beat to unlock. Returns whether a button was clicked. */
+  async function acceptLinkedInInmailIfPresent() {
+    let btn = document.querySelector('button[data-control-name="accept_inmail"], .msg-inmail-accept-button');
+    if (!btn) {
+      btn = [...document.querySelectorAll('.msg-s-message-list-container button, .msg-thread button')].find((el) => {
+        const label = (el.textContent || '').trim().toLowerCase();
+        return INMAIL_ACCEPT_KEYWORDS.some((k) => label === k || label.startsWith(`${k} `));
+      });
+    }
+    if (!btn || btn.disabled) return false;
+    btn.click();
+    await new Promise((r) => setTimeout(r, 500));
+    return true;
+  }
+
   /**
    * Inserts the reply into the open conversation's compose box, attaches any `attachments` ({name,
    * contentType, dataBase64}) via attachFilesToLinkedInCompose, and once LinkedIn's own Send button
@@ -766,15 +850,17 @@
    */
   async function insertAndSendLinkedInReply(text, attachments) {
     const attachmentResults = attachments && attachments.length ? await attachFilesToLinkedInCompose(attachments) : [];
-    if (text && !insertLinkedInReply(text) && !attachmentResults.some((r) => r.ok)) {
-      return { inserted: false, sent: false, attachmentResults };
+    const insert = text ? await prepareAndInsertLinkedInReply(text) : { ok: false, inmailAccepted: await acceptLinkedInInmailIfPresent() };
+    const inmailAccepted = insert.inmailAccepted;
+    if (!insert.ok && !attachmentResults.some((r) => r.ok)) {
+      return { inserted: false, sent: false, error: insert.error || 'nothing was inserted', attachmentResults };
     }
     const waitForEnabledSendButton = () => waitUntil(() => {
       const candidate = findLinkedInSendButton();
       return candidate && !candidate.disabled ? candidate : null;
     }, 5000, 100);
     let btn = await waitForEnabledSendButton();
-    if (!btn) return { inserted: true, sent: false, error: 'send button not found or disabled', attachmentResults };
+    if (!btn) return { inserted: true, sent: false, error: 'Send button disabled / InMail prompt not accepted', attachmentResults };
     // LinkedIn's button un-disables a beat before its React submit handler sees the new box content, so a
     // click fired the instant it enables is sometimes silently ignored (text stays in the box, nothing posts).
     await new Promise((r) => setTimeout(r, 400));
@@ -793,26 +879,50 @@
       btn = retryBtn;
       btn.click();
     }
-    // A successful click() doesn't guarantee LinkedIn actually posted the message (e.g. a stale/wrong
-    // compose box, or the click landing before the form's own submit handler was ready) — confirm it
-    // really landed by waiting for the transcript's own last message to become this exact text as 'me'
-    // (or, for an attachment-only send with no text, to simply carry an attachment as 'me'), same
-    // exact-match idiom as clearLinkedInComposeBoxIfMatches/sendLinkedInReply above, instead of trusting
-    // the click alone and letting the MCP caller record a send that never happened.
-    const confirmed = await waitUntil(() => {
-      const messages = scrapeLinkedInChat();
-      const last = messages[messages.length - 1];
-      if (!last || last.sender !== 'me') return null;
+    // Two-factor confirmation: the transcript can lag behind the actual send (websocket delay, DOM
+    // formatting differences), so either signal counts — (A) the compose box emptied (LinkedIn's form
+    // accepted and posted it), or (B) the message shows up in the transcript. Attachment-only sends have
+    // no text to clear, so they rely on (B) alone.
+    const verifiedBy = await waitUntil(() => {
       if (text) {
-        const lastNorm = (last.text || '').replace(/\s+/g, ' ').trim();
-        const textNorm = (text || '').replace(/\s+/g, ' ').trim();
-        if (lastNorm === textNorm) return true;
-        if (lastNorm.length >= 20 && (textNorm.startsWith(lastNorm) || lastNorm.startsWith(textNorm.slice(0, 50)))) return true;
-        return null;
+        const box = findLinkedInComposeBox();
+        if (box && normalizeComposeText(box.textContent) === '') return SEND_VERIFIED_BY.COMPOSE_CLEARED;
       }
-      return last.attachments && last.attachments.length ? true : null;
-    }, 7000, 200);
-    return { inserted: true, sent: !!confirmed, attachmentResults };
+      return transcriptShowsSentMessage(text) ? SEND_VERIFIED_BY.TRANSCRIPT_MATCH : null;
+    }, SEND_CONFIRM_TIMEOUT_MS, SEND_CONFIRM_POLL_MS);
+    if (!verifiedBy) {
+      const box = findLinkedInComposeBox();
+      const stillInBox = text && box && normalizeComposeText(box.textContent).length > 0;
+      return { inserted: true, sent: false, inmailAccepted, attachmentResults,
+        error: stillInBox ? 'Send clicked but text remained in compose box (send blocked by LinkedIn)' : 'Send timed out without confirmation' };
+    }
+    return { inserted: true, sent: true, verifiedBy, inmailAccepted, attachmentResults };
+  }
+
+  const SEND_CONFIRM_TIMEOUT_MS = 4000;
+  const SEND_CONFIRM_POLL_MS = 300;
+  const SEND_TRANSCRIPT_SAMPLE_CHARS = 40;
+  const SEND_TRANSCRIPT_TAIL_EVENTS = 3;
+  const SEND_VERIFIED_BY = Object.freeze({ COMPOSE_CLEARED: 'compose_cleared', TRANSCRIPT_MATCH: 'transcript_match' });
+
+  function findLinkedInComposeBox() {
+    return document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]');
+  }
+
+  /**
+   * Loose transcript check: the last 'me' message (via scrapeLinkedInChat) or one of the last few raw
+   * message-event nodes contains the first SEND_TRANSCRIPT_SAMPLE_CHARS of the text. Only the tail is
+   * inspected so an older identical message can't produce a false positive. Attachment-only (no text):
+   * the last 'me' message carries an attachment.
+   */
+  function transcriptShowsSentMessage(text) {
+    const messages = scrapeLinkedInChat();
+    const last = messages[messages.length - 1];
+    if (!text) return !!(last && last.sender === 'me' && last.attachments && last.attachments.length);
+    const sample = normalizeComposeText(text).slice(0, SEND_TRANSCRIPT_SAMPLE_CHARS);
+    if (last && last.sender === 'me' && normalizeComposeText(last.text).includes(sample)) return true;
+    const events = [...document.querySelectorAll('.msg-s-message-list__event, .msg-s-event-listitem')].slice(-SEND_TRANSCRIPT_TAIL_EVENTS);
+    return events.some((el) => normalizeComposeText(el.innerText).includes(sample));
   }
 
   /**
@@ -1193,9 +1303,10 @@
     return String(fallback).trim().slice(0, 120);
   }
 
-  /** Serializes every visible interactive element into a compact list an LLM can reason over, plus the page's own url/title for orientation. Capped at AGENT_MAX_ELEMENTS so a huge feed page doesn't blow up the prompt. */
-  function readAgentPage() {
-    const nodes = Array.from(document.querySelectorAll(AGENT_INTERACTIVE_SELECTOR))
+  /** Serializes every visible interactive element (within `root`, the whole page by default) into a compact list an LLM can reason over, plus the page's own url/title for orientation. Capped at AGENT_MAX_ELEMENTS so a huge feed page doesn't blow up the prompt. Stamps from the previous read are cleared first so a scoped read can't leave two elements sharing one id. */
+  function readAgentPage(root = document) {
+    document.querySelectorAll('[data-agent-id]').forEach((el) => el.removeAttribute('data-agent-id'));
+    const nodes = Array.from(root.querySelectorAll(AGENT_INTERACTIVE_SELECTOR))
         .filter(agentElementVisible)
         .slice(0, AGENT_MAX_ELEMENTS);
     const elements = nodes.map((el, i) => {
@@ -1344,6 +1455,569 @@
     }
     return { ok: false, error: 'unknown action type' };
   }
+
+  // ---- Universal browser control (browser_* MCP tools) -----------------------------------------------
+  // Site-agnostic handlers behind com.jobsearcher.mcp.UniversalBrowserMcpTools, relayed by sidepanel.js
+  // to this tab's top frame only. Reuses the Browser Agent layer above (readAgentPage's data-agent-id
+  // stamps, agentElementVisible/agentElementLabel, insertFile). Tab-level commands (tab info, navigate,
+  // wait) are answered by sidepanel.js itself, since they must survive page navigations. There is
+  // deliberately no arbitrary-JS command: every action is a narrow, named handler.
+
+  const BROWSER_READ_MODES = { TEXT: 'text', INTERACTIVE: 'interactive', TABLES: 'tables', FULL: 'full' };
+  const BROWSER_DEFAULT_MAX_LENGTH = 30000;
+  const BROWSER_FIND_TIMEOUT_MS = 5000;
+  const BROWSER_POLL_MS = 200;
+  const BROWSER_OPTION_SELECTOR = '[role="option"], option, mat-option, .mat-mdc-option, .mat-option, ' +
+      '.p-dropdown-item, .p-select-option, .p-autocomplete-item, .p-multiselect-item, li[data-value]';
+  const BROWSER_CLICKABLE_EXTRA_SELECTOR = 'input[type="submit"], input[type="button"], label';
+
+  const browserSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const browserNormalize = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+  /** XPath when it starts with "/" or "(", otherwise CSS — falling back to open shadow roots, since custom UI libraries often keep inputs there. */
+  function resolveBrowserSelector(selector, root = document) {
+    if (!selector) return null;
+    if (/^[/(]/.test(selector)) {
+      try {
+        return document.evaluate(selector, root, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+      } catch (e) {
+        throw new Error(`invalid XPath: ${e.message}`);
+      }
+    }
+    let el;
+    try {
+      el = root.querySelector(selector);
+    } catch (e) {
+      throw new Error(`invalid CSS selector: ${e.message}`);
+    }
+    if (el) return el;
+    for (const host of root.querySelectorAll('*')) {
+      if (!host.shadowRoot) continue;
+      const deep = host.shadowRoot.querySelector(selector);
+      if (deep) return deep;
+    }
+    return null;
+  }
+
+  /** Visible clickable element whose label equals `text` (case/whitespace-insensitive), else the first that contains it. */
+  function findBrowserElementByText(text) {
+    const wanted = browserNormalize(text);
+    const candidates = Array.from(document.querySelectorAll(`${AGENT_INTERACTIVE_SELECTOR}, ${BROWSER_CLICKABLE_EXTRA_SELECTOR}`))
+        .filter(agentElementVisible);
+    return candidates.find((el) => browserNormalize(agentElementLabel(el)) === wanted)
+        || candidates.find((el) => browserNormalize(agentElementLabel(el)).includes(wanted))
+        || null;
+  }
+
+  async function findBrowserTarget({ targetId, selector, text }) {
+    const deadline = Date.now() + BROWSER_FIND_TIMEOUT_MS;
+    do {
+      const el = (targetId && document.querySelector(`[data-agent-id="${CSS.escape(String(targetId))}"]`))
+          || (selector && resolveBrowserSelector(selector))
+          || (text && findBrowserElementByText(text));
+      if (el) return el;
+      await browserSleep(BROWSER_POLL_MS);
+    } while (Date.now() < deadline);
+    throw new Error('element not found (page likely changed since the last browser_read_page)');
+  }
+
+  // Consent-management platforms, most specific first; buttons are tried in order inside the container (open shadow roots included).
+  const COOKIE_BANNER_PROVIDERS = [
+    { type: 'onetrust', container: '#onetrust-banner-sdk, #onetrust-consent-sdk',
+      buttons: ['#onetrust-accept-btn-handler', '#accept-recommended-btn-handler', '#onetrust-reject-all-handler'] },
+    { type: 'cookiebot', container: '#CybotCookiebotDialog',
+      buttons: ['#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll', '#CybotCookiebotDialogBodyButtonAccept',
+        '#CybotCookiebotDialogBodyLevelButtonAccept'] },
+    { type: 'didomi', container: '#didomi-notice, #didomi-popup, #didomi-host', buttons: ['#didomi-notice-agree-button'] },
+    { type: 'axeptio', container: '#axeptio_overlay, .axeptio_widget', buttons: ['#axeptio_btn_acceptAll'] },
+    { type: 'cookiescript', container: '#cookiescript_injected, #cookiescript_injected_wrapper', buttons: ['#cookiescript_accept'] },
+    { type: 'termly', container: '#termly-code-snippet-support, [class*="termly-styles"]', buttons: ['[data-tid="banner-accept"]'] },
+    { type: 'klaro', container: '.klaro .cookie-notice, .klaro .cookie-modal',
+      buttons: ['.cm-btn-accept-all', '.cm-btn-success', '.cm-btn-accept'] },
+    { type: 'usercentrics', container: '#usercentrics-root, #usercentrics-cmp-ui',
+      buttons: ['[data-testid="uc-accept-all-button"]', '#accept'] }
+  ];
+  const COOKIE_BANNER_GENERIC_TYPE = 'generic';
+  const COOKIE_CONSENT_CONTAINER_SELECTOR = '[id*="cookie" i], [class*="cookie" i], [id*="consent" i], ' +
+      '[class*="consent" i], [id*="gdpr" i], [class*="gdpr" i], [aria-label*="cookie" i], [aria-label*="consent" i]';
+  const COOKIE_BUTTON_SELECTOR = 'button, [role="button"], a, input[type="button"], input[type="submit"]';
+  // Preference order: an explicit "accept all" beats a bare "accept"/"ok".
+  const COOKIE_ACCEPT_LABELS = ['accept all', 'accept all cookies', 'allow all', 'allow all cookies', 'accept cookies',
+    'zaakceptuj wszystkie', 'akceptuj wszystkie', 'akceptuję wszystkie', 'zgadzam się', 'zaakceptuj', 'akceptuję',
+    'принять все', 'принять все cookie', 'принять', 'я согласен', 'согласен', 'alle akzeptieren', 'akzeptieren',
+    'i agree', 'agree', 'accept', 'ok', 'got it'];
+  const COOKIE_DISMISS_SETTLE_MS = 1500;
+  const BROWSER_OVERLAY_TYPES = { COOKIE_BANNER: 'cookie-banner', MODAL: 'modal', OVERLAY: 'overlay' };
+  const BROWSER_MODAL_SELECTOR = '[aria-modal="true"], dialog[open], [role="alertdialog"]';
+  const BROWSER_OVERLAY_MIN_Z_INDEX = 1000;
+  const BROWSER_OVERLAY_MIN_VIEWPORT_COVERAGE = 0.5;
+  const BROWSER_OVERLAY_TEXT_LENGTH = 200;
+
+  /** Closest consent-looking ancestor, ignoring <html>/<body> (sites often put a "cookie-banner-open" class there). */
+  function cookieConsentContainer(el) {
+    const container = el.closest(COOKIE_CONSENT_CONTAINER_SELECTOR);
+    return container && container !== document.body && container !== document.documentElement ? container : null;
+  }
+
+  /** Visible consent banner as {type, container, button}; button is null when the banner's accept button isn't recognized. */
+  function findCookieBanner() {
+    for (const provider of COOKIE_BANNER_PROVIDERS) {
+      const container = Array.from(document.querySelectorAll(provider.container)).find(agentElementVisible);
+      if (!container) continue;
+      const roots = [container, container.shadowRoot].filter(Boolean);
+      const button = provider.buttons.flatMap((sel) => roots.map((root) => deepFind(root, sel, agentElementVisible)))
+          .find(Boolean) || null;
+      return { type: provider.type, container, button };
+    }
+    const candidates = Array.from(document.querySelectorAll(COOKIE_BUTTON_SELECTOR))
+        .filter((el) => agentElementVisible(el) && cookieConsentContainer(el));
+    for (const label of COOKIE_ACCEPT_LABELS) {
+      const button = candidates.find((el) => browserNormalize(agentElementLabel(el)) === label);
+      if (button) return { type: COOKIE_BANNER_GENERIC_TYPE, container: cookieConsentContainer(button), button };
+    }
+    return null;
+  }
+
+  function isInsideCookieBanner(el) {
+    const banner = findCookieBanner();
+    return !!banner && (banner.container.contains(el) || banner.container === el);
+  }
+
+  async function dismissCookieBanner() {
+    const banner = findCookieBanner();
+    if (!banner?.button) return { dismissed: false, bannerType: banner?.type ?? null };
+    banner.button.click();
+    const deadline = Date.now() + COOKIE_DISMISS_SETTLE_MS;
+    while (Date.now() < deadline && banner.container.isConnected && agentElementVisible(banner.container)) {
+      await browserSleep(BROWSER_POLL_MS);
+    }
+    return { dismissed: true, bannerType: banner.type };
+  }
+
+  /** Dismisses a banner unless the caller is targeting something inside it (e.g. its own "Settings" button). */
+  async function dismissCookieBannerUnlessTargeted(el) {
+    if (isInsideCookieBanner(el)) return null;
+    const outcome = await dismissCookieBanner();
+    return outcome.dismissed ? outcome.bannerType : null;
+  }
+
+  function describeOverlay(type, el, extra = {}) {
+    return { type, selector: computeXPath(el), text: (el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, BROWSER_OVERLAY_TEXT_LENGTH), ...extra };
+  }
+
+  /** Cookie banner, open modal dialog, or a high-z-index fixed layer covering most of the viewport at its centre — else null. */
+  function detectBlockingOverlay() {
+    const banner = findCookieBanner();
+    if (banner) return describeOverlay(BROWSER_OVERLAY_TYPES.COOKIE_BANNER, banner.container, { bannerType: banner.type, dismissible: !!banner.button });
+    const modal = Array.from(document.querySelectorAll(BROWSER_MODAL_SELECTOR)).find(agentElementVisible);
+    if (modal) return describeOverlay(BROWSER_OVERLAY_TYPES.MODAL, modal);
+    const viewportArea = window.innerWidth * window.innerHeight;
+    for (let el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2); el && el !== document.body; el = el.parentElement) {
+      const style = getComputedStyle(el);
+      if (style.position !== 'fixed' || !(parseInt(style.zIndex, 10) >= BROWSER_OVERLAY_MIN_Z_INDEX)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width * rect.height >= viewportArea * BROWSER_OVERLAY_MIN_VIEWPORT_COVERAGE) {
+        return describeOverlay(BROWSER_OVERLAY_TYPES.OVERLAY, el, { zIndex: parseInt(style.zIndex, 10) });
+      }
+    }
+    return null;
+  }
+
+  function extractBrowserTables(root) {
+    return Array.from(root.querySelectorAll('table')).map((table, index) => {
+      const cells = (row) => Array.from(row.cells).map((c) => (c.innerText || '').trim().replace(/\s+/g, ' '));
+      const rows = Array.from(table.rows);
+      const headerRow = table.tHead?.rows[0] || rows.find((r) => r.cells.length && Array.from(r.cells).every((c) => c.tagName === 'TH'));
+      const headers = headerRow ? cells(headerRow) : [];
+      const body = rows.filter((r) => r !== headerRow).map(cells).filter((r) => r.some(Boolean));
+      return {
+        index,
+        caption: (table.caption?.innerText || '').trim() || undefined,
+        headers,
+        rows: headers.length
+          ? body.map((r) => Object.fromEntries(headers.map((h, i) => [h || `col${i}`, r[i] ?? ''])))
+          : body
+      };
+    });
+  }
+
+  function browserReadPage({ mode = BROWSER_READ_MODES.TEXT, selector, maxLength = BROWSER_DEFAULT_MAX_LENGTH }) {
+    const root = selector ? resolveBrowserSelector(selector) : document.body;
+    if (!root) throw new Error(`selector matched nothing: ${selector}`);
+    const result = { url: location.href, title: document.title, mode };
+    if (mode === BROWSER_READ_MODES.TEXT || mode === BROWSER_READ_MODES.FULL) {
+      const text = root.innerText || root.textContent || '';
+      result.text = text.slice(0, maxLength);
+      result.truncated = text.length > maxLength;
+    }
+    if (mode === BROWSER_READ_MODES.INTERACTIVE || mode === BROWSER_READ_MODES.FULL) {
+      result.elements = readAgentPage(root).elements;
+    }
+    if (mode === BROWSER_READ_MODES.TABLES || mode === BROWSER_READ_MODES.FULL) {
+      result.tables = extractBrowserTables(root);
+    }
+    const overlay = detectBlockingOverlay();
+    result.hasBlockingOverlay = !!overlay;
+    if (overlay) result.blockingOverlay = overlay;
+    return result;
+  }
+
+  /** Resolves the target, then (unless disabled or the target sits in the banner) clears a cookie banner and re-resolves if that re-rendered it. */
+  async function findBrowserTargetClearingBanner(msg) {
+    let el = await findBrowserTarget(msg);
+    const bannerDismissed = msg.dismissCookieBannerFirst === false ? null : await dismissCookieBannerUnlessTargeted(el);
+    if (!el.isConnected) el = await findBrowserTarget(msg);
+    return { el, bannerDismissed };
+  }
+
+  async function browserClick(msg) {
+    const { el, bannerDismissed } = await findBrowserTargetClearingBanner(msg);
+    el.scrollIntoView({ block: 'center' });
+    el.click();
+    return { ok: true, selector: computeXPath(el), text: agentElementLabel(el), bannerDismissed };
+  }
+
+  /**
+   * Sets a form control's value through the prototype's native setter and resets React's _valueTracker
+   * (visible only when this runs in the page's own world) so React/Angular/Vue all treat the following
+   * input/change events as a real user edit.
+   */
+  function setNativeValue(el, value) {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+      : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    const previous = el.value;
+    if (setter) setter.call(el, value); else el.value = value;
+    if (el._valueTracker) el._valueTracker.setValue(previous);
+  }
+
+  function fireBrowserInputEvents(el) {
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  }
+
+  async function browserType(msg) {
+    const { el, bannerDismissed } = await findBrowserTargetClearingBanner(msg);
+    return { ...typeIntoElement(el, msg.value ?? '', msg.clearFirst !== false), bannerDismissed };
+  }
+
+  /** focus → React-safe value set (or insertText for contenteditable) → input/change/blur. */
+  function typeIntoElement(el, value, clearFirst) {
+    el.scrollIntoView({ block: 'center' });
+    el.focus();
+    if (el.isContentEditable) {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      if (!clearFirst) range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand('insertText', false, value);
+    } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      if (el instanceof HTMLInputElement && el.type === 'file') throw new Error('use browser_upload_file for file inputs');
+      setNativeValue(el, clearFirst ? value : el.value + value);
+    } else {
+      throw new Error(`element is not editable: <${el.tagName.toLowerCase()}>`);
+    }
+    fireBrowserInputEvents(el);
+    return { ok: true, selector: computeXPath(el), value: el.isContentEditable ? el.innerText : el.value };
+  }
+
+  function browserOptionMatches(option, value, label) {
+    const optionValue = option.value ?? option.getAttribute('data-value') ?? option.getAttribute('value');
+    if (value != null && optionValue != null && String(optionValue) === value) return true;
+    const optionLabel = browserNormalize(option.label || option.innerText || option.textContent);
+    return label != null && optionLabel === browserNormalize(label)
+      || value != null && optionLabel === browserNormalize(value);
+  }
+
+  /** Native <select>: set + events. Anything else is treated as a custom dropdown: open it, then click the matching overlay option (overlays usually render under <body>, so the whole document is searched). */
+  async function browserSelect({ targetId, selector, value, label }) {
+    const el = await findBrowserTarget({ targetId, selector });
+    if (el instanceof HTMLSelectElement) {
+      const option = Array.from(el.options).find((o) => browserOptionMatches(o, value, label));
+      if (!option) throw new Error(`no option matching ${label ?? value}`);
+      setNativeValue(el, option.value);
+      fireBrowserInputEvents(el);
+      return { ok: true, value: option.value, label: option.label };
+    }
+    el.scrollIntoView({ block: 'center' });
+    el.click();
+    const deadline = Date.now() + BROWSER_FIND_TIMEOUT_MS;
+    do {
+      const option = Array.from(document.querySelectorAll(BROWSER_OPTION_SELECTOR))
+          .find((o) => agentElementVisible(o) && browserOptionMatches(o, value, label));
+      if (option) {
+        option.scrollIntoView({ block: 'nearest' });
+        option.click();
+        return { ok: true, label: agentElementLabel(option) };
+      }
+      await browserSleep(BROWSER_POLL_MS);
+    } while (Date.now() < deadline);
+    throw new Error(`dropdown opened but no visible option matching ${label ?? value}`);
+  }
+
+  async function browserUploadFile({ selector, base64, filename, mime }) {
+    const deadline = Date.now() + BROWSER_FIND_TIMEOUT_MS;
+    do {
+      if (insertFile(selector, base64, filename, mime)) return { ok: true, filename };
+      await browserSleep(BROWSER_POLL_MS);
+    } while (Date.now() < deadline);
+    throw new Error('file input not found at selector, or not a file input');
+  }
+
+  const BROWSER_SCROLL_DIRECTIONS = { UP: 'up', DOWN: 'down', TOP: 'top', BOTTOM: 'bottom' };
+  const BROWSER_SCROLL_VIEWPORT_RATIO = 0.8;
+  const BROWSER_KEYS = { ENTER: 'Enter', TAB: 'Tab' };
+  const BROWSER_KEY_CODES = {
+    Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34
+  };
+  const BROWSER_FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), ' +
+      'select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
+  const BROWSER_CHECKABLE_ROLES = new Set(['checkbox', 'switch', 'radio', 'menuitemcheckbox']);
+  const BROWSER_ARIA_TRUE = 'true';
+
+  function browserIsScrollable(el) {
+    const overflowY = getComputedStyle(el).overflowY;
+    return el.scrollHeight > el.clientHeight && overflowY !== 'visible' && overflowY !== 'hidden';
+  }
+
+  function browserScrollState(scroller) {
+    const isWindow = scroller === window;
+    const top = isWindow ? window.scrollY : scroller.scrollTop;
+    const height = isWindow ? document.documentElement.scrollHeight : scroller.scrollHeight;
+    const viewport = isWindow ? window.innerHeight : scroller.clientHeight;
+    return { scrollTop: Math.round(top), scrollHeight: height, viewportHeight: viewport, atBottom: top + viewport >= height - 2 };
+  }
+
+  /** Target only → scrollIntoView. Direction → scrolls the target when it is a scrollable container, else the window; repeated `times` with `pauseMs` between steps so lazy-loaded feeds get to render. */
+  async function browserScroll({ targetId, selector, direction, pixels, times = 1, pauseMs = 0 }) {
+    const target = (targetId || selector) ? await findBrowserTarget({ targetId, selector }) : null;
+    if (target && !direction) {
+      target.scrollIntoView({ block: 'center' });
+      return { ok: true, ...browserScrollState(window) };
+    }
+    const scroller = target && browserIsScrollable(target) ? target : window;
+    const viewport = scroller === window ? window.innerHeight : scroller.clientHeight;
+    const step = pixels || Math.round(viewport * BROWSER_SCROLL_VIEWPORT_RATIO);
+    const fullHeight = () => (scroller === window ? document.documentElement.scrollHeight : scroller.scrollHeight);
+    for (let i = 0; i < times; i++) {
+      if (i > 0 && pauseMs) await browserSleep(pauseMs);
+      if (direction === BROWSER_SCROLL_DIRECTIONS.TOP) scroller.scrollTo(0, 0);
+      else if (direction === BROWSER_SCROLL_DIRECTIONS.BOTTOM) scroller.scrollTo(0, fullHeight());
+      else scroller.scrollBy(0, direction === BROWSER_SCROLL_DIRECTIONS.UP ? -step : step);
+    }
+    if (pauseMs) await browserSleep(pauseMs); // let the last step's lazy content render before reporting
+    return { ok: true, container: scroller === window ? 'window' : computeXPath(scroller), ...browserScrollState(scroller) };
+  }
+
+  function dispatchBrowserKey(el, type, key) {
+    const keyCode = BROWSER_KEY_CODES[key] ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+    const code = key.length === 1 ? (/[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : '') : key;
+    return el.dispatchEvent(new KeyboardEvent(type, { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true }));
+  }
+
+  /** Moves focus to the next/previous visible focusable element in DOM order — what the browser's own Tab would do. */
+  function browserMoveFocus(from, backwards) {
+    const focusables = Array.from(document.querySelectorAll(BROWSER_FOCUSABLE_SELECTOR)).filter(agentElementVisible);
+    const next = focusables[focusables.indexOf(from) + (backwards ? -1 : 1)];
+    if (next) next.focus();
+    return next || null;
+  }
+
+  /**
+   * Script-dispatched keys never get the browser's default action, so the two that forms rely on are
+   * emulated after an un-cancelled keydown: Enter submits the enclosing form (from a non-textarea input),
+   * Tab moves focus.
+   */
+  async function browserPressKey({ targetId, selector, key }) {
+    const el = (targetId || selector) ? await findBrowserTarget({ targetId, selector }) : (document.activeElement || document.body);
+    if (el !== document.activeElement && typeof el.focus === 'function') el.focus();
+    const notCancelled = dispatchBrowserKey(el, 'keydown', key);
+    if (key.length === 1 || key === BROWSER_KEYS.ENTER) dispatchBrowserKey(el, 'keypress', key);
+    let effect;
+    if (notCancelled && key === BROWSER_KEYS.ENTER && el instanceof HTMLInputElement && el.form) {
+      el.form.requestSubmit();
+      effect = 'form submitted';
+    } else if (notCancelled && key === BROWSER_KEYS.TAB) {
+      const next = browserMoveFocus(el, false);
+      effect = next ? `focus moved to ${computeXPath(next)}` : 'no next focusable element';
+    }
+    dispatchBrowserKey(el, 'keyup', key);
+    return { ok: true, target: computeXPath(el), defaultPrevented: !notCancelled, effect };
+  }
+
+  async function browserHover({ targetId, selector }) {
+    const el = await findBrowserTarget({ targetId, selector });
+    el.scrollIntoView({ block: 'center' });
+    const rect = el.getBoundingClientRect();
+    const init = { bubbles: true, cancelable: true, composed: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+    el.dispatchEvent(new PointerEvent('pointerover', init));
+    el.dispatchEvent(new PointerEvent('pointerenter', { ...init, bubbles: false }));
+    el.dispatchEvent(new MouseEvent('mouseover', init));
+    el.dispatchEvent(new MouseEvent('mouseenter', { ...init, bubbles: false }));
+    el.dispatchEvent(new PointerEvent('pointermove', init));
+    el.dispatchEvent(new MouseEvent('mousemove', init));
+    return { ok: true, selector: computeXPath(el), text: agentElementLabel(el) };
+  }
+
+  /** Only primitives are returned for the live property, so a DOM object/function never reaches the JSON response. */
+  function browserPrimitive(value) {
+    return value === null || ['string', 'number', 'boolean'].includes(typeof value) ? value : undefined;
+  }
+
+  async function browserGetAttribute({ targetId, selector, name }) {
+    const el = await findBrowserTarget({ targetId, selector });
+    if (name) {
+      return { name, attribute: el.getAttribute(name), property: browserPrimitive(el[name]) };
+    }
+    return {
+      tag: el.tagName.toLowerCase(),
+      attributes: Object.fromEntries(Array.from(el.attributes).map((a) => [a.name, a.value])),
+      value: browserPrimitive(el.value),
+      checked: browserPrimitive(el.checked),
+      disabled: browserPrimitive(el.disabled),
+      text: agentElementLabel(el),
+      visible: agentElementVisible(el)
+    };
+  }
+
+  function browserIsChecked(el) {
+    if (el instanceof HTMLInputElement) return el.checked;
+    return el.getAttribute('aria-checked') === BROWSER_ARIA_TRUE;
+  }
+
+  const BROWSER_CHECKABLE_INPUT_TYPES = new Set(['checkbox', 'radio']);
+  const BROWSER_CUSTOM_CHECKBOX_SELECTOR = '[aria-checked], .custom-checkbox, .checkmark';
+  const BROWSER_CHECKBOX_GROUP_SELECTOR = '[role="group"], [role="radiogroup"], fieldset, [class*="checkbox-group" i], [class*="checkbox" i]';
+  const BROWSER_CHECKABLE_INPUT_SELECTOR = 'input[type="checkbox"], input[type="radio"]';
+  const BROWSER_CHECK_SETTLE_MS = 100;
+  const BROWSER_CHECK_METHODS = { ALREADY: 'already', CLICK: 'click', FALLBACK: 'fallback' };
+  const BROWSER_OPAQUE_THRESHOLD = 0.01;
+  const BROWSER_SR_ONLY_MAX_PX = 1;
+
+  const isCheckableInput = (el) => el instanceof HTMLInputElement && BROWSER_CHECKABLE_INPUT_TYPES.has(el.type);
+
+  /** Styled-away inputs (display:none, opacity:0, off-screen) — a click on them never reaches the UI library's handler. */
+  function browserIsVisuallyHidden(el) {
+    if (!agentElementVisible(el)) return true;
+    if (parseFloat(getComputedStyle(el).opacity) < BROWSER_OPAQUE_THRESHOLD) return true;
+    const rect = el.getBoundingClientRect();
+    // left:-9999px parking, or the sr-only 1px clip pattern
+    return rect.right <= 0 || (rect.width <= BROWSER_SR_ONLY_MAX_PX && rect.height <= BROWSER_SR_ONLY_MAX_PX);
+  }
+
+  function labelFor(input) {
+    return (input.id && document.querySelector(`label[for="${CSS.escape(input.id)}"]`)) || input.closest('label');
+  }
+
+  /**
+   * Splits a target into {control} (whose state is read) and {clickTarget} (what a user would actually click):
+   * a label → its input; a hidden input → its label; a custom box (.checkmark, aria-checked, or anything inside
+   * a checkbox group) → the box itself, with any input it wraps as the control.
+   */
+  function resolveCheckable(el) {
+    if (el instanceof HTMLLabelElement) {
+      const control = el.control || el.querySelector(BROWSER_CHECKABLE_INPUT_SELECTOR);
+      if (isCheckableInput(control)) return { control, clickTarget: el };
+    }
+    if (isCheckableInput(el)) {
+      const label = browserIsVisuallyHidden(el) ? labelFor(el) : null;
+      return { control: el, clickTarget: label && agentElementVisible(label) ? label : el };
+    }
+    if (BROWSER_CHECKABLE_ROLES.has(el.getAttribute('role')) || el.hasAttribute('aria-checked')) {
+      return { control: el, clickTarget: el };
+    }
+    if (el.matches(BROWSER_CUSTOM_CHECKBOX_SELECTOR) || el.closest(BROWSER_CHECKBOX_GROUP_SELECTOR)) {
+      const label = el.closest('label');
+      const wrapped = el.querySelector(BROWSER_CHECKABLE_INPUT_SELECTOR)
+          || label?.control
+          || el.parentElement?.querySelector(BROWSER_CHECKABLE_INPUT_SELECTOR);
+      if (isCheckableInput(wrapped)) return { control: wrapped, clickTarget: el };
+      const ariaBox = el.closest('[aria-checked]') || el.querySelector('[aria-checked]');
+      if (ariaBox) return { control: ariaBox, clickTarget: el };
+    }
+    throw new Error(`not a checkbox/radio/switch: <${el.tagName.toLowerCase()}>`);
+  }
+
+  /** Last resort for inputs a click didn't toggle: native checked setter + React tracker reset + the events frameworks listen to. */
+  function forceCheckedState(input, checked) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.set;
+    const previous = input.checked;
+    if (setter) setter.call(input, checked); else input.checked = checked;
+    if (input._valueTracker) input._valueTracker.setValue(String(previous));
+    // A plain Event (not MouseEvent) 'click' reaches React's checkbox onChange without re-running the toggle activation behaviour.
+    for (const type of ['change', 'input', 'click']) input.dispatchEvent(new Event(type, { bubbles: true }));
+  }
+
+  /** Idempotent: acts only when the state differs; clicks what a user would click, then forces the state if the click didn't take. */
+  async function browserCheck({ targetId, selector, checked = true }) {
+    const target = await findBrowserTarget({ targetId, selector });
+    const { control, clickTarget } = resolveCheckable(target);
+    let method = BROWSER_CHECK_METHODS.ALREADY;
+    if (browserIsChecked(control) !== checked) {
+      method = BROWSER_CHECK_METHODS.CLICK;
+      clickTarget.scrollIntoView({ block: 'center' });
+      clickTarget.click();
+      await browserSleep(BROWSER_CHECK_SETTLE_MS);
+      if (browserIsChecked(control) !== checked && isCheckableInput(control)) {
+        method = BROWSER_CHECK_METHODS.FALLBACK;
+        forceCheckedState(control, checked);
+        await browserSleep(BROWSER_CHECK_SETTLE_MS);
+      }
+    }
+    const result = browserIsChecked(control);
+    if (result !== checked) throw new Error(`state did not change (still ${result ? 'checked' : 'unchecked'})`);
+    return { ok: true, checked: result, method, selector: computeXPath(control) };
+  }
+
+  // ---- Batch form fill (browser_fill_form) ----
+  const BROWSER_FORM_FIELD_TYPES = { TEXT: 'text', CHECKBOX: 'checkbox', SELECT: 'select' };
+  const BROWSER_TRUE_STRINGS = new Set(['true', '1', 'yes', 'on', 'checked']);
+
+  const BROWSER_FORM_FIELD_FILLERS = {
+    [BROWSER_FORM_FIELD_TYPES.TEXT]: async (field) => typeIntoElement(await findBrowserTarget(field), String(field.value ?? ''), true),
+    [BROWSER_FORM_FIELD_TYPES.CHECKBOX]: (field) => browserCheck({ ...field,
+      checked: typeof field.value === 'boolean' ? field.value : BROWSER_TRUE_STRINGS.has(browserNormalize(field.value)) }),
+    [BROWSER_FORM_FIELD_TYPES.SELECT]: (field) => browserSelect({ ...field, value: String(field.value ?? ''), label: String(field.value ?? '') })
+  };
+
+  /** Fills every field in order in one round trip; a failing field is reported and the rest still run. */
+  async function browserFillForm({ fields = [] }) {
+    const bannerDismissed = (await dismissCookieBanner()).dismissed;
+    const errors = [];
+    let filledCount = 0;
+    for (const [index, field] of fields.entries()) {
+      const filler = BROWSER_FORM_FIELD_FILLERS[field.type || BROWSER_FORM_FIELD_TYPES.TEXT];
+      try {
+        if (!filler) throw new Error(`unknown field type: ${field.type}`);
+        await filler(field);
+        filledCount++;
+      } catch (e) {
+        errors.push({ index, selector: field.selector, targetId: field.targetId, type: field.type, error: e.message });
+      }
+    }
+    return { success: errors.length === 0, filledCount, errors, bannerDismissed };
+  }
+
+  const BROWSER_HANDLERS = {
+    BROWSER_READ_PAGE: browserReadPage,
+    BROWSER_CLICK: browserClick,
+    BROWSER_TYPE: browserType,
+    BROWSER_SELECT: browserSelect,
+    BROWSER_UPLOAD_FILE: browserUploadFile,
+    BROWSER_SCROLL: browserScroll,
+    BROWSER_PRESS_KEY: browserPressKey,
+    BROWSER_HOVER: browserHover,
+    BROWSER_GET_ATTRIBUTE: browserGetAttribute,
+    BROWSER_CHECK: browserCheck,
+    BROWSER_DISMISS_COOKIE_BANNER: dismissCookieBanner,
+    BROWSER_FILL_FORM: browserFillForm,
+    BROWSER_ELEMENT_EXISTS: ({ selector }) => ({ exists: !!resolveBrowserSelector(selector) })
+  };
 
   // ---- Manual (user-driven) apply-flow recorder -----------------------------------------------------
   // Passively observes a human filling out a real application form themselves, reporting each action to
@@ -2285,8 +2959,8 @@
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'INSERT_LINKEDIN_REPLY') {
-      sendResponse({ ok: insertLinkedInReply(msg.text) });
-      return;
+      prepareAndInsertLinkedInReply(msg.text).then(sendResponse);
+      return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'INSERT_AND_SEND_LINKEDIN_REPLY') {
       insertAndSendLinkedInReply(msg.text, msg.attachments).then(sendResponse);
@@ -2323,6 +2997,12 @@
     if (msg.type === 'WAIT_LINKEDIN_INBOX_READY') {
       waitForLinkedinInboxReady(msg.timeoutMs).then((ready) => sendResponse({ ready }));
       return true; // async — keep the message channel open for the sendResponse above
+    }
+    if (Object.prototype.hasOwnProperty.call(BROWSER_HANDLERS, msg.type)) {
+      Promise.resolve()
+        .then(() => BROWSER_HANDLERS[msg.type](msg))
+        .then(sendResponse, (e) => sendResponse({ error: e.message }));
+      return true; // async
     }
     if (msg.type === 'AGENT_READ_PAGE') {
       if (window !== window.top) {

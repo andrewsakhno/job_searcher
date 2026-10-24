@@ -29,6 +29,7 @@ public class VacancyDto {
     private Boolean marked;
     private String markedAt;
     private Boolean recommended;
+    private Boolean imported;
     private Long id;
 
     public VacancyDto() {}
@@ -87,4 +88,6 @@ public class VacancyDto {
     public void setId(Long id) { this.id = id; }
     public Boolean getRecommended() { return recommended; }
     public void setRecommended(Boolean recommended) { this.recommended = recommended; }
+    public Boolean getImported() { return imported; }
+    public void setImported(Boolean imported) { this.imported = imported; }
 }

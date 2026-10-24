@@ -21,7 +21,9 @@ public final class TechRelevance {
             "csharp", "c#", "scala", "rust", "swift", "ios", "android", "mobile",
             "cloud", "aws", "azure", "gcp", "kubernetes", "docker",
             "data-engineer", "ml-engineer", "machine-learning", "ai-engineer",
-            "qa-engineer", "sdet", "test-automation", "security-engineer", "database", "sql");
+            "qa-engineer", "sdet", "test-automation", "security-engineer", "database", "sql",
+            // Russian titles (GeekJob etc.)
+            "разработчик", "программист", "инженер", "архитектор", "тестировщик");
 
     private TechRelevance() {}
 

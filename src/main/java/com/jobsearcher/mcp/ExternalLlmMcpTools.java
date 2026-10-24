@@ -1,14 +1,15 @@
 package com.jobsearcher.mcp;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobsearcher.service.ExternalLlmService;
 import io.modelcontextprotocol.server.McpServerFeatures;
-import io.modelcontextprotocol.spec.McpSchema;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+
+import static com.jobsearcher.mcp.McpToolSpecs.spec;
+import static com.jobsearcher.mcp.McpToolSpecs.str;
 
 /**
  * MCP tools of the external LLM queue ({@code llm_queue_*}), see {@link ExternalLlmService}. Kept out
@@ -16,8 +17,6 @@ import java.util.Optional;
  */
 @Component
 public class ExternalLlmMcpTools {
-
-    private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules();
 
     private final ExternalLlmService service;
 
@@ -74,7 +73,7 @@ public class ExternalLlmMcpTools {
                     if (!(args.get("id") instanceof Number id)) throw new IllegalArgumentException("id is required");
                     Object result = args.get("result");
                     if (result == null) throw new IllegalArgumentException("result is required");
-                    String raw = result instanceof String s ? s : MAPPER.writeValueAsString(result);
+                    String raw = result instanceof String s ? s : McpToolSpecs.json(result);
                     return service.submit(id.longValue(), raw);
                 });
     }
@@ -93,45 +92,8 @@ public class ExternalLlmMcpTools {
                 args -> service.cancel(requireId(args)));
     }
 
-    @FunctionalInterface
-    private interface ToolBody {
-        Object run(Map<String, Object> arguments) throws Exception;
-    }
-
-    private McpServerFeatures.SyncToolSpecification spec(String name, String description,
-                                                         Map<String, Object> properties, List<String> required,
-                                                         ToolBody body) {
-        McpSchema.Tool tool = McpSchema.Tool.builder()
-                .name(name)
-                .description(description)
-                .inputSchema(Map.of("type", "object", "properties", properties, "required", required,
-                        "additionalProperties", false))
-                .build();
-        return McpServerFeatures.SyncToolSpecification.builder()
-                .tool(tool)
-                .callHandler((exchange, request) -> {
-                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
-                    try {
-                        return toResult(body.run(arguments));
-                    } catch (Exception e) {
-                        return McpSchema.CallToolResult.builder().isError(true)
-                                .addTextContent(e.getMessage() == null ? e.toString() : e.getMessage()).build();
-                    }
-                })
-                .build();
-    }
-
     private static Long requireId(Map<String, Object> args) {
         if (args.get("id") instanceof Number n) return n.longValue();
         throw new IllegalArgumentException("id is required");
-    }
-
-    private static String str(Map<String, Object> args, String key) {
-        return args.get(key) instanceof String s && !s.isBlank() ? s : null;
-    }
-
-    private static McpSchema.CallToolResult toResult(Object value) throws Exception {
-        return McpSchema.CallToolResult.builder()
-                .addTextContent(MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(value)).build();
     }
 }

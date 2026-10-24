@@ -86,11 +86,17 @@ input, select, button {
   margin-top: 0;
 }
 
+.connection-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 10px;
+}
+
 .webapp-connection {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 10px;
   font-size: 12px;
   color: #57606a;
 }
@@ -111,6 +117,27 @@ input, select, button {
 
 .connection-dot.disconnected {
   background: #cf222e;
+}
+
+/* MCP agent lamp: idle = ready (green), busy = executing (red), waiting = page/element wait (yellow), offline = grey default */
+.connection-dot.mcp-idle {
+  background: #2da44e;
+  box-shadow: 0 0 4px rgba(45, 164, 78, 0.6);
+}
+
+.connection-dot.mcp-busy {
+  background: #cf222e;
+  box-shadow: 0 0 6px rgba(207, 34, 46, 0.8);
+  animation: mcp-pulse 0.8s ease-in-out infinite;
+}
+
+.connection-dot.mcp-waiting {
+  background: #d4a72c;
+  box-shadow: 0 0 4px rgba(212, 167, 44, 0.7);
+}
+
+@keyframes mcp-pulse {
+  50% { opacity: 0.4; }
 }
 
 .agent-mode-panel {

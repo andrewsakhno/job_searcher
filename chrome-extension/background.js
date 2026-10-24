@@ -1210,9 +1210,11 @@ async function applyChatControlMode(mode, externalAuto) {
  */
 async function queueExternalLinkedinAutoSend(tab, command) {
   const text = command.payload?.text || '';
-  const inserted = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text }, { frameId: 0 })
-    .then((res) => !!res?.ok).catch(() => false);
-  if (!inserted) return { inserted: false, sent: false, error: 'could not insert the text into the compose box' };
+  const insertRes = await chrome.tabs.sendMessage(tab.id, { type: 'INSERT_LINKEDIN_REPLY', text }, { frameId: 0 })
+    .catch((e) => ({ ok: false, error: e?.message }));
+  if (!insertRes?.ok) {
+    return { inserted: false, sent: false, error: `could not insert the text into the compose box: ${insertRes?.error || 'unknown'}` };
+  }
   const currentTab = await chrome.tabs.get(tab.id).catch(() => null);
   const now = Date.now();
   const ready = await storageGet(LINKEDIN_STORAGE_KEYS.ready, []);

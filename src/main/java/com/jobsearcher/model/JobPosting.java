@@ -257,6 +257,13 @@ public class JobPosting {
     @Column(name = "recommended_at")
     private LocalDateTime recommendedAt;
 
+    /**
+     * "Imported" flag — set only by an external model through the MCP {@code vacancy_set_imported} tool;
+     * display-only (icon) and synced one-way to Android. Nullable for the same ddl-auto reason as {@link #recommended}.
+     */
+    @Column(columnDefinition = "boolean")
+    private Boolean imported;
+
     /** Set once, the moment the "Flow" auto-apply button is clicked — persists even if the extension never finishes. */
     @Column(name = "flow_started_at")
     private LocalDateTime flowStartedAt;
@@ -302,6 +309,11 @@ public class JobPosting {
 
     @Column(name = "link_checked_at")
     private LocalDateTime linkCheckedAt;
+
+    /** Last {@code DescriptionBackfillScheduler} attempt to fetch a missing description; throttles retries of rows whose source never yields one. */
+    @Column(name = "description_fetch_attempted_at")
+    @JsonIgnore
+    private LocalDateTime descriptionFetchAttemptedAt;
 
     public JobPosting() {}
 
@@ -449,6 +461,8 @@ public class JobPosting {
         else if (!Boolean.TRUE.equals(recommended)) this.recommendedAt = null;
     }
     public LocalDateTime getRecommendedAt() { return recommendedAt; }
+    public boolean isImported() { return Boolean.TRUE.equals(imported); }
+    public void setImported(Boolean imported) { this.imported = imported; }
     public void setRecommendedAt(LocalDateTime recommendedAt) { this.recommendedAt = recommendedAt; }
 
     public LocalDateTime getMarkedAt() { return markedAt; }
@@ -475,6 +489,9 @@ public class JobPosting {
 
     public LocalDateTime getLinkCheckedAt() { return linkCheckedAt; }
     public void setLinkCheckedAt(LocalDateTime linkCheckedAt) { this.linkCheckedAt = linkCheckedAt; }
+
+    public LocalDateTime getDescriptionFetchAttemptedAt() { return descriptionFetchAttemptedAt; }
+    public void setDescriptionFetchAttemptedAt(LocalDateTime descriptionFetchAttemptedAt) { this.descriptionFetchAttemptedAt = descriptionFetchAttemptedAt; }
 
     public String getDuplicateOf() { return duplicateOf; }
     public void setDuplicateOf(String duplicateOf) { this.duplicateOf = duplicateOf; }

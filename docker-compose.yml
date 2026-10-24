@@ -4,6 +4,7 @@ services:
       context: .
       network: host
     container_name: jobsearcher-app
+    mem_limit: 1536m
     ports:
       - "8080:8080"
       - "8765:8765"
@@ -12,6 +13,7 @@ services:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: prod
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=60"
       DB_USER: jobsearcher
       DB_PASSWORD: jobsearcher
       # Hugging Face access token for retrain.py to pull gated base models (e.g. google/gemma-2-9b-it).

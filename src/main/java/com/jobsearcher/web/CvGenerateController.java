@@ -29,6 +29,7 @@ import org.springframework.web.bind.annotation.ResponseBody;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -179,25 +180,33 @@ public class CvGenerateController {
     /**
      * Attaches an existing Tailored CV from another vacancy ({@code sourceJobId}) onto {@code
      * targetJobId} — no LLM call, see {@link CvGenerationService#attachCv}. 404 if either vacancy or the
-     * source CV doesn't exist.
+     * source CV doesn't exist. Alternatively {@code pdfBase64} (+ {@code filename}, optional {@code name})
+     * attaches a ready PDF as-is via {@link CvGenerationService#attachPdf}; 400 if it is not a usable PDF.
      */
     @PostMapping("/api/cv-generate/attach")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> attach(@RequestBody Map<String, String> body) {
         String targetJobId = body.get("targetJobId");
         String sourceJobId = body.get("sourceJobId");
+        String pdfBase64 = body.get("pdfBase64");
+        boolean directPdf = pdfBase64 != null && !pdfBase64.isBlank();
         if (targetJobId == null || targetJobId.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "targetJobId is required"));
         }
-        if (sourceJobId == null || sourceJobId.isBlank()) {
-            return ResponseEntity.badRequest().body(Map.of("error", "sourceJobId is required"));
+        if (!directPdf && (sourceJobId == null || sourceJobId.isBlank())) {
+            return ResponseEntity.badRequest().body(Map.of("error", "sourceJobId or pdfBase64 is required"));
         }
         if (jobPostingManager.findByJobId(targetJobId).isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Vacancy not found: " + targetJobId));
         }
         try {
-            GeneratedCv cv = generationService.attachCv(targetJobId, sourceJobId, null, body.get("language"));
+            GeneratedCv cv = directPdf
+                    ? generationService.attachPdf(targetJobId, Base64.getDecoder().decode(pdfBase64.trim()),
+                            body.get("filename"), body.get("name"), body.get("language"))
+                    : generationService.attachCv(targetJobId, sourceJobId, null, body.get("language"));
             return ResponseEntity.ok(meta(cv));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         } catch (IllegalStateException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", e.getMessage()));
         } catch (Exception e) {
@@ -255,6 +264,7 @@ public class CvGenerateController {
         CvDocument doc;
         try {
             doc = generationService.parse(contentJson);
+            generationService.validateCompleteDocument(doc);
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(Map.of("error", "Invalid CV JSON: " + e.getMessage()));
         }
@@ -360,9 +370,21 @@ public class CvGenerateController {
         if (cv.getHtmlText() != null && !cv.getHtmlText().isBlank()) {
             return ResponseEntity.ok().contentType(MediaType.TEXT_HTML).body(cv.getHtmlText());
         }
+        if (generationService.isDirectAttach(cv)) {
+            // Metadata-only content_json — re-rendering would overwrite the attached PDF with a blank template.
+            String html = generationService.directAttachViewerHtml(cv);
+            generatedCvManager.updateHtml(jobId, html);
+            return ResponseEntity.ok().contentType(MediaType.TEXT_HTML).body(html);
+        }
         try {
-            // Row predates HTML/PDF persistence — render once and backfill the stored pair.
             CvDocument doc = generationService.parse(cv.getContentJson());
+            if (hasPdf(cv)) {
+                // A stored PDF is authoritative — a read only backfills the missing HTML, never the PDF.
+                String html = renderService.renderHtml(doc);
+                generatedCvManager.updateHtml(jobId, html);
+                return ResponseEntity.ok().contentType(MediaType.TEXT_HTML).body(html);
+            }
+            // Row predates HTML/PDF persistence — render once and backfill the stored pair.
             generationService.renderAndStore(jobId, doc);
             String html = renderService.renderHtml(doc);
             return ResponseEntity.ok().contentType(MediaType.TEXT_HTML).body(html);
@@ -370,6 +392,10 @@ public class CvGenerateController {
             log.warn("Failed to render generated CV HTML for {}: {}", jobId, e.getMessage());
             return ResponseEntity.internalServerError().body("Failed to render CV: " + e.getMessage());
         }
+    }
+
+    private static boolean hasPdf(GeneratedCv cv) {
+        return cv.getPdfBytes() != null && cv.getPdfBytes().length > 0;
     }
 
     @GetMapping("/cv-generate/pdf")
@@ -386,7 +412,12 @@ public class CvGenerateController {
         }
         try {
             byte[] pdf = cv.getPdfBytes();
-            if (pdf == null || pdf.length == 0) {
+            if (!hasPdf(cv) && generationService.isDirectAttach(cv)) {
+                // The attached PDF bytes are the only source of truth — never synthesize a replacement.
+                return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(("Attached CV PDF is missing for " + cv.getJobId()).getBytes(StandardCharsets.UTF_8));
+            }
+            if (!hasPdf(cv)) {
                 // Row predates HTML/PDF persistence — render once and backfill the stored pair.
                 CvDocument doc = generationService.parse(cv.getContentJson());
                 generationService.renderAndStore(cv.getJobId(), doc);

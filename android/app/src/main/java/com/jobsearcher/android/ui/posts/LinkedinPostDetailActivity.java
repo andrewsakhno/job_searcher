@@ -15,6 +15,10 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.jobsearcher.android.R;
 import com.jobsearcher.android.db.AppDatabase;
 
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 /**
  * Separate window for one saved LinkedIn post: the post itself on top, its comment tree below
  * (replies indented under their parent). Observes the Room row, so a sync that refreshes the post's
@@ -23,6 +27,9 @@ import com.jobsearcher.android.db.AppDatabase;
 public class LinkedinPostDetailActivity extends AppCompatActivity {
 
     private static final String EXTRA_POST_ID = "linkedin_post_id";
+
+    // Parses the comment-tree JSON off the UI thread; single-threaded so successive Room emissions apply in order.
+    private final ExecutorService parseExecutor = Executors.newSingleThreadExecutor();
 
     public static Intent intent(Context context, long postId) {
         return new Intent(context, LinkedinPostDetailActivity.class).putExtra(EXTRA_POST_ID, postId);
@@ -55,8 +62,19 @@ public class LinkedinPostDetailActivity extends AppCompatActivity {
                 finish();
                 return;
             }
-            adapter.setPost(post);
+            parseExecutor.execute(() -> {
+                List<LinkedinCommentTree.Node> comments = LinkedinCommentTree.flatten(post.commentsJson);
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) adapter.setPost(post, comments);
+                });
+            });
         });
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        parseExecutor.shutdownNow();
     }
 
     private int dp(int value) {

@@ -45,6 +45,8 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 
 /**
  * Exposes an MCP (Model Context Protocol) server on the existing embedded Tomcat, alongside every
@@ -138,6 +140,7 @@ public class ExtensionMcpConfig {
                                         RateLimiterService rateLimiterService,
                                         ExternalLlmMcpTools externalLlmMcpTools,
                                         LinkedinJobMcpTools linkedinJobMcpTools,
+                                        UniversalBrowserMcpTools universalBrowserMcpTools,
                                         LinkedinToolGuard linkedinToolGuard) {
         McpSyncServer server = McpServer.sync(transportProvider)
                 .serverInfo("job-searcher", "0.1.0")
@@ -147,7 +150,7 @@ public class ExtensionMcpConfig {
                 managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService,
                 applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager,
                 extensionDataService, generatedCvManager, vacancyFilterQueryService,
-                vacancyDescriptionRefresher, cvGenerationService, rateLimiterService, externalLlmMcpTools, linkedinJobMcpTools, linkedinToolGuard);
+                vacancyDescriptionRefresher, cvGenerationService, rateLimiterService, externalLlmMcpTools, linkedinJobMcpTools, universalBrowserMcpTools, linkedinToolGuard);
         return server;
     }
 
@@ -176,6 +179,7 @@ public class ExtensionMcpConfig {
                                                  RateLimiterService rateLimiterService,
                                                  ExternalLlmMcpTools externalLlmMcpTools,
                                         LinkedinJobMcpTools linkedinJobMcpTools,
+                                        UniversalBrowserMcpTools universalBrowserMcpTools,
                                         LinkedinToolGuard linkedinToolGuard) {
         McpSyncServer server = McpServer.sync(legacyTransportProvider)
                 .serverInfo("job-searcher", "0.1.0")
@@ -185,7 +189,7 @@ public class ExtensionMcpConfig {
                 managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService,
                 applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager,
                 extensionDataService, generatedCvManager, vacancyFilterQueryService,
-                vacancyDescriptionRefresher, cvGenerationService, rateLimiterService, externalLlmMcpTools, linkedinJobMcpTools, linkedinToolGuard);
+                vacancyDescriptionRefresher, cvGenerationService, rateLimiterService, externalLlmMcpTools, linkedinJobMcpTools, universalBrowserMcpTools, linkedinToolGuard);
         return server;
     }
 
@@ -209,8 +213,10 @@ public class ExtensionMcpConfig {
                                 RateLimiterService rateLimiterService,
                                 ExternalLlmMcpTools externalLlmMcpTools,
                                         LinkedinJobMcpTools linkedinJobMcpTools,
+                                        UniversalBrowserMcpTools universalBrowserMcpTools,
                                         LinkedinToolGuard linkedinToolGuard) {
         externalLlmMcpTools.all().forEach(server::addTool);
+        universalBrowserMcpTools.all().forEach(server::addTool);
         linkedinJobMcpTools.all().forEach(t -> server.addTool(linkedinToolGuard.exclusive(LinkedinActivityCoordinator.Kind.JOBS, t)));
         server.addTool(linkedinToolGuard.queuedResultTool());
         server.addTool(linkedinToolGuard.exclusive(LinkedinActivityCoordinator.Kind.MESSAGING, linkedinDebugScrapeTool(debugCommandService)));
@@ -218,7 +224,7 @@ public class ExtensionMcpConfig {
         server.addTool(facebookDebugScrapeTool(debugCommandService));
         server.addTool(databaseQueryTool(databaseAccessService));
         server.addTool(databaseExecuteTool(databaseAccessService));
-        server.addTool(chatListConversationsTool(managedContactManager));
+        server.addTool(chatListConversationsTool(managedContactManager, chatMessageManager));
         server.addTool(chatReadConversationTool(managedContactManager, chatMessageManager, chatAttachmentManager));
         server.addTool(linkedinToolGuard.exclusive(LinkedinActivityCoordinator.Kind.MESSAGING, chatSendMessageTool(chatSendService)));
         server.addTool(chatDownloadAttachmentTool(chatAttachmentManager));
@@ -240,6 +246,7 @@ public class ExtensionMcpConfig {
         server.addTool(vacancyGetDetailsTool(jobPostingManager, vacancyDescriptionRefresher, generatedCvManager));
         server.addTool(vacanciesFindSimilarTool(vacancyFilterQueryService));
         server.addTool(vacancySetRecommendedTool(jobPostingManager));
+        server.addTool(vacancySetImportedTool(jobPostingManager));
         server.addTool(cvAttachToVacancyTool(cvGenerationService));
         server.addTool(cvGenerateForVacancyTool(jobPostingManager, vacancyDescriptionRefresher, cvGenerationService, rateLimiterService));
         server.addTool(cvGetForVacancyTool(generatedCvManager));
@@ -543,22 +550,37 @@ public class ExtensionMcpConfig {
      * straight from the durable {@code linkedin_managed_contacts}/{@code linkedin_chat_messages} tables,
      * so they work whether or not the extension's side panel is currently open.
      */
-    private McpServerFeatures.SyncToolSpecification chatListConversationsTool(LinkedinManagedContactManager managedContactManager) {
+    private McpServerFeatures.SyncToolSpecification chatListConversationsTool(LinkedinManagedContactManager managedContactManager,
+                                                                                    LinkedinChatMessageManager chatMessageManager) {
         McpSchema.Tool tool = McpSchema.Tool.builder()
                 .name("chat_list_conversations")
                 .description("Lists every LinkedIn conversation thread the extension already knows about (managed contacts — "
                         + "started by the candidate or previously touched by an external MCP client), most recently active "
                         + "first. Returns threadId, contactName, lastMessageAt, whether the candidate's browser is currently "
                         + "sitting on that thread (inService), and whether it's currently under external MCP control "
-                        + "(external). Reads straight from the database — no browser tab needs to be open.")
-                .inputSchema(Map.of("type", "object", "properties", Map.of(), "additionalProperties", false))
+                        + "(external). Reads straight from the database — no browser tab needs to be open. "
+                        + "Pass unansweredOnly=true to return only threads whose last sent/received message is from the other "
+                        + "side ('them') — reliable even after LinkedIn cleared the thread's unread marker; adds "
+                        + "lastSender/lastMessageText to each entry.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        "unansweredOnly", Map.of("type", "boolean", "description", "Only threads whose last message is from the contact (default false)")
+                ), "additionalProperties", false))
                 .build();
         return McpServerFeatures.SyncToolSpecification.builder()
                 .tool(tool)
                 .callHandler((exchange, request) -> {
+                    boolean unansweredOnly = request.arguments() != null
+                            && Boolean.TRUE.equals(request.arguments().get("unansweredOnly"));
                     List<Map<String, Object>> views = new ArrayList<>();
                     for (LinkedinManagedContact contact : managedContactManager.findAll()) {
                         Map<String, Object> view = new HashMap<>();
+                        if (unansweredOnly) {
+                            var last = chatMessageManager.findLastSentMessage(contact.getThreadId());
+                            if (last.isEmpty() || !"them".equals(last.get().getSender())) continue;
+                            view.put("lastSender", last.get().getSender());
+                            view.put("lastMessageText", last.get().getText());
+                            view.put("threadUrl", contact.getThreadUrl());
+                        }
                         view.put("threadId", contact.getThreadId());
                         view.put("contactName", contact.getContactName());
                         view.put("lastMessageAt", contact.getLastMessageAt());
@@ -1479,7 +1501,7 @@ public class ExtensionMcpConfig {
                         + "min vector-score threshold) and the same preferred-match boost sort order, unless "
                         + "useActiveSmartFilters=false (then just keyword, no other filters). Each item has jobId, title, "
                         + "company, locations, source, subSource, salary, url, discoveredAt, marked, appliedAt, dismissed, "
-                        + "recommended, cvMatchScore, cvMatchVectorScore, generatedCvStatus (OK/ERROR/NEEDS_INPUT/NONE). Returns "
+                        + "recommended, imported, cvMatchScore, cvMatchVectorScore, generatedCvStatus (OK/ERROR/NEEDS_INPUT/NONE). Returns "
                         + "{content, page, size, totalElements, totalPages}.")
                 .inputSchema(Map.of("type", "object", "properties", Map.of(
                         "page", Map.of("type", "integer", "description", "0-based, default 0"),
@@ -1534,6 +1556,7 @@ public class ExtensionMcpConfig {
         m.put("appliedAt", v.appliedAt() == null ? null : v.appliedAt().toString());
         m.put("dismissed", v.dismissed());
         m.put("recommended", v.recommended());
+        m.put("imported", v.imported());
         m.put("cvMatchScore", v.cvMatchScore());
         m.put("cvMatchVectorScore", v.cvMatchVectorScore());
         m.put("generatedCvStatus", v.generatedCvStatus());
@@ -1559,7 +1582,7 @@ public class ExtensionMcpConfig {
         McpSchema.Tool tool = McpSchema.Tool.builder()
                 .name("vacancy_get_details")
                 .description("Returns full details for one vacancy by jobId: title, company, locations, source, subSource, "
-                        + "salary, url, description, skills, roles, discoveredAt, marked, appliedAt, dismissed, recommended, cvMatchScore, "
+                        + "salary, url, description, skills, roles, discoveredAt, marked, appliedAt, dismissed, recommended, imported, cvMatchScore, "
                         + "cvMatchVectorScore, generatedCvStatus. When fetchDescriptionIfMissing=true (default) and the stored "
                         + "description is empty or under " + DESCRIPTION_SHORT_THRESHOLD + " characters (the periodic listing "
                         + "scrape often only has a card summary), fetches the full posting text from its source URL first "
@@ -1607,6 +1630,7 @@ public class ExtensionMcpConfig {
                     view.put("appliedAt", job.getAppliedAt() == null ? null : job.getAppliedAt().toString());
                     view.put("dismissed", job.isDismissed());
                     view.put("recommended", job.isRecommended());
+                    view.put("imported", job.isImported());
                     view.put("cvMatchScore", job.getCvMatchScore());
                     view.put("cvMatchVectorScore", job.getCvMatchVectorScore());
                     view.put("generatedCvStatus", cvStatus);
@@ -1620,14 +1644,32 @@ public class ExtensionMcpConfig {
      * (see {@code JobApiController#clearRecommended}, {@code SyncService#applyRecommendedClears}).
      */
     private McpServerFeatures.SyncToolSpecification vacancySetRecommendedTool(JobPostingManager jobPostingManager) {
-        McpSchema.Tool tool = McpSchema.Tool.builder()
-                .name("vacancy_set_recommended")
-                .description("Flags vacancies as 'recommended' (shown first in the Android app, with an icon in the webapp; the "
+        return vacancyFlagTool(jobPostingManager, "vacancy_set_recommended", "recommended",
+                "Flags vacancies as 'recommended' (shown first in the Android app, with an icon in the webapp; the "
                         + "user can only clear the flag, never set it). Takes jobIds (array) and optional recommended "
-                        + "(default true; false clears). Returns {updated, notFound}.")
+                        + "(default true; false clears). Returns {updated, notFound}.",
+                JobPosting::isRecommended, JobPosting::setRecommended);
+    }
+
+    /** The only way to set the display-only "imported" flag; synced one-way to Android (see {@code VacancySyncAdapter}). */
+    private McpServerFeatures.SyncToolSpecification vacancySetImportedTool(JobPostingManager jobPostingManager) {
+        return vacancyFlagTool(jobPostingManager, "vacancy_set_imported", "imported",
+                "Flags vacancies as 'imported' (shown as an icon on the vacancy in the webapp and the Android app). "
+                        + "Takes jobIds (array) and optional imported (default true; false clears). Returns {updated, notFound}.",
+                JobPosting::isImported, JobPosting::setImported);
+    }
+
+    /** Shared handler for MCP tools that set one boolean flag on a batch of vacancies by jobId. */
+    private McpServerFeatures.SyncToolSpecification vacancyFlagTool(JobPostingManager jobPostingManager, String toolName,
+                                                                     String flagArg, String description,
+                                                                     Predicate<JobPosting> getter,
+                                                                     BiConsumer<JobPosting, Boolean> setter) {
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name(toolName)
+                .description(description)
                 .inputSchema(Map.of("type", "object", "properties", Map.of(
                         "jobIds", Map.of("type", "array", "items", Map.of("type", "string")),
-                        "recommended", Map.of("type", "boolean", "description", "default true")
+                        flagArg, Map.of("type", "boolean", "description", "default true")
                 ), "required", List.of("jobIds"), "additionalProperties", false))
                 .build();
         return McpServerFeatures.SyncToolSpecification.builder()
@@ -1637,7 +1679,7 @@ public class ExtensionMcpConfig {
                     if (!(arguments.get("jobIds") instanceof List<?> rawIds) || rawIds.isEmpty()) {
                         return McpSchema.CallToolResult.builder().isError(true).addTextContent("jobIds (non-empty array) is required").build();
                     }
-                    boolean recommended = !(arguments.get("recommended") instanceof Boolean b) || b;
+                    boolean value = !(arguments.get(flagArg) instanceof Boolean b) || b;
                     List<String> updated = new ArrayList<>();
                     List<String> notFound = new ArrayList<>();
                     for (Object rawId : rawIds) {
@@ -1647,8 +1689,8 @@ public class ExtensionMcpConfig {
                             notFound.add(jobId);
                             continue;
                         }
-                        if (job.isRecommended() != recommended) {
-                            job.setRecommended(recommended);
+                        if (getter.test(job) != value) {
+                            setter.accept(job, value);
                             job.setLastModifiedAt(LocalDateTime.now());
                             jobPostingManager.save(job);
                         }
@@ -1703,15 +1745,21 @@ public class ExtensionMcpConfig {
         McpSchema.Tool tool = McpSchema.Tool.builder()
                 .name("cv_attach_to_vacancy")
                 .description("Attaches a Tailored CV to targetJobId, no LLM call. Exactly one of sourceJobId (copies an "
-                        + "already-generated CV from another vacancy — see vacancies_find_similar's readyToAttach flag) or "
-                        + "contentJson (a CV document you authored yourself, matching the schema used by cv_get_for_vacancy's "
-                        + "contentJson) must be given. Either way, the document's vacancy title is patched to targetJobId's own "
-                        + "title before its HTML/PDF are rendered and stored. Returns the stored CV's status/contentJson.")
+                        + "already-generated CV from another vacancy — see vacancies_find_similar's readyToAttach flag), "
+                        + "contentJson (a COMPLETE CV document you authored yourself, matching the schema used by "
+                        + "cv_get_for_vacancy's contentJson — name, summary >= 50 chars, non-empty skills and experience "
+                        + "with bullets are required, partial JSON is rejected) or pdfBase64 (+ filename: a finished PDF "
+                        + "stored as-is, no re-render) must be given. For sourceJobId/contentJson the document's vacancy "
+                        + "title is patched to targetJobId's own title before its HTML/PDF are rendered and stored. "
+                        + "Returns the stored CV's status/contentJson.")
                 .inputSchema(Map.of("type", "object", "properties", Map.of(
                         "targetJobId", Map.of("type", "string"),
                         "sourceJobId", Map.of("type", "string", "description", "jobId of a vacancy with an existing generated CV to copy"),
-                        "contentJson", Map.of("type", "string", "description", "A CvDocument JSON string to store directly instead of copying"),
-                        "language", Map.of("type", "string", "description", "Only used with contentJson; default English")
+                        "contentJson", Map.of("type", "string", "description", "A complete CvDocument JSON string to store directly instead of copying"),
+                        "pdfBase64", Map.of("type", "string", "description", "Base64 of a ready PDF to attach as-is"),
+                        "filename", Map.of("type", "string", "description", "Required with pdfBase64: reference filename of the PDF"),
+                        "name", Map.of("type", "string", "description", "Only used with pdfBase64: candidate name"),
+                        "language", Map.of("type", "string", "description", "Only used with contentJson/pdfBase64; default English")
                 ), "required", List.of("targetJobId"), "additionalProperties", false))
                 .build();
         return McpServerFeatures.SyncToolSpecification.builder()
@@ -1726,14 +1774,20 @@ public class ExtensionMcpConfig {
                     Object contentJsonArg = arguments.get("contentJson");
                     String sourceJobId = sourceJobIdArg instanceof String s && !s.isBlank() ? s : null;
                     String contentJson = contentJsonArg instanceof String s && !s.isBlank() ? s : null;
-                    if (sourceJobId == null && contentJson == null) {
+                    String pdfBase64 = arguments.get("pdfBase64") instanceof String s && !s.isBlank() ? s : null;
+                    if (sourceJobId == null && contentJson == null && pdfBase64 == null) {
                         return McpSchema.CallToolResult.builder().isError(true)
-                                .addTextContent("Either sourceJobId or contentJson is required").build();
+                                .addTextContent("One of sourceJobId, contentJson or pdfBase64 is required").build();
                     }
                     Object languageArg = arguments.get("language");
                     String language = languageArg instanceof String s ? s : null;
                     try {
-                        GeneratedCv cv = cvGenerationService.attachCv((String) targetJobIdArg, sourceJobId, contentJson, language);
+                        GeneratedCv cv = pdfBase64 != null
+                                ? cvGenerationService.attachPdf((String) targetJobIdArg,
+                                        java.util.Base64.getDecoder().decode(pdfBase64.trim()),
+                                        arguments.get("filename") instanceof String f ? f : null,
+                                        arguments.get("name") instanceof String n ? n : null, language)
+                                : cvGenerationService.attachCv((String) targetJobIdArg, sourceJobId, contentJson, language);
                         return toResult(generatedCvMap(cv));
                     } catch (IllegalArgumentException | IllegalStateException e) {
                         return McpSchema.CallToolResult.builder().isError(true).addTextContent(e.getMessage()).build();

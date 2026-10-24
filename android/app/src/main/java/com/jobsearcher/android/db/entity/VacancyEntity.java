@@ -100,6 +100,9 @@ public class VacancyEntity {
     /** Webapp-authoritative "recommended" flag (set only by the MCP model, mirrored on every sync). Android can only clear it. */
     public Boolean recommended;
 
+    /** Webapp-authoritative "imported" flag (set only by the MCP model, one-way sync, display-only icon). */
+    public Boolean imported;
+
     /** Webapp's numeric job_postings.id (display-only; null until the row is next synced after the column was added). */
     @ColumnInfo(name = "server_id")
     public Long serverId;
@@ -157,6 +160,7 @@ public class VacancyEntity {
             && Objects.equals(markedAt, that.markedAt)
             && Objects.equals(pendingMarkedAt, that.pendingMarkedAt)
             && Objects.equals(recommended, that.recommended)
+            && Objects.equals(imported, that.imported)
             && Objects.equals(serverId, that.serverId)
             && Objects.equals(pendingRecommendedClear, that.pendingRecommendedClear)
             && Objects.equals(hasGeneratedCv, that.hasGeneratedCv)
@@ -170,6 +174,6 @@ public class VacancyEntity {
             postedAtLabel, pendingAppliedAt, pendingDismiss, pendingRecruiter, cvMatchScore,
             cvMatchMatches, cvMatchDifferences, cvMatchComputedAt, cvMatchVectorScore,
             cvMatchVectorMissingSkills, cvMatchVectorComputedAt, marked, markedAt,
-            pendingMarkedAt, recommended, serverId, pendingRecommendedClear, hasGeneratedCv, removedRemotely);
+            pendingMarkedAt, recommended, imported, serverId, pendingRecommendedClear, hasGeneratedCv, removedRemotely);
     }
 }

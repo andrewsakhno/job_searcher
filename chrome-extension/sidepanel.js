@@ -226,6 +226,260 @@ async function refreshWebappConnection() {
 refreshWebappConnection();
 setInterval(refreshWebappConnection, 15000);
 
+// ---- MCP activity indicator ---------------------------------------------------------------------------
+// "MCP" lamp next to "Webapp": green = idle, polling and ready for commands; red = executing a command on
+// the page; yellow = waiting (page load after browser_navigate, element/URL in browser_wait_for); grey =
+// the command queue itself is unreachable. Counters rather than a flag, since overlapping poll ticks can
+// run more than one command at once.
+
+const MCP_STATE = { IDLE: 'idle', BUSY: 'busy', WAITING: 'waiting', OFFLINE: 'offline' };
+const MCP_STATE_TITLES = {
+  [MCP_STATE.IDLE]: 'MCP: ready, waiting for commands',
+  [MCP_STATE.BUSY]: 'MCP: executing a command',
+  [MCP_STATE.WAITING]: 'MCP: waiting for the page',
+  [MCP_STATE.OFFLINE]: 'MCP: command queue unreachable'
+};
+const mcpConnection = document.getElementById('mcpConnection');
+const mcpConnectionDot = document.getElementById('mcpConnectionDot');
+const mcpActivity = { [MCP_STATE.BUSY]: 0, [MCP_STATE.WAITING]: 0, reachable: false };
+
+function renderMcpState() {
+  const state = mcpActivity[MCP_STATE.BUSY] > 0 ? MCP_STATE.BUSY
+    : mcpActivity[MCP_STATE.WAITING] > 0 ? MCP_STATE.WAITING
+      : mcpActivity.reachable ? MCP_STATE.IDLE : MCP_STATE.OFFLINE;
+  Object.values(MCP_STATE).forEach((s) => mcpConnectionDot.classList.toggle(`mcp-${s}`, s === state));
+  mcpConnection.title = MCP_STATE_TITLES[state];
+}
+
+/** Runs one command while the lamp shows `kind` (MCP_STATE.BUSY or MCP_STATE.WAITING). */
+async function withMcpActivity(kind, run) {
+  mcpActivity[kind]++;
+  renderMcpState();
+  try {
+    return await run();
+  } finally {
+    mcpActivity[kind]--;
+    renderMcpState();
+  }
+}
+
+renderMcpState();
+
+// ---- Universal browser control (browser_* MCP tools) -----------------------------------------------
+// Site-agnostic commands from com.jobsearcher.mcp.UniversalBrowserMcpTools. Tab-level ones are answered
+// here via chrome.tabs — navigate and wait must outlive the page's own content script across a
+// navigation. Page-level ones are relayed to the top frame's content.js (frameId 0, same
+// reason as the LinkedIn/Facebook sets above: an iframe's content.js must never answer).
+
+const BROWSER_COMMANDS = {
+  GET_TAB_INFO: 'BROWSER_GET_TAB_INFO',
+  NAVIGATE: 'BROWSER_NAVIGATE',
+  READ_PAGE: 'BROWSER_READ_PAGE',
+  CLICK: 'BROWSER_CLICK',
+  TYPE: 'BROWSER_TYPE',
+  SELECT: 'BROWSER_SELECT',
+  UPLOAD_FILE: 'BROWSER_UPLOAD_FILE',
+  WAIT: 'BROWSER_WAIT',
+  SCROLL: 'BROWSER_SCROLL',
+  PRESS_KEY: 'BROWSER_PRESS_KEY',
+  HOVER: 'BROWSER_HOVER',
+  GET_ATTRIBUTE: 'BROWSER_GET_ATTRIBUTE',
+  CHECK: 'BROWSER_CHECK',
+  EVALUATE: 'BROWSER_EVALUATE',
+  SCREENSHOT: 'BROWSER_SCREENSHOT',
+  GET_DOWNLOADS: 'BROWSER_GET_DOWNLOADS',
+  DISMISS_COOKIE_BANNER: 'BROWSER_DISMISS_COOKIE_BANNER',
+  FILL_FORM: 'BROWSER_FILL_FORM'
+};
+const BROWSER_ELEMENT_EXISTS = 'BROWSER_ELEMENT_EXISTS';
+const BROWSER_WAITING_COMMANDS = new Set([BROWSER_COMMANDS.NAVIGATE, BROWSER_COMMANDS.WAIT]);
+const BROWSER_NAVIGATE_LOAD_TIMEOUT_MS = 30000;
+const BROWSER_WAIT_POLL_MS = 250;
+const BROWSER_TAB_STATUS_COMPLETE = 'complete';
+const BROWSER_EVAL_WORLD = 'MAIN';
+
+const tabSummary = (t) => ({ id: t.id, url: t.url, title: t.title, windowId: t.windowId, active: t.active });
+const browserDelay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Falls back to the last-focused window's active tab when this panel's own window has none (e.g. its window was closed/detached). */
+async function requireActiveTab() {
+  const tab = (await getActiveTab()) || (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+  if (!tab?.id) throw new Error('no active tab');
+  return tab;
+}
+
+async function waitForTabLoaded(tabId, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.status === BROWSER_TAB_STATUS_COMPLETE) return { tab, loaded: true };
+    await browserDelay(BROWSER_WAIT_POLL_MS);
+  }
+  return { tab: await chrome.tabs.get(tabId), loaded: false };
+}
+
+async function browserGetTabInfo() {
+  const active = await requireActiveTab();
+  const allTabs = await chrome.tabs.query({});
+  return { activeTab: tabSummary(active), allTabs: allTabs.map(tabSummary) };
+}
+
+async function browserNavigate({ url, newTab }) {
+  if (!/^https?:\/\//i.test(url || '')) throw new Error('only http(s) URLs are allowed');
+  const target = newTab
+    ? await chrome.tabs.create({ url, active: true, ...(sidepanelWindowId != null ? { windowId: sidepanelWindowId } : {}) })
+    : await chrome.tabs.update((await requireActiveTab()).id, { url });
+  await browserDelay(BROWSER_WAIT_POLL_MS); // let the tab leave the previous page's "complete" status first
+  const { tab, loaded } = await waitForTabLoaded(target.id, BROWSER_NAVIGATE_LOAD_TIMEOUT_MS);
+  return { ok: true, loaded, tab: tabSummary(tab) };
+}
+
+/** Polled from here rather than inside content.js so a navigation mid-wait (URL change, SPA reload) doesn't kill the waiter along with the old page. */
+async function browserWait({ selector, urlContains, timeoutMs }) {
+  const deadline = Date.now() + timeoutMs;
+  let tab;
+  while (Date.now() < deadline) {
+    tab = await requireActiveTab();
+    const urlOk = !urlContains || (tab.url || '').includes(urlContains);
+    const selectorOk = !selector || (urlOk && await chrome.tabs
+      .sendMessage(tab.id, { type: BROWSER_ELEMENT_EXISTS, selector }, { frameId: 0 })
+      .then((res) => res?.exists === true, () => false));
+    if (urlOk && selectorOk) return { ok: true, url: tab.url, elapsedMs: timeoutMs - (deadline - Date.now()) };
+    await browserDelay(BROWSER_WAIT_POLL_MS);
+  }
+  throw new Error(`timed out after ${timeoutMs}ms (url: ${tab?.url})`);
+}
+
+/**
+ * Injected into the page by chrome.scripting.executeScript, so it must stay self-contained: only its
+ * arguments cross over, never this file's scope. Returns a JSON string (always structured-clonable)
+ * of {result, type} or {error}.
+ */
+async function browserEvaluateInPage(script, timeoutMs) {
+  const PROBE = '__jobSearcherParseProbe__';
+  const MAX_DEPTH = 6;
+  const MAX_ITEMS = 200;
+  const MAX_RESULT_CHARS = 200000;
+  const TEXT_PREVIEW_CHARS = 80;
+
+  const describeElement = (el) => {
+    const id = el.id ? `#${el.id}` : '';
+    const cls = typeof el.className === 'string' && el.className.trim()
+      ? '.' + el.className.trim().split(/\s+/).join('.') : '';
+    const text = (el.textContent || '').trim().slice(0, TEXT_PREVIEW_CHARS);
+    return `<${el.tagName.toLowerCase()}${id}${cls}>${text ? ' ' + text : ''}`;
+  };
+
+  const toPlain = (value, depth, seen) => {
+    if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
+    if (typeof value === 'undefined') return null;
+    if (typeof value === 'bigint') return `${value}n`;
+    if (typeof value === 'symbol') return value.toString();
+    if (typeof value === 'function') return `[Function ${value.name || 'anonymous'}]`;
+    if (value === window) return '[Window]';
+    if (typeof Element !== 'undefined' && value instanceof Element) return describeElement(value);
+    if (typeof Node !== 'undefined' && value instanceof Node) return `[${value.nodeName}]`;
+    if (value instanceof Date) return value.toISOString();
+    if (value instanceof RegExp) return String(value);
+    if (value instanceof Error) return { name: value.name, message: value.message, stack: value.stack };
+    if (seen.has(value)) return '[Circular]';
+    const isList = Array.isArray(value) || (typeof NodeList !== 'undefined' && value instanceof NodeList)
+      || (typeof HTMLCollection !== 'undefined' && value instanceof HTMLCollection);
+    if (depth >= MAX_DEPTH) return isList ? `[Array(${value.length})]` : '[Object]';
+    seen.add(value);
+    try {
+      if (isList) return Array.from(value).slice(0, MAX_ITEMS).map((v) => toPlain(v, depth + 1, seen));
+      if (value instanceof Set) return Array.from(value).slice(0, MAX_ITEMS).map((v) => toPlain(v, depth + 1, seen));
+      if (value instanceof Map) {
+        return Object.fromEntries(Array.from(value).slice(0, MAX_ITEMS)
+          .map(([k, v]) => [String(k), toPlain(v, depth + 1, seen)]));
+      }
+      const out = {};
+      for (const key of Object.keys(value).slice(0, MAX_ITEMS)) {
+        try { out[key] = toPlain(value[key], depth + 1, seen); } catch (e) { out[key] = `[Threw ${e?.message}]`; }
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  };
+
+  // Parses without running anything: the leading throw fires before the first real statement. An
+  // indirect eval keeps let/const local to itself, so the probe can't leave TDZ bindings behind.
+  const parsesAsProgram = (src) => {
+    try { (0, eval)(`throw ${JSON.stringify(PROBE)};\n${src}`); } catch (e) { return e === PROBE; }
+    return false;
+  };
+
+  try {
+    const AsyncFunction = (async () => {}).constructor;
+    const run = parsesAsProgram(script)
+      ? (0, eval)(script) // console-style: value of the last expression
+      : new AsyncFunction(script)(); // has top-level return/await: async function body
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`script did not settle within ${timeoutMs}ms`)), timeoutMs);
+    });
+    const value = await Promise.race([Promise.resolve(run), timeout]).finally(() => clearTimeout(timer));
+    const json = JSON.stringify({ result: toPlain(value, 0, new Set()), type: value === null ? 'null' : typeof value });
+    return json.length <= MAX_RESULT_CHARS
+      ? json
+      : JSON.stringify({ result: json.slice(0, MAX_RESULT_CHARS), truncated: true, type: 'string' });
+  } catch (e) {
+    return JSON.stringify({ error: `${e?.name || 'Error'}: ${e?.message ?? e}` });
+  }
+}
+
+/** MAIN world only: MV3's extension CSP forbids eval in the ISOLATED content-script world, so there it could never run. */
+async function browserEvaluate({ script, timeoutMs }) {
+  const tab = await requireActiveTab();
+  const [injection] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id, frameIds: [0] },
+    world: BROWSER_EVAL_WORLD,
+    func: browserEvaluateInPage,
+    args: [script, timeoutMs]
+  });
+  if (typeof injection?.result !== 'string') throw new Error('script produced no result (page navigated or blocked injection?)');
+  return { ...JSON.parse(injection.result), url: tab.url };
+}
+
+async function browserScreenshot({ format, quality }) {
+  const tab = await requireActiveTab();
+  const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format, quality });
+  return { dataUrl, tabId: tab.id, url: tab.url, title: tab.title };
+}
+
+async function browserGetDownloads({ limit, query, state }) {
+  const items = await chrome.downloads.search({
+    orderBy: ['-startTime'],
+    limit,
+    ...(query ? { query: [query] } : {}),
+    ...(state ? { state } : {})
+  });
+  return {
+    downloads: items.map((d) => ({
+      id: d.id, filename: d.filename, fileSize: d.fileSize, mime: d.mime, state: d.state, endTime: d.endTime ?? null
+    }))
+  };
+}
+
+const BROWSER_LOCAL_HANDLERS = {
+  [BROWSER_COMMANDS.GET_TAB_INFO]: browserGetTabInfo,
+  [BROWSER_COMMANDS.NAVIGATE]: browserNavigate,
+  [BROWSER_COMMANDS.WAIT]: browserWait,
+  [BROWSER_COMMANDS.EVALUATE]: browserEvaluate,
+  [BROWSER_COMMANDS.SCREENSHOT]: browserScreenshot,
+  [BROWSER_COMMANDS.GET_DOWNLOADS]: browserGetDownloads
+};
+
+async function runBrowserCommand(type, payload) {
+  const local = BROWSER_LOCAL_HANDLERS[type];
+  if (local) return local(payload);
+  const tab = await requireActiveTab();
+  return chrome.tabs.sendMessage(tab.id, { type, ...payload }, { frameId: 0 });
+}
+
 // ---- MCP debug bridge -------------------------------------------------------------------------------
 // Lets the backend's MCP server (`linkedin_debug_scrape` tool, com.jobsearcher.mcp.ExtensionMcpConfig)
 // reach into whatever tab this side panel has open, so Claude Code itself can diagnose a scraping bug
@@ -250,18 +504,13 @@ const LINKEDIN_TOP_FRAME_DEBUG_MESSAGE_TYPES = new Set([
   'INSERT_LINKEDIN_REPLY_INTO_CONVERSATION', 'DOWNLOAD_LINKEDIN_ATTACHMENT', 'DOWNLOAD_LINKEDIN_ATTACHMENT_VIA_BUTTON'
 ]);
 
-async function pollDebugCommand() {
-  let command;
-  try {
-    const res = await fetch(`${API_BASE}/api/extension/debug/next-command`);
-    if (res.status === 204 || !res.ok) return; // 204 = nothing queued right now
-    command = await res.json();
-  } catch (e) {
-    return;
-  }
+/** Executes one queued MCP command (see pollDebugCommand) and returns its result, never throwing. */
+async function executeDebugCommand(command) {
   let result;
   try {
-    if (command.type === 'DEBUG_STORAGE_GET') {
+    if (Object.values(BROWSER_COMMANDS).includes(command.type)) {
+      result = await runBrowserCommand(command.type, command.payload || {});
+    } else if (command.type === 'DEBUG_STORAGE_GET') {
       // Read-only: chrome.storage.local is shared across every extension context (background.js,
       // sidepanel.js, content scripts) — no need to relay through a tab at all. Exists so background.js's
       // own in-memory-adjacent state (linkedinReadyDrafts, linkedinManualPendingDrafts, agentMode, ...)
@@ -316,6 +565,24 @@ async function pollDebugCommand() {
   } catch (e) {
     result = { error: e.message };
   }
+  return result;
+}
+
+async function pollDebugCommand() {
+  let command;
+  try {
+    const res = await fetch(`${API_BASE}/api/extension/debug/next-command`);
+    mcpActivity.reachable = res.ok;
+    renderMcpState();
+    if (res.status === 204 || !res.ok) return; // 204 = nothing queued right now
+    command = await res.json();
+  } catch (e) {
+    mcpActivity.reachable = false;
+    renderMcpState();
+    return;
+  }
+  const kind = BROWSER_WAITING_COMMANDS.has(command.type) ? MCP_STATE.WAITING : MCP_STATE.BUSY;
+  const result = await withMcpActivity(kind, () => executeDebugCommand(command));
   try {
     await fetch(`${API_BASE}/api/extension/debug/result/${encodeURIComponent(command.id)}`, {
       method: 'POST',
@@ -327,7 +594,25 @@ async function pollDebugCommand() {
   }
 }
 
-setInterval(pollDebugCommand, 2000);
+const DEBUG_POLL_INTERVAL_MS = 1000;
+const DEBUG_POLL_TICKER_SCRIPT = 'poll-ticker.js';
+
+// Driven by a worker heartbeat (see poll-ticker.js) so the poll keeps its 1s cadence while Chrome is
+// minimized/unfocused — the backend treats a panel silent for 5s as disconnected and fails browser_* calls
+// fast. Plain setInterval only if the worker can't start.
+function startDebugPollLoop() {
+  try {
+    const ticker = new Worker(DEBUG_POLL_TICKER_SCRIPT);
+    ticker.onmessage = () => pollDebugCommand();
+    ticker.postMessage({ intervalMs: DEBUG_POLL_INTERVAL_MS });
+  } catch (e) {
+    setInterval(pollDebugCommand, DEBUG_POLL_INTERVAL_MS);
+  }
+  // Re-poll at once when the window comes back, rather than on the next tick.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pollDebugCommand(); });
+  window.addEventListener('focus', () => pollDebugCommand());
+}
+startDebugPollLoop();
 
 // ---- MCP apply-flow bridge --------------------------------------------------------------------------
 // Structural twin of the chat-control bridge (now in background.js) (com.jobsearcher.service.ApplyFlowBridgeService) —

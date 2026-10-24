@@ -50,6 +50,8 @@ public class VacancySyncAdapter implements SyncEntityAdapter {
             Map.entry("marked", "marked"),
             Map.entry("marked_at", "markedAt"),
             Map.entry("recommended", "recommended"),
+            // Server-only (not in DEVICE_WRITABLE): set by the MCP vacancy_set_imported tool, one-way to Android.
+            Map.entry("imported", "imported"),
             Map.entry("id", "id"));
 
     private static final Set<String> ALL_FIELDS;

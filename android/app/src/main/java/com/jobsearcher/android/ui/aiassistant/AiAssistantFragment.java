@@ -328,7 +328,18 @@ public class AiAssistantFragment extends Fragment {
             return;
         }
 
-        JSONArray transcript = readTranscript(entry.dialogueTranscript);
+        // Transcript JSON is parsed on bgExecutor (background-work rule), then rendered on the UI thread.
+        bgExecutor.execute(() -> {
+            JSONArray transcript = readTranscript(entry.dialogueTranscript);
+            postUi(() -> {
+                // The candidate may have closed or switched dialogues while the transcript was parsing.
+                if (current != entry) return;
+                renderTranscript(entry, transcript);
+            });
+        });
+    }
+
+    private void renderTranscript(KnowledgeBankEntryEntity entry, JSONArray transcript) {
         if (transcript.length() == 0) {
             addBubble(false, entry.description);
             runTurnAsync(null, false);

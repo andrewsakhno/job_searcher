@@ -168,6 +168,62 @@ job-searcher:
         # Add more category feeds (see weworkremotely.com/categories) for broader coverage.
         - "https://weworkremotely.com/categories/remote-programming-jobs.rss"
 
+    euremotejobs:
+      enabled: true
+      max-age-days: 14   # ~2.4k engineering listings; stop paging once a page has nothing newer
+      urls:
+        # WP Job Manager AJAX endpoint (RSS returns 401). per_page/page are appended automatically.
+        - "https://euremotejobs.com/jm-ajax/get_listings/?search_categories%5B%5D=engineering"
+
+    jobspresso:
+      enabled: true
+      max-age-days: 30
+      urls:
+        # WP Job Manager AJAX endpoint; filter_job_type=developer scopes to dev roles.
+        - "https://jobspresso.co/jm-ajax/get_listings/?filter_job_type%5B%5D=developer"
+
+    nodesk:
+      enabled: true
+      urls:
+        # Server-rendered category/tag pages, ~50 latest cards each, no pagination.
+        - "https://nodesk.co/remote-jobs/engineering/"
+        - "https://nodesk.co/remote-jobs/java/"
+
+    habrcareer:
+      enabled: true
+      max-age-days: 30
+      urls:
+        # Frontend JSON API (no auth), 25/page; page is appended automatically.
+        - "https://career.habr.com/api/frontend/vacancies?q=java&type=all&remote=true&sort=date"
+
+    getmatch:
+      enabled: true
+      max-age-days: 30
+      urls:
+        # Public JSON API, newest first, IT-only (~900 offers); limit/offset appended automatically.
+        - "https://getmatch.ru/api/offers?pa=all"
+
+    hirehi:
+      enabled: true
+      max-age-days: 30
+      urls:
+        # Public search API; sort/limit/page appended automatically.
+        - "https://hirehi.ru/api/search/jobs?category=development&search=java"
+
+    geekjob:
+      enabled: true
+      max-age-days: 14
+      urls:
+        # SSR list, 20/page (/vacancies, /vacancies/2, …); titles filtered via TechRelevance.
+        - "https://geekjob.ru/vacancies"
+
+    remocate:
+      enabled: true
+      max-age-days: 30
+      urls:
+        # Next.js SSR category page, 20/page; ?page=N appended automatically.
+        - "https://www.remocate.app/job-categories/development"
+
     himalayas:
       enabled: true
       max-age-days: 14   # stop paginating once postings are older than this many days

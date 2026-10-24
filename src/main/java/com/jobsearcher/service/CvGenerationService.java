@@ -25,8 +25,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -164,7 +167,19 @@ public class CvGenerationService {
     private final DefaultValuesConfig defaultValuesConfig;
     private final VacancyDescriptionRefresher descriptionRefresher;
     private final VectorMatchService vectorMatchService;
+    private final CvDocumentValidator documentValidator;
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    /** {@code generated_cvs.provider} / {@code content_json.source} marker of a ready PDF attached as-is (no template render). */
+    public static final String DIRECT_ATTACH_SOURCE = "DIRECT_ATTACH";
+    /** Metadata keys of a direct-attach row's {@code content_json} (see {@link #attachPdf}). */
+    private static final String META_NAME = "name";
+    private static final String META_FILE = "file";
+    private static final String META_SOURCE = "source";
+    /** A rendered {@link CvDocument}'s required section — never present in direct-attach metadata. */
+    private static final String CV_SECTION_EXPERIENCE = "experience";
+    private static final String PDF_MAGIC = "%PDF-";
+    private static final String DEFAULT_LANGUAGE = "English";
 
     /** Result of {@link #buildPatch}: either a normal {@link CvPatch}, or (mutually exclusive) a raised clarifications JSON — same short-circuit shape as the legacy path's {@link #extractClarificationsJson}. */
     private record PatchResult(CvPatch patch, String clarificationsJson) {}
@@ -186,7 +201,8 @@ public class CvGenerationService {
                                CvRenderService renderService,
                                DefaultValuesConfig defaultValuesConfig,
                                VacancyDescriptionRefresher descriptionRefresher,
-                               VectorMatchService vectorMatchService) {
+                               VectorMatchService vectorMatchService,
+                               CvDocumentValidator documentValidator) {
         this.rateLimiterService = rateLimiterService;
         this.jobPostingManager = jobPostingManager;
         this.jsPropertyManager = jsPropertyManager;
@@ -199,6 +215,7 @@ public class CvGenerationService {
         this.defaultValuesConfig = defaultValuesConfig;
         this.descriptionRefresher = descriptionRefresher;
         this.vectorMatchService = vectorMatchService;
+        this.documentValidator = documentValidator;
         rateLimiterService.registerHandler(RateLimiterService.RequestType.CV_GENERATE, this::runGenerate);
     }
 
@@ -425,18 +442,21 @@ public class CvGenerationService {
     public GeneratedCv attachCv(String targetJobId, String sourceJobId, String contentJsonOverride, String language) throws Exception {
         GeneratedCv cv;
         if (contentJsonOverride != null && !contentJsonOverride.isBlank()) {
-            parse(contentJsonOverride); // validates shape before persisting
-            String effectiveLanguage = (language != null && !language.isBlank()) ? language : "English";
-            cv = generatedCvManager.upsert(targetJobId, effectiveLanguage, contentJsonOverride, "MCP_EXTERNAL");
+            // Validates shape and completeness before persisting — a partial JSON must never reach the renderer.
+            validateCompleteDocument(parse(contentJsonOverride));
+            cv = generatedCvManager.upsert(targetJobId, effectiveLanguage(language), contentJsonOverride, "MCP_EXTERNAL");
         } else {
             if (sourceJobId == null || sourceJobId.isBlank()) {
                 throw new IllegalArgumentException("sourceJobId or contentJson is required");
             }
             cv = generatedCvManager.attachExistingCv(targetJobId, sourceJobId)
                     .orElseThrow(() -> new IllegalStateException("No generated CV found for sourceJobId " + sourceJobId));
+            // A directly-attached PDF has no renderable content — the copied PDF bytes are the CV.
+            if (DIRECT_ATTACH_SOURCE.equals(cv.getProvider())) return cv;
         }
 
         CvDocument doc = parse(cv.getContentJson());
+        validateCompleteDocument(doc);
         String targetTitle = jobPostingManager.findByJobId(targetJobId).map(JobPosting::getTitle).orElse(null);
         if (targetTitle != null && !targetTitle.equals(doc.vacancyTitle())) {
             doc = new CvDocument(doc.name(), doc.title(), doc.contacts(), doc.summary(), doc.experienceAndRoles(),
@@ -445,6 +465,84 @@ public class CvGenerationService {
         }
         renderAndStore(targetJobId, doc);
         return generatedCvManager.findByJobId(targetJobId).orElseThrow();
+    }
+
+    /**
+     * Attaches an already-finalized PDF (e.g. a master/tailored CV file from disk) to {@code targetJobId}
+     * as-is, bypassing the Thymeleaf renderer. Stores the bytes on {@code generated_cvs.pdf_bytes} with a
+     * minimal metadata {@code content_json} ({@code name}, {@code file}, {@code source=DIRECT_ATTACH}) and
+     * provider {@link #DIRECT_ATTACH_SOURCE}, so later flows know not to re-render it. The PDF must be a
+     * parseable PDF whose extracted text clears the {@link CvRenderService#verifyAts} blank floor.
+     */
+    public GeneratedCv attachPdf(String targetJobId, byte[] pdfBytes, String filename, String candidateName, String language)
+            throws Exception {
+        if (pdfBytes == null || pdfBytes.length < PDF_MAGIC.length()
+                || !PDF_MAGIC.equals(new String(pdfBytes, 0, PDF_MAGIC.length(), StandardCharsets.US_ASCII))) {
+            throw new IllegalArgumentException("pdf is missing or not a PDF file");
+        }
+        if (filename == null || filename.isBlank()) {
+            throw new IllegalArgumentException("filename is required with a direct PDF attachment");
+        }
+        CvDocument nameOnly = new CvDocument(candidateName, null, null, null, null, null, null, null, null);
+        CvRenderService.AtsResult ats = renderService.verifyAts(nameOnly, pdfBytes);
+        if (ats.blank()) {
+            throw new IllegalArgumentException("Attached PDF rejected: " + ats.warning());
+        }
+
+        Map<String, String> meta = new LinkedHashMap<>();
+        meta.put(META_NAME, candidateName);
+        meta.put(META_FILE, filename);
+        meta.put(META_SOURCE, DIRECT_ATTACH_SOURCE);
+        generatedCvManager.upsert(targetJobId, effectiveLanguage(language), objectMapper.writeValueAsString(meta),
+                DIRECT_ATTACH_SOURCE);
+        generatedCvManager.updateRendered(targetJobId, directAttachHtml(targetJobId, filename), pdfBytes, ats.warning());
+        return generatedCvManager.findByJobId(targetJobId).orElseThrow();
+    }
+
+    /** Throws {@link IllegalArgumentException} unless {@code doc} has a name, summary, skills and experience — see {@link CvDocumentValidator}. */
+    public void validateCompleteDocument(CvDocument doc) {
+        documentValidator.validateComplete(doc);
+    }
+
+    private String effectiveLanguage(String language) {
+        return (language != null && !language.isBlank()) ? language : DEFAULT_LANGUAGE;
+    }
+
+    /**
+     * True when {@code cv} is a directly-attached ready-made PDF ({@link #attachPdf}) — its
+     * {@code content_json} is metadata only, so it must never be parsed as a {@link CvDocument} and re-rendered.
+     * Rows written before the {@code source} marker existed are recognized by a {@code file} key with no CV sections.
+     */
+    public boolean isDirectAttach(GeneratedCv cv) {
+        if (DIRECT_ATTACH_SOURCE.equals(cv.getProvider())) return true;
+        if (cv.getContentJson() == null) return false;
+        try {
+            JsonNode root = objectMapper.readTree(cv.getContentJson());
+            if (root == null) return false;
+            return DIRECT_ATTACH_SOURCE.equals(root.path(META_SOURCE).asText(null))
+                    || (root.hasNonNull(META_FILE) && !root.has(CV_SECTION_EXPERIENCE));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Viewer HTML for a directly-attached PDF row, rebuilt from its metadata without touching the stored PDF. */
+    public String directAttachViewerHtml(GeneratedCv cv) {
+        String filename = null;
+        try {
+            filename = objectMapper.readTree(cv.getContentJson()).path(META_FILE).asText(null);
+        } catch (Exception ignored) {
+            // Malformed metadata — fall back to the job id as the viewer title.
+        }
+        return directAttachHtml(cv.getJobId(), filename == null || filename.isBlank() ? cv.getJobId() : filename);
+    }
+
+    /** Stand-in HTML for a directly-attached PDF (nothing to render) — links to the stored PDF. */
+    private String directAttachHtml(String jobId, String filename) {
+        String pdfUrl = "/cv-generate/pdf?jobId=" + URLEncoder.encode(jobId, StandardCharsets.UTF_8);
+        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>" + escapeHtml(filename) + "</title></head>"
+                + "<body style=\"margin:0\"><embed src=\"" + pdfUrl + "\" type=\"application/pdf\" "
+                + "style=\"width:100%;height:100vh;border:0\"></body></html>";
     }
 
     private void normalizeCvJson(JsonNode root) {
@@ -645,6 +743,7 @@ public class CvGenerationService {
         // Optional second (reviewer) pass — critiques/improves the draft when enabled, else no-op.
         doc = maybeReview(doc, masterCv, description, language, "jobId=" + jobId, engine);
         // Re-serialize the parsed document (not the raw text) so the stored JSON is guaranteed clean.
+        validateCompleteDocument(doc);
         String normalized = objectMapper.writeValueAsString(doc);
         String provider = engine.getProviderId().name();
         generatedCvManager.upsert(jobId, language, normalized, provider);
@@ -761,6 +860,7 @@ public class CvGenerationService {
         doc = stripOptionalMarkers(doc);
         doc = injectVectorMatchedSkills(doc, vectorMatchedSkills);
         doc = maybeReview(doc, masterCv, description, language, "jobId=" + jobId + " (optimized)", engine);
+        validateCompleteDocument(doc);
         String normalized = objectMapper.writeValueAsString(doc);
         String provider = engine.getProviderId().name();
         generatedCvManager.upsert(jobId, language, normalized, provider);
@@ -1146,14 +1246,20 @@ public class CvGenerationService {
      * on the row, never blocks anything — it's surfaced as a warning marker on `/vacancies`.
      */
     public void renderAndStore(String jobId, CvDocument doc) {
+        validateCompleteDocument(doc);
         try {
             String html = renderService.renderHtml(doc);
             byte[] pdf = renderService.renderPdf(doc);
-            String atsWarning = renderService.verifyAts(doc, pdf);
-            if (atsWarning != null) {
-                log.warn("ATS check flagged generated CV for {}: {}", jobId, atsWarning);
+            CvRenderService.AtsResult ats = renderService.verifyAts(doc, pdf);
+            if (ats.blank()) {
+                log.warn("ATS check found a blank/unreadable CV render for {}: {}", jobId, ats.warning());
+                generatedCvManager.updateRenderedUnusable(jobId, html, pdf, ats.warning());
+                return;
             }
-            generatedCvManager.updateRendered(jobId, html, pdf, atsWarning);
+            if (ats.warning() != null) {
+                log.warn("ATS check flagged generated CV for {}: {}", jobId, ats.warning());
+            }
+            generatedCvManager.updateRendered(jobId, html, pdf, ats.warning());
         } catch (Exception e) {
             log.warn("Failed to render/store CV HTML+PDF for {}: {}", jobId, e.getMessage());
         }

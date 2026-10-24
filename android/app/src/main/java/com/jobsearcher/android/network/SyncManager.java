@@ -9,6 +9,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.jobsearcher.android.db.dao.SyncQueueDao;
+import com.jobsearcher.android.db.dao.VacancyDao;
 import com.jobsearcher.android.db.entity.InboxRecordEntity;
 import com.jobsearcher.android.db.entity.OutboxRecordEntity;
 import com.jobsearcher.android.network.model.ExchangeRequest;
@@ -203,10 +204,13 @@ public class SyncManager {
                 reconcile.add(VacancyApplier.ENTITY);
                 reconcile.add(FacebookPostApplier.ENTITY);
             }
+            // Captured before the exchange: only rows flagged by an EARLIER sync are due for removal.
+            List<String> flaggedBefore = AppDatabase.get(context).vacancyDao().getRemovedRemotelyJobIds();
             if (!exchange(api, reconcile)) {
                 notifyStatus(SyncStatus.ERROR_SYNC_FAILED, localized().getString(R.string.sync_status_sync_error, "exchange failed"));
                 return false;
             }
+            purgeRemovedRemotely(flaggedBefore);
             if (!prefs.isOutboxReconciled()) prefs.setOutboxReconciled(true);
             notifyStatus(SyncStatus.SUCCESS,
                     localized().getString(R.string.sync_status_synced_at, formatSyncedAt(response.body().syncedAt)));
@@ -293,6 +297,19 @@ public class SyncManager {
             if (!body.hasMore && toAck.isEmpty() && !outboxRemains) return true;
         }
         return true;
+    }
+
+    /**
+     * Second stage of {@link VacancyApplier#delete}: the webapp sends a vacancy's DELETE only once
+     * (trigger-captured), so without this a red "removed remotely" row would linger until a manual
+     * pull-to-refresh reconcile. Rows still flagged one successful sync later are removed for good.
+     */
+    private void purgeRemovedRemotely(List<String> flaggedBefore) {
+        if (flaggedBefore.isEmpty()) return;
+        VacancyDao dao = AppDatabase.get(context).vacancyDao();
+        for (int i = 0; i < flaggedBefore.size(); i += SQL_IN_CHUNK) {
+            dao.deleteStillRemovedRemotely(flaggedBefore.subList(i, Math.min(flaggedBefore.size(), i + SQL_IN_CHUNK)));
+        }
     }
 
     /** Stores received records in the inbox (a duplicate uuid is ignored) and returns every received uuid for acking. */

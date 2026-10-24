@@ -179,6 +179,12 @@ public class LinkedinChatMessageManager {
         return repository.findByThreadIdOrderByPositionAsc(threadId);
     }
 
+    /** Last actually-sent/scraped (status SEND, never DRAFT) message of a thread — independent of the inbox's volatile unread marker. */
+    @Transactional(readOnly = true)
+    public java.util.Optional<LinkedinChatMessage> findLastSentMessage(String threadId) {
+        return repository.findFirstByThreadIdAndStatusOrderByPositionDesc(threadId, LinkedinMessageStatus.SEND);
+    }
+
     /** Wipes the durable transcript for a thread — called when its {@link com.jobsearcher.model.LinkedinManagedContact} is deleted, see {@link LinkedinManagedContactManager#delete}. */
     @Transactional
     public void deleteHistory(String threadId) {

@@ -63,6 +63,7 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
     }
 
     private static final int RECOMMENDED_BG = Color.parseColor("#F0AD00");
+    private static final int IMPORTED_BG = Color.parseColor("#0D6EFD");
 
     // Pill colors mirror the webapp (vacancies.css).
     private static final int SKILL_BG      = Color.parseColor("#F8F9FA");
@@ -318,6 +319,11 @@ public class VacancyAdapter extends RecyclerView.Adapter<VacancyAdapter.VacancyV
                     if (actionListener != null) actionListener.onClearRecommended(v);
                 });
                 flTitle.addView(starPill);
+            }
+
+            // "Imported" marker (set by the MCP model; display-only)
+            if (Boolean.TRUE.equals(v.imported)) {
+                flTitle.addView(makePill(ctx, "⇩", IMPORTED_BG, 0, 0, Color.WHITE, 12));
             }
 
             // Title pill

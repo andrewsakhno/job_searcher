@@ -72,7 +72,8 @@ public class LinkedinPostsFragment extends Fragment {
             } else {
                 executor.execute(() -> {
                     syncManager.syncFacebookPostsOnly();
-                    finishRefresh.run();
+                    // setRefreshing touches a View, so it must run back on the UI thread.
+                    swipeRefresh.post(finishRefresh);
                 });
             }
         });

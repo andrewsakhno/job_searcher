@@ -30,5 +30,6 @@ public class VacancyDto {
     @SerializedName("marked")   public Boolean marked;
     @SerializedName("markedAt") public String markedAt;
     @SerializedName("recommended") public Boolean recommended;
+    @SerializedName("imported") public Boolean imported;
     @SerializedName("id") public Long id;
 }

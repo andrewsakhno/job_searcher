@@ -145,4 +145,8 @@ public interface VacancyDao {
     // by a previous sync that are still absent this sync too — see SyncManager#applyResponse.
     @Query("DELETE FROM vacancies WHERE job_id IN (:jobIds)")
     void deleteByJobIds(List<String> jobIds);
+
+    // Same second stage, but skips rows a FULL record has meanwhile revived (removed_remotely cleared).
+    @Query("DELETE FROM vacancies WHERE removed_remotely = 1 AND job_id IN (:jobIds)")
+    void deleteStillRemovedRemotely(List<String> jobIds);
 }

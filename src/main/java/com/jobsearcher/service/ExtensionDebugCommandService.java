@@ -26,7 +26,11 @@ public class ExtensionDebugCommandService {
     /** {@code payload} is merged as-is into the {@code content.js} message the side panel relays this command to (e.g. {@code {text: "..."}} for an insert/send command) — empty for a payload-less command like the scrape diagnostic. */
     public record PendingCommand(String id, String type, Map<String, Object> payload) {}
 
+    /** A side panel polls every second; no poll for this long means it's closed or its window is throttled/asleep. */
+    private static final long CONNECTED_POLL_WINDOW_MILLIS = 5_000;
+
     private final Queue<PendingCommand> queue = new ConcurrentLinkedQueue<>();
+    private volatile long lastPollTimestamp;
     private final Map<String, CompletableFuture<Map<String, Object>>> pending = new ConcurrentHashMap<>();
 
     /** Queues one payload-less command of {@code type} — see {@link #enqueueAndWait(String, Map, long)}. */
@@ -46,7 +50,13 @@ public class ExtensionDebugCommandService {
 
     /** Called by the side panel's poll loop; each command is handed to exactly one poller. */
     public Optional<PendingCommand> pollNext() {
+        lastPollTimestamp = System.currentTimeMillis();
         return Optional.ofNullable(queue.poll());
+    }
+
+    /** True when some side panel polled within {@link #CONNECTED_POLL_WINDOW_MILLIS} — lets callers fail fast instead of waiting out a full command timeout. */
+    public boolean isExtensionConnected() {
+        return System.currentTimeMillis() - lastPollTimestamp < CONNECTED_POLL_WINDOW_MILLIS;
     }
 
     /** Called by the side panel once it has executed a command against the active tab's content script. */

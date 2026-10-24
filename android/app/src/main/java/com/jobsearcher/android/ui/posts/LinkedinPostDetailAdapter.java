@@ -37,9 +37,10 @@ class LinkedinPostDetailAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
     private LinkedinPostEntity post;
     private List<LinkedinCommentTree.Node> comments = new ArrayList<>();
 
-    void setPost(LinkedinPostEntity post) {
+    /** {@code comments} must be pre-flattened off the UI thread via {@link LinkedinCommentTree#flatten}. */
+    void setPost(LinkedinPostEntity post, List<LinkedinCommentTree.Node> comments) {
         this.post = post;
-        this.comments = post != null ? LinkedinCommentTree.flatten(post.commentsJson) : new ArrayList<>();
+        this.comments = comments != null ? comments : new ArrayList<>();
         notifyDataSetChanged();
     }
 

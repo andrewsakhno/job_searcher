@@ -590,6 +590,7 @@ public class SyncService {
         dto.setMarked(j.isMarked());
         dto.setMarkedAt(j.getMarkedAt() != null ? formatDateTime(j.getMarkedAt()) : null);
         dto.setRecommended(j.isRecommended());
+        dto.setImported(j.isImported());
         dto.setId(j.getId());
         return dto;
     }

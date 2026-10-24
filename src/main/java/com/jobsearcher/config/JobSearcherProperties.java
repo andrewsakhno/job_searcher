@@ -20,6 +20,7 @@ public class JobSearcherProperties {
     private LinkCheck linkCheck = new LinkCheck();
     private VectorMatchRescore vectorMatchRescore = new VectorMatchRescore();
     private VectorMatchBackfill vectorMatchBackfill = new VectorMatchBackfill();
+    private DescriptionBackfill descriptionBackfill = new DescriptionBackfill();
     private IntegrityCheck integrityCheck = new IntegrityCheck();
     private VacancyMaintenance vacancyMaintenance = new VacancyMaintenance();
     private Map<String, List<String>> locationNormalization = new LinkedHashMap<>();
@@ -50,6 +51,9 @@ public class JobSearcherProperties {
 
     public VectorMatchBackfill getVectorMatchBackfill() { return vectorMatchBackfill; }
     public void setVectorMatchBackfill(VectorMatchBackfill vectorMatchBackfill) { this.vectorMatchBackfill = vectorMatchBackfill; }
+
+    public DescriptionBackfill getDescriptionBackfill() { return descriptionBackfill; }
+    public void setDescriptionBackfill(DescriptionBackfill descriptionBackfill) { this.descriptionBackfill = descriptionBackfill; }
 
     public IntegrityCheck getIntegrityCheck() { return integrityCheck; }
     public void setIntegrityCheck(IntegrityCheck integrityCheck) { this.integrityCheck = integrityCheck; }
@@ -218,6 +222,46 @@ public class JobSearcherProperties {
 
         public ScraperConfig getFlexa() { return flexa; }
         public void setFlexa(ScraperConfig flexa) { this.flexa = flexa; }
+
+        private ScraperConfig euremotejobs = new ScraperConfig();
+
+        public ScraperConfig getEuremotejobs() { return euremotejobs; }
+        public void setEuremotejobs(ScraperConfig euremotejobs) { this.euremotejobs = euremotejobs; }
+
+        private ScraperConfig jobspresso = new ScraperConfig();
+
+        public ScraperConfig getJobspresso() { return jobspresso; }
+        public void setJobspresso(ScraperConfig jobspresso) { this.jobspresso = jobspresso; }
+
+        private ScraperConfig nodesk = new ScraperConfig();
+
+        public ScraperConfig getNodesk() { return nodesk; }
+        public void setNodesk(ScraperConfig nodesk) { this.nodesk = nodesk; }
+
+        private ScraperConfig habrcareer = new ScraperConfig();
+
+        public ScraperConfig getHabrcareer() { return habrcareer; }
+        public void setHabrcareer(ScraperConfig habrcareer) { this.habrcareer = habrcareer; }
+
+        private ScraperConfig getmatch = new ScraperConfig();
+
+        public ScraperConfig getGetmatch() { return getmatch; }
+        public void setGetmatch(ScraperConfig getmatch) { this.getmatch = getmatch; }
+
+        private ScraperConfig hirehi = new ScraperConfig();
+
+        public ScraperConfig getHirehi() { return hirehi; }
+        public void setHirehi(ScraperConfig hirehi) { this.hirehi = hirehi; }
+
+        private ScraperConfig geekjob = new ScraperConfig();
+
+        public ScraperConfig getGeekjob() { return geekjob; }
+        public void setGeekjob(ScraperConfig geekjob) { this.geekjob = geekjob; }
+
+        private ScraperConfig remocate = new ScraperConfig();
+
+        public ScraperConfig getRemocate() { return remocate; }
+        public void setRemocate(ScraperConfig remocate) { this.remocate = remocate; }
     }
 
     public static class ScraperConfig {
@@ -337,6 +381,24 @@ public class JobSearcherProperties {
         /** Delay between scoring one job and picking up the next, in milliseconds (default: 10s — deliberately slow, this is a background trickle, not a burst sweep). */
         private long interval = 10_000L;
         /** How long to wait before retrying a job whose last attempt ended in {@code NotComputable} (default: 24h) — avoids busy-looping a permanently uncomputable row (or a global misconfiguration) every tick. */
+        private long retryAfter = 86_400_000L;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+        public long getInterval() { return interval; }
+        public void setInterval(long interval) { this.interval = interval; }
+
+        public long getRetryAfter() { return retryAfter; }
+        public void setRetryAfter(long retryAfter) { this.retryAfter = retryAfter; }
+    }
+
+    /** {@code DescriptionBackfillScheduler}'s idle-priority trickle that fetches missing vacancy descriptions. */
+    public static class DescriptionBackfill {
+        private boolean enabled = true;
+        /** Delay between fetching one job's description and the next, in milliseconds (default: 15s — keeps source sites well under rate limits). */
+        private long interval = 15_000L;
+        /** How long to wait before retrying a job whose last attempt yielded no description (default: 24h). */
         private long retryAfter = 86_400_000L;
 
         public boolean isEnabled() { return enabled; }

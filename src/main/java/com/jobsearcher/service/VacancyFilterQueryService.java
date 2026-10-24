@@ -209,7 +209,8 @@ public class VacancyFilterQueryService {
         String jobId, String title, String company, List<String> locations,
         String source, String subSource, String salary, String url,
         LocalDateTime discoveredAt, boolean marked, LocalDateTime appliedAt, boolean dismissed,
-        Integer cvMatchScore, Integer cvMatchVectorScore, String generatedCvStatus, boolean recommended
+        Integer cvMatchScore, Integer cvMatchVectorScore, String generatedCvStatus, boolean recommended,
+        boolean imported
     ) {}
 
     private VacancyView toView(JobPosting job) {
@@ -219,7 +220,8 @@ public class VacancyFilterQueryService {
         return new VacancyView(job.getJobId(), job.getTitle(), job.getCompany(), job.getLocations(),
                 job.getSource(), job.getSubSource(), job.getSalary(), job.getUrl(),
                 job.getDiscoveredAt(), job.isMarked(), job.getAppliedAt(), job.isDismissed(),
-                job.getCvMatchScore(), job.getCvMatchVectorScore(), cvStatus, job.isRecommended());
+                job.getCvMatchScore(), job.getCvMatchVectorScore(), cvStatus, job.isRecommended(),
+                job.isImported());
     }
 
     /**

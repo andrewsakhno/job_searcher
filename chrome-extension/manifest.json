@@ -3,8 +3,8 @@
   "name": "Job Searcher Autofill Helper",
   "version": "0.1.0",
   "description": "Shows pre-generated CV/cover letter data for the current vacancy and helps you map it to fields on the vacancy application page.",
-  "permissions": ["sidePanel", "tabs", "alarms", "storage"],
-  "host_permissions": ["http://localhost:8080/*", "https://*.linkedin.com/*", "https://*.licdn.com/*"],
+  "permissions": ["sidePanel", "tabs", "alarms", "storage", "scripting", "downloads"],
+  "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"
   },

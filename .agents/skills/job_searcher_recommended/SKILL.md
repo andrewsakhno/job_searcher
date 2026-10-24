@@ -1,11 +1,11 @@
 ---
-name: job-searcher
+name: job_searcher_recommended
 description: >-
   Automation workflows and operational runbooks for the Job Searcher platform.
   Use this skill when the user asks to review new or existing job vacancies,
-  filter roles matching the candidate's profile, mark positions as preferred/recommended,
-  generate and attach tailored CVs (HTML/PDF), or sync and manage applications
-  via the job-searcher MCP tools and database.
+  filter roles matching the candidate's profile, mark positions as recommended,
+  attach matching tailored or master CVs (from tailored/ or master), sync CV PDFs
+  to the Android phone app, or manage applications via the job-searcher MCP tools.
 ---
 
 # Job Searcher Operational Skill & Runbook
@@ -129,27 +129,35 @@ Invoke `vacancy_set_recommended`:
 }
 ```
 
-### Step 4: Attach or Generate Tailored CVs
-For each filtered vacancy:
-1. Match the role to the best profile variant (Java, AI, Cloud, or Data).
-2. Set `"vacancy_title": "<Target Title>"` in the document.
-3. Call `cv_attach_to_vacancy` with `targetJobId` and `contentJson` (or copy from an existing verified `sourceJobId`).
-4. Alternatively, call `cv_generate_for_vacancy` with `jobId`.
+### Step 4: Attach or Generate Matching CV (PDF + Content)
+For each vacancy to be marked as `recommended`:
+1. **Choose Matching CV**:
+   - Check `G:\My Drive\documents\HR comminication\tailored` for an existing tailored PDF matching the target role (e.g. `ANDREI SAKHNO - CV (Senior Java Developer - emagine tailored).pdf`, `ANDREI SAKHNO - CV (Senior Java Engineer - Streaming & High Concurrency).pdf`, `ANDREI SAKHNO - CV (Senior Java & AI Engineer - ITRex).pdf`).
+   - If no specific tailored file exists, use the Master/Primary CV (`ANDREI SAKHNO - CV (Senior Java Developer).pdf` or `ANDREI SAKHNO - CV (Senior Java & Cloud Backend Engineer).pdf`).
+2. **Attach to Vacancy via MCP**:
+   - Call `cv_attach_to_vacancy` specifying `targetJobId`. Provide either `sourceJobId` (copying from an existing vacancy with matching profile, e.g. `nofluffjobs-java-developer-itfs-Remote-12`) or a tailored `contentJson`.
+   - The backend `CvGenerationService.attachCv` parses the content, overrides `vacancy_title` with the target vacancy's title, renders HTML and PDF binary (`pdf_bytes`), and persists them into `generated_cvs`.
+   - Alternatively, write directly or backfill `pdf_bytes` if an exact custom PDF binary is supplied.
 
-### Step 5: Verify Sync & PDF Readiness
-Verify all recommended vacancies have ready CVs:
-```sql
-SELECT count(*) as total_rec, 
-       count(CASE WHEN c.status = 'OK' AND c.pdf_bytes IS NOT NULL THEN 1 END) as ready_cnt
-FROM job_postings p
-LEFT JOIN generated_cvs c ON p.job_id = c.job_id
-WHERE p.recommended = true;
-```
+### Step 5: Android Sync & PDF Delivery
+* **Automatic Phone Sync**: On the next sync cycle (`POST /api/sync`), `GeneratedCvSyncBuilder` checks `findSyncableStamps()`. If a row in `generated_cvs` has non-null `pdf_bytes` and status `OK`, it transmits the base64-encoded PDF and timestamp to the Android phone (up to `MAX_CVS_PER_SYNC = 8` per request).
+* **Android Cache**: The Android app stores the PDF in its local `CvFileCache` (`<cacheDir>/cv/<jobId>@<stamp>@<candidateName>.pdf`) and turns on the blue `[CV]` pill on the vacancy card.
+* **Direct In-App Download / Viewing**:
+  - Tapping `[CV]` in the app opens HTML preview (`GET /cv-generate/html?jobId=...`).
+  - Tapping "Download PDF" calls `GET /cv-generate/pdf?jobId=...` which serves the stored `pdf_bytes` with content-disposition attachment.
 
 ---
 
 ## 5. Android Mobile App Integration
 
-* **Sync Protocol (`POST /api/sync`):** The server returns `generatedCvJobIds: string[]`. The Android app marks `hasGeneratedCv = true` in local Room DB, illuminating the blue **`[CV]`** pill.
+* **Sync Protocol (`POST /api/sync`):** The server returns `generatedCvJobIds: string[]` and `generatedCvs: GeneratedCvDto[]`. The Android app marks `hasGeneratedCv = true` in local Room DB and writes the PDF bytes into `CvFileCache`.
 * **In-App Preview (`WebView`):** Tapping `[CV]` loads `GET /cv-generate/html?jobId=...`.
 * **Download PDF:** Tapping **"Download PDF"** in the app calls `GET /cv-generate/pdf?jobId=...`, persists the binary bytes into `vacancy_pdfs` (SQLite Room) for offline access, and writes the PDF into the Android device's public `Downloads` folder.
+
+---
+
+## 6. Application Code Modification Policy (Claude Prompting)
+
+* **Strict Prohibition:** Do NOT directly edit or rewrite the code of the `job_searcher` application repository (Spring Boot backend, Chrome extension, web dashboard, database schema, or related infrastructure).
+* **Action Directive:** Whenever a code change, bug fix, or new feature is identified as necessary for `job_searcher`, generate a clear, comprehensive, and ready-to-run prompt for **Claude** (including the problem statement, affected files/components, root cause diagnosis, and exact proposed implementation/logic), so that Claude can perform the code modifications.
+

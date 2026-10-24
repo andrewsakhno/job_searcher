@@ -7,6 +7,8 @@ import com.jobsearcher.manager.LinkedinManagedContactManager;
 import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.model.LinkedinChatMessage;
 import com.jobsearcher.model.LinkedinReadyDraft;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -28,6 +30,8 @@ import java.util.concurrent.TimeoutException;
  */
 @Service
 public class LinkedinChatSendService {
+
+    private static final Logger log = LoggerFactory.getLogger(LinkedinChatSendService.class);
 
     /** Same cap {@code chat_download_attachment} inlines under — a file too big to inline both ways is rejected up front rather than blowing up the SSE payload or the chat_control_commands.payload_json column. */
     public static final long MAX_ATTACHMENT_BYTES = 15L * 1024 * 1024;
@@ -119,7 +123,9 @@ public class LinkedinChatSendService {
         }
         if (!Boolean.TRUE.equals(result.get(RESULT_INSERTED))) {
             abandonDraft(draft.getId());
-            return new QueuedOutcome(false, String.valueOf(result.getOrDefault("error", "text was not inserted into the compose box")), null, delaySeconds);
+            String error = String.valueOf(result.getOrDefault("error", "text was not inserted into the compose box"));
+            log.warn("Delayed LinkedIn send to thread {} not queued (draft row stays DRAFT): {}", threadId, error);
+            return new QueuedOutcome(false, error, null, delaySeconds);
         }
         return new QueuedOutcome(true, null, draft.getId(), delaySeconds);
     }
@@ -182,10 +188,12 @@ public class LinkedinChatSendService {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> attachmentResults = (List<Map<String, Object>>) result.getOrDefault("attachmentResults", List.of());
         boolean sent = Boolean.TRUE.equals(result.get("sent"));
+        // Never record a SEND transcript row unless the extension confirmed the message actually posted.
         if (!sent) {
-            Map<String, Object> failure = new HashMap<>(result);
-            failure.putIfAbsent("error", "not sent");
-            return new SendOutcome(false, String.valueOf(failure.get("error")), attachmentResults);
+            String error = String.valueOf(result.getOrDefault("error", "not sent"));
+            log.warn("LinkedIn send to thread {} failed, nothing recorded as SEND (inserted={}): {}",
+                    threadId, result.get(RESULT_INSERTED), error);
+            return new SendOutcome(false, error, attachmentResults);
         }
 
         LinkedinChatMessage saved = chatMessageManager.recordSent(threadId, safeText);

@@ -321,6 +321,7 @@
                             <button th:if="${job.recommended}" type="button" class="recommended-btn"
                                     th:attr="data-id=${job.jobId}"
                                     title="Recommended — click to clear"><i class="bi bi-star-fill"></i></button>
+                            <i th:if="${job.imported}" class="bi bi-box-arrow-in-down imported-icon" title="Imported"></i>
                             <i th:if="${job.linkStatus != null and job.linkStatus.name() == 'GONE'}"
                                class="bi bi-x-octagon-fill link-status-icon text-danger"
                                title="Ссылка не работает — вакансия удалена"></i>
