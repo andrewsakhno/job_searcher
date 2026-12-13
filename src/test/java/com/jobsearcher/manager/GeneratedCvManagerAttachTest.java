@@ -4,8 +4,7 @@ import com.jobsearcher.model.GeneratedCv;
 import com.jobsearcher.repository.GeneratedCvRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
-import org.springframework.test.context.TestPropertySource;
+import com.jobsearcher.H2DataJpaTest;
 
 import java.util.Optional;
 
@@ -15,8 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Tests {@link GeneratedCvManager#attachExistingCv} — the DB-copy step behind {@code
  * cv_attach_to_vacancy} / {@code POST /api/cv-generate/attach}.
  */
-@DataJpaTest
-@TestPropertySource(properties = "spring.jpa.properties.hibernate.globally_quoted_identifiers=true")
+@H2DataJpaTest
 class GeneratedCvManagerAttachTest {
 
     @Autowired

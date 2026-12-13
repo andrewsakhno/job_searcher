@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MCP tool stats</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body>
+<nav class="navbar navbar-dark bg-dark mb-4">
+    <div class="container-fluid">
+        <a class="navbar-brand fw-bold text-decoration-none text-white" href="/vacancies">Job Search Agent</a>
+    </div>
+</nav>
+<div class="container-fluid" style="max-width: 960px;">
+    <h4 class="mb-3">MCP tool usage</h4>
+    <table class="table table-sm table-striped align-middle">
+        <thead>
+        <tr>
+            <th>Tool</th>
+            <th>Last used</th>
+            <th class="text-end">7 days</th>
+            <th class="text-end">30 days</th>
+            <th class="text-end">365 days</th>
+            <th class="text-end">All time</th>
+        </tr>
+        </thead>
+        <tbody id="rows"><tr><td colspan="6" class="text-muted">Loading...</td></tr></tbody>
+    </table>
+</div>
+<script>
+    function cell(text, cls) {
+        const td = document.createElement('td');
+        td.textContent = text;
+        if (cls) td.className = cls;
+        return td;
+    }
+    fetch('/api/mcp-stats').then(r => r.json()).then(items => {
+        const body = document.getElementById('rows');
+        body.replaceChildren();
+        if (!items.length) {
+            body.innerHTML = '<tr><td colspan="6" class="text-muted">No MCP tool calls recorded yet.</td></tr>';
+            return;
+        }
+        for (const t of items) {
+            const tr = document.createElement('tr');
+            tr.append(cell(t.toolName, 'font-monospace'),
+                cell(t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : '-'),
+                cell(t.lastWeek, 'text-end'), cell(t.lastMonth, 'text-end'),
+                cell(t.lastYear, 'text-end'), cell(t.total, 'text-end'));
+            body.appendChild(tr);
+        }
+    }).catch(e => {
+        document.getElementById('rows').innerHTML = '<tr><td colspan="6" class="text-danger">Failed to load: ' + e + '</td></tr>';
+    });
+</script>
+</body>
+</html>

@@ -8,38 +8,27 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * One user's Google OAuth "installed app" client credentials plus the durable refresh token for the
- * read-only Gmail connect flow — replacing the old disk-file approach ({@code GmailCredentialsConfig},
- * deleted) with real per-user DB storage.
+ * One user's Gmail login for IMAP (read) and SMTP (send): the account address plus a Google
+ * <em>app password</em> (requires 2-Step Verification on the account). Strict 1:1 with {@link User}: the
+ * owning {@code userId} is the primary key.
  *
- * <p>This is a strict 1:1 with {@link User}: the owning {@code userId} (a {@code Long} matching
- * {@link User#getId()}'s auto-increment PK type) <em>is</em> the primary key (no separate surrogate id —
- * there is at most one credentials row per user), so lookups/upserts are by user id. Every field except
- * {@code userId} is nullable: a user may have uploaded the client
- * credentials JSON (populating {@code clientId}/{@code clientSecret}) but not yet completed the consent
- * round-trip, so {@code refreshToken} stays null until {@code exchangeCodeForTokens} succeeds. The
- * uploaded credentials file's raw bytes are never stored — only the two extracted string fields land
- * here. Google's fixed {@code auth_uri}/{@code token_uri} endpoints are <em>not</em> stored (they are
- * identical for every OAuth client — {@code GmailOAuthService} holds them as code constants). The
- * {@code user_gmail_credentials} table is auto-created by Hibernate {@code ddl-auto: update}.
+ * <p>New columns are nullable on purpose: with {@code ddl-auto=update} a NOT NULL column on a non-empty table
+ * is silently never added. The legacy OAuth columns ({@code client_id}, {@code client_secret},
+ * {@code refresh_token}) are no longer mapped and simply stay unused in the table.
  */
 @Entity
 @Table(name = "user_gmail_credentials")
 public class UserGmailCredentials {
 
-    /** Owning user id — both the primary key and the (logical) FK to {@code users.id}. */
     @Id
     @Column(name = "user_id")
     private Long userId;
 
-    @Column(name = "client_id", columnDefinition = "TEXT")
-    private String clientId;
+    @Column(name = "email", columnDefinition = "TEXT")
+    private String email;
 
-    @Column(name = "client_secret", columnDefinition = "TEXT")
-    private String clientSecret;
-
-    @Column(name = "refresh_token", columnDefinition = "TEXT")
-    private String refreshToken;
+    @Column(name = "app_password", columnDefinition = "TEXT")
+    private String appPassword;
 
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
@@ -53,15 +42,17 @@ public class UserGmailCredentials {
     public Long getUserId() { return userId; }
     public void setUserId(Long userId) { this.userId = userId; }
 
-    public String getClientId() { return clientId; }
-    public void setClientId(String clientId) { this.clientId = clientId; }
+    public String getEmail() { return email; }
+    public void setEmail(String email) { this.email = email; }
 
-    public String getClientSecret() { return clientSecret; }
-    public void setClientSecret(String clientSecret) { this.clientSecret = clientSecret; }
-
-    public String getRefreshToken() { return refreshToken; }
-    public void setRefreshToken(String refreshToken) { this.refreshToken = refreshToken; }
+    public String getAppPassword() { return appPassword; }
+    public void setAppPassword(String appPassword) { this.appPassword = appPassword; }
 
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+
+    /** True when both the address and the app password are present. */
+    public boolean isComplete() {
+        return email != null && !email.isBlank() && appPassword != null && !appPassword.isBlank();
+    }
 }

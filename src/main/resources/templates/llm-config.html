@@ -221,31 +221,28 @@
         })();
     </script>
 
-    <!-- Gmail Sync (preview) — read-only OAuth connect flow (phase 1: authorization only, no message reading yet) -->
+    <!-- Gmail (IMAP read + SMTP send) — login with the account address and a Google app password -->
     <div class="card shadow-sm mb-4">
         <div class="card-body">
-            <h5 class="card-title">Gmail Sync (preview)</h5>
+            <h5 class="card-title">Gmail (IMAP / SMTP)</h5>
             <p class="text-muted small mb-2">
-                Подключите Gmail (только чтение), чтобы будущая версия могла находить ответы на ваши отклики
-                (приглашения на собеседование / отказы). Сейчас доступно только подключение — письма пока не читаются.
+                Почта читается через IMAP (поиск ответов на отклики) и отправляется через SMTP.
+                Нужен <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">пароль приложения</a>
+                (требует включённой двухэтапной аутентификации) — не пароль от аккаунта.
             </p>
             <div id="gmailStatus" class="small mb-3">Проверка состояния…</div>
-            <div id="gmailToast" class="alert py-2 small d-none"></div>
 
-            <!-- (a) no credentials uploaded yet → upload control -->
-            <div id="gmailUploadRow" class="d-none">
-                <label class="form-label small mb-1">Файл учётных данных Google (client_secret_*.json)</label>
-                <div class="input-group input-group-sm" style="max-width: 480px;">
-                    <input type="file" id="gmailCredsFile" class="form-control" accept=".json,application/json">
-                    <button id="gmailUploadBtn" class="btn btn-primary">Загрузить</button>
+            <div id="gmailFormRow" class="d-none" style="max-width: 480px;">
+                <input type="email" id="gmailEmail" class="form-control form-control-sm mb-2" placeholder="you@gmail.com" autocomplete="username">
+                <div class="input-group input-group-sm">
+                    <input type="password" id="gmailAppPassword" class="form-control" placeholder="Пароль приложения (16 букв)" autocomplete="new-password">
+                    <button id="gmailSaveBtn" class="btn btn-primary">Подключить</button>
                 </div>
-                <div id="gmailUploadError" class="text-danger small mt-1 d-none"></div>
+                <div id="gmailFormError" class="text-danger small mt-1 d-none"></div>
             </div>
 
-            <!-- (b)/(c) credentials present → connect / disconnect -->
-            <a id="gmailConnectBtn" href="/api/gmail-sync/oauth/start" class="btn btn-primary d-none">Подключить Gmail</a>
             <button id="gmailDisconnectBtn" class="btn btn-outline-danger d-none">Отключить</button>
-            <button id="gmailReuploadBtn" class="btn btn-outline-secondary btn-sm d-none">Заменить учётные данные</button>
+            <button id="gmailReplaceBtn" class="btn btn-outline-secondary btn-sm d-none">Сменить аккаунт/пароль</button>
         </div>
     </div>
 
@@ -253,97 +250,76 @@
 
 <script type="module" src="llm-config.js"></script>
 <script>
-// Gmail Sync (preview) card — self-contained, no dependency on the LLM-config module above.
+// Gmail card — self-contained, no dependency on the LLM-config module above.
 (function () {
     const statusEl = document.getElementById('gmailStatus');
-    const toastEl = document.getElementById('gmailToast');
-    const connectBtn = document.getElementById('gmailConnectBtn');
+    const formRow = document.getElementById('gmailFormRow');
+    const emailInput = document.getElementById('gmailEmail');
+    const passwordInput = document.getElementById('gmailAppPassword');
+    const saveBtn = document.getElementById('gmailSaveBtn');
+    const formError = document.getElementById('gmailFormError');
     const disconnectBtn = document.getElementById('gmailDisconnectBtn');
-    const uploadRow = document.getElementById('gmailUploadRow');
-    const fileInput = document.getElementById('gmailCredsFile');
-    const uploadBtn = document.getElementById('gmailUploadBtn');
-    const uploadError = document.getElementById('gmailUploadError');
-    const reuploadBtn = document.getElementById('gmailReuploadBtn');
+    const replaceBtn = document.getElementById('gmailReplaceBtn');
 
-    // One-time toast from the OAuth-callback redirect (?gmailConnected / ?gmailError), then clean the URL.
-    const params = new URLSearchParams(window.location.search);
-    if (params.has('gmailConnected')) {
-        toastEl.classList.remove('d-none', 'alert-danger');
-        toastEl.classList.add('alert-success');
-        toastEl.textContent = 'Gmail подключён (только чтение).';
-    } else if (params.has('gmailError')) {
-        toastEl.classList.remove('d-none', 'alert-success');
-        toastEl.classList.add('alert-danger');
-        toastEl.textContent = 'Не удалось подключить Gmail: ' + params.get('gmailError');
-    }
-    if (params.has('gmailConnected') || params.has('gmailError')) {
-        window.history.replaceState({}, '', window.location.pathname);
-    }
-
-    // Renders the card for one of three states given a {configured, connected} status object.
     function applyStatus(s) {
-        // Reset all optional controls; the branch below re-shows only what's relevant.
-        [connectBtn, disconnectBtn, reuploadBtn].forEach(el => el.classList.add('d-none'));
-        uploadRow.classList.add('d-none');
-        if (!s.configured) {
-            // (a) no credentials uploaded yet
-            statusEl.textContent = 'Учётные данные Google не загружены — загрузите client_secret_*.json.';
-            uploadRow.classList.remove('d-none');
-        } else if (s.connected) {
-            // (c) connected
-            statusEl.innerHTML = '<span class="text-success">✓ Подключено (только чтение)</span>';
+        [disconnectBtn, replaceBtn].forEach(el => el.classList.add('d-none'));
+        formRow.classList.add('d-none');
+        if (s.connected) {
+            statusEl.innerHTML = '<span class="text-success">✓ Подключено: </span>';
+            statusEl.querySelector('span').append(s.email);
             disconnectBtn.classList.remove('d-none');
-            reuploadBtn.classList.remove('d-none');
+            replaceBtn.classList.remove('d-none');
         } else {
-            // (b) credentials uploaded but not connected
-            statusEl.innerHTML = '<span class="text-muted">Учётные данные загружены. Не подключено.</span>';
-            connectBtn.classList.remove('d-none');
-            reuploadBtn.classList.remove('d-none');
+            statusEl.textContent = 'Не подключено.';
+            formRow.classList.remove('d-none');
         }
     }
 
-    // One-shot status check on page load (no polling loop — connection state doesn't change from other tabs).
-    fetch('/api/gmail-sync/status')
-        .then(r => r.json())
-        .then(applyStatus)
-        .catch(() => { statusEl.textContent = 'Не удалось получить состояние Gmail.'; });
+    function loadStatus() {
+        return fetch('/api/gmail-sync/status')
+            .then(r => r.json())
+            .then(applyStatus)
+            .catch(() => { statusEl.textContent = 'Не удалось получить состояние Gmail.'; });
+    }
 
-    uploadBtn.addEventListener('click', () => {
-        uploadError.classList.add('d-none');
-        const file = fileInput.files && fileInput.files[0];
-        if (!file) {
-            uploadError.textContent = 'Выберите файл.';
-            uploadError.classList.remove('d-none');
+    loadStatus();
+
+    saveBtn.addEventListener('click', () => {
+        formError.classList.add('d-none');
+        const body = { email: emailInput.value.trim(), appPassword: passwordInput.value };
+        if (!body.email || !body.appPassword) {
+            formError.textContent = 'Введите адрес и пароль приложения.';
+            formError.classList.remove('d-none');
             return;
         }
-        const formData = new FormData();
-        formData.append('file', file);
-        uploadBtn.disabled = true;
-        fetch('/api/gmail-sync/credentials', { method: 'POST', body: formData })
+        saveBtn.disabled = true;
+        fetch('/api/gmail-sync/credentials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        })
             .then(r => {
                 if (r.ok) return null;
-                return r.json().then(j => { throw new Error(j.error || 'Ошибка загрузки.'); });
+                return r.json().then(j => { throw new Error(j.error || 'Ошибка подключения.'); });
             })
-            .then(() => fetch('/api/gmail-sync/status').then(r => r.json()))
-            .then(s => { fileInput.value = ''; applyStatus(s); })
+            .then(() => { passwordInput.value = ''; return loadStatus(); })
             .catch(err => {
-                uploadError.textContent = err.message || 'Не удалось загрузить учётные данные.';
-                uploadError.classList.remove('d-none');
+                formError.textContent = err.message || 'Не удалось подключить Gmail.';
+                formError.classList.remove('d-none');
             })
-            .finally(() => { uploadBtn.disabled = false; });
+            .finally(() => { saveBtn.disabled = false; });
     });
 
-    // "Replace credentials" — reveal the upload control again without leaving the page.
-    reuploadBtn.addEventListener('click', () => {
-        uploadError.classList.add('d-none');
-        uploadRow.classList.remove('d-none');
+    replaceBtn.addEventListener('click', () => {
+        formError.classList.add('d-none');
+        formRow.classList.remove('d-none');
     });
 
     disconnectBtn.addEventListener('click', () => {
         disconnectBtn.disabled = true;
         fetch('/api/gmail-sync/disconnect', { method: 'POST' })
-            .then(() => window.location.reload())
-            .catch(() => { disconnectBtn.disabled = false; });
+            .then(loadStatus)
+            .finally(() => { disconnectBtn.disabled = false; });
     });
 })();
 </script>

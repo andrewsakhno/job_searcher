@@ -1,4 +1,19 @@
 {
+  "permissions": {
+    "deny": [
+      "Read(**/target/**)",
+      "Read(**/build/**)",
+      "Read(**/node_modules/**)",
+      "Read(./logs/**)",
+      "Read(**/*.log)",
+      "Read(**/*.gz)",
+      "Read(./.idea/**)",
+      "Read(./hf-cache/**)",
+      "Read(./retrain-output/**)",
+      "Read(./presentation_assets/**)",
+      "Read(./jobsearcher.mv.db)"
+    ]
+  },
   "mcpServers": {
     "postgres": {
       "command": "npx",

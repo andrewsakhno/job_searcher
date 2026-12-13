@@ -15,11 +15,20 @@ import java.util.List;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record CvPatch(
         @JsonProperty("vacancy_title") String vacancyTitle,
+        @JsonProperty("tailored_title") String tailoredTitle,
+        @JsonProperty("tailored_summary") String tailoredSummary,
         @JsonProperty("summary_addition") String summaryAddition,
         @JsonProperty("roles_addition") String rolesAddition,
         @JsonProperty("skills_additions") List<SkillAddition> skillsAdditions,
-        @JsonProperty("requirement_bullets") List<RequirementBullet> requirementBullets
+        @JsonProperty("requirement_bullets") List<RequirementBullet> requirementBullets,
+        @JsonProperty("consolidated_experience") List<CvDocument.Experience> consolidatedExperience
 ) {
+    /** Backward-compatible constructor for existing tests and callers without tailored title/summary/experience. */
+    public CvPatch(String vacancyTitle, String summaryAddition, String rolesAddition,
+                   List<SkillAddition> skillsAdditions, List<RequirementBullet> requirementBullets) {
+        this(vacancyTitle, null, null, summaryAddition, rolesAddition, skillsAdditions, requirementBullets, null);
+    }
+
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record SkillAddition(String category, String items) {}
 

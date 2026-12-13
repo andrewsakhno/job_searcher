@@ -1157,8 +1157,9 @@ public class ExtensionApiController {
      * reach into whatever tab the candidate currently has open.
      */
     @GetMapping("/api/extension/debug/next-command")
-    public ResponseEntity<ExtensionDebugCommandService.PendingCommand> nextDebugCommand() {
-        return debugCommandService.pollNext()
+    public ResponseEntity<ExtensionDebugCommandService.PendingCommand> nextDebugCommand(
+            @RequestParam(name = "tabs", required = false) Integer activeTabs) {
+        return debugCommandService.pollNext(activeTabs)
                 .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.noContent().build());
     }

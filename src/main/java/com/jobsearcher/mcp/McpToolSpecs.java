@@ -3,9 +3,12 @@ package com.jobsearcher.mcp;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.server.McpServerFeatures;
 import io.modelcontextprotocol.spec.McpSchema;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Shared builder for the "plain JSON in, pretty JSON out" MCP tools kept outside {@link ExtensionMcpConfig}
@@ -15,8 +18,13 @@ import java.util.Map;
 final class McpToolSpecs {
 
     private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules();
+    private static final Logger log = LoggerFactory.getLogger(McpToolSpecs.class);
 
     private McpToolSpecs() {
+    }
+
+    private static long elapsedMillis(long startNanos) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
     }
 
     @FunctionalInterface
@@ -37,10 +45,15 @@ final class McpToolSpecs {
                 .tool(tool)
                 .callHandler((exchange, request) -> {
                     Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    long startNanos = System.nanoTime();
                     try {
-                        return toResult(body.run(arguments));
+                        McpSchema.CallToolResult result = toResult(body.run(arguments));
+                        log.info("[MCP-PERF] {}: {}ms", name, elapsedMillis(startNanos));
+                        return result;
                     } catch (Exception e) {
-                        return error(e.getMessage() == null ? e.toString() : e.getMessage());
+                        String message = e.getMessage() == null ? e.toString() : e.getMessage();
+                        log.warn("[MCP-PERF] {}: {}ms FAILED: {}", name, elapsedMillis(startNanos), message);
+                        return error(message);
                     }
                 })
                 .build();
@@ -59,6 +72,14 @@ final class McpToolSpecs {
 
     static String str(Map<String, Object> args, String key) {
         return args.get(key) instanceof String s && !s.isBlank() ? s : null;
+    }
+
+    static boolean bool(Map<String, Object> args, String key, boolean fallback) {
+        return args.get(key) instanceof Boolean b ? b : fallback;
+    }
+
+    static int integer(Map<String, Object> args, String key, int fallback) {
+        return args.get(key) instanceof Number n ? n.intValue() : fallback;
     }
 
     static String json(Object value) throws Exception {

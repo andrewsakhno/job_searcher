@@ -86,6 +86,18 @@
         </dependency>
 
         <dependency>
+            <groupId>org.eclipse.angus</groupId>
+            <artifactId>angus-mail</artifactId>
+        </dependency>
+
+        <!-- Gmail IMAP extensions (X-GM-RAW / X-GM-MSGID / X-GM-THRID); must match angus-mail's version. -->
+        <dependency>
+            <groupId>org.eclipse.angus</groupId>
+            <artifactId>gimap</artifactId>
+            <version>${angus-mail.version}</version>
+        </dependency>
+
+        <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>

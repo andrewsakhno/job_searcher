@@ -26,6 +26,8 @@ services:
       - ./retrain-scripts:/app/retrain-scripts
       - ./retrain-output:/app/retrain-output
       - ./hf-cache:/app/hf-cache
+      # Output files from external models (CV PDFs etc.) — see HostPathResolver.OUTPUT_DIR_HINT.
+      - /mnt/c/job-searcher-shared:/app/shared
     # Uncomment to pass an NVIDIA GPU through to the retrain script (requires the host to have
     # nvidia-container-toolkit installed: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
     # deploy:

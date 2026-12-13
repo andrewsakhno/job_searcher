@@ -1,5 +1,7 @@
 package com.jobsearcher.service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.Map;
@@ -9,6 +11,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * In-memory command queue bridging the MCP server ({@link com.jobsearcher.mcp.ExtensionMcpConfig}) to
@@ -28,9 +31,16 @@ public class ExtensionDebugCommandService {
 
     /** A side panel polls every second; no poll for this long means it's closed or its window is throttled/asleep. */
     private static final long CONNECTED_POLL_WINDOW_MILLIS = 5_000;
+    /** Polls arrive every second, so steady-state heartbeats are sampled rather than logged one per poll. */
+    private static final long HEARTBEAT_LOG_INTERVAL_MILLIS = 5 * 60_000;
+
+    private static final Logger log = LoggerFactory.getLogger(ExtensionDebugCommandService.class);
 
     private final Queue<PendingCommand> queue = new ConcurrentLinkedQueue<>();
-    private volatile long lastPollTimestamp;
+    private final AtomicLong lastPollTimestamp = new AtomicLong();
+    private volatile long lastHeartbeatLogTimestamp;
+    /** Logs a disconnect once per silent gap, not on every MCP call made during it. */
+    private volatile boolean disconnectLogged;
     private final Map<String, CompletableFuture<Map<String, Object>>> pending = new ConcurrentHashMap<>();
 
     /** Queues one payload-less command of {@code type} — see {@link #enqueueAndWait(String, Map, long)}. */
@@ -48,15 +58,43 @@ public class ExtensionDebugCommandService {
                 .whenComplete((r, e) -> pending.remove(id));
     }
 
-    /** Called by the side panel's poll loop; each command is handed to exactly one poller. */
-    public Optional<PendingCommand> pollNext() {
-        lastPollTimestamp = System.currentTimeMillis();
+    /**
+     * Called by the extension's poll loop; each command is handed to exactly one poller. {@code activeTabs}
+     * (null from an older extension build) only feeds the heartbeat log: a poll after a silent gap logs the
+     * reconnect, otherwise one heartbeat line per {@link #HEARTBEAT_LOG_INTERVAL_MILLIS}.
+     */
+    public Optional<PendingCommand> pollNext(Integer activeTabs) {
+        long now = System.currentTimeMillis();
+        long previous = lastPollTimestamp.getAndSet(now);
+        if (now - previous >= CONNECTED_POLL_WINDOW_MILLIS) {
+            disconnectLogged = false;
+            lastHeartbeatLogTimestamp = now;
+            if (previous == 0) {
+                log.info("Extension ping received (active tabs: {}) — first poll since backend start", activeTabs);
+            } else {
+                log.info("Extension ping received (active tabs: {}) — reconnected after {} ms of silence (worker was asleep/disconnected)",
+                        activeTabs, now - previous);
+            }
+        } else if (now - lastHeartbeatLogTimestamp >= HEARTBEAT_LOG_INTERVAL_MILLIS) {
+            lastHeartbeatLogTimestamp = now;
+            log.info("Extension ping received (active tabs: {})", activeTabs);
+        }
         return Optional.ofNullable(queue.poll());
     }
 
     /** True when some side panel polled within {@link #CONNECTED_POLL_WINDOW_MILLIS} — lets callers fail fast instead of waiting out a full command timeout. */
     public boolean isExtensionConnected() {
-        return System.currentTimeMillis() - lastPollTimestamp < CONNECTED_POLL_WINDOW_MILLIS;
+        long silenceMillis = System.currentTimeMillis() - lastPollTimestamp.get();
+        boolean connected = silenceMillis < CONNECTED_POLL_WINDOW_MILLIS;
+        if (!connected && !disconnectLogged) {
+            disconnectLogged = true;
+            if (lastPollTimestamp.get() == 0) {
+                log.warn("Extension disconnected: no poll received since backend start");
+            } else {
+                log.warn("Extension disconnected/sleeping: last poll {} ms ago", silenceMillis);
+            }
+        }
+        return connected;
     }
 
     /** Called by the side panel once it has executed a command against the active tab's content script. */

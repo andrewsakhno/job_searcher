@@ -9,8 +9,7 @@ import com.jobsearcher.repository.GeneratedCvRepository;
 import com.jobsearcher.repository.JobPostingRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
-import org.springframework.test.context.TestPropertySource;
+import com.jobsearcher.H2DataJpaTest;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -22,8 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * vacancies_find_similar} MCP tool. {@code FilterStateManager}/{@code JsPropertyManager} are passed
  * {@code null}: {@code findSimilar} never touches either (only {@code getFilteredVacancies} does).
  */
-@DataJpaTest
-@TestPropertySource(properties = "spring.jpa.properties.hibernate.globally_quoted_identifiers=true")
+@H2DataJpaTest
 class VacancyFilterQueryServiceSimilarTest {
 
     @Autowired

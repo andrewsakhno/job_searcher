@@ -26,7 +26,7 @@ import java.nio.charset.StandardCharsets;
  * round-trip in {@code SyncService}, FCM push is an outbound HTTPS call to Google, so it works
  * regardless of the phone's reachability from here).
  *
- * <p>Follows the same DB-stored-credentials convention as {@link GmailOAuthService} (there's no
+ * <p>Follows the same DB-stored-credentials convention as {@code UserGmailCredentials} (there's no
  * {@code creds/} volume mount into the Docker image — see {@code Dockerfile} — so a filesystem
  * credential path would silently never exist in prod): the Firebase project's service-account JSON
  * is pasted once into {@link #SERVICE_ACCOUNT_KEY} via {@code /prompts}' "LinkedIn Chat Reply" tab,

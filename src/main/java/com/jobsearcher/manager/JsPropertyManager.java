@@ -24,4 +24,8 @@ public class JsPropertyManager {
     public JsProperty save(JsProperty property) {
         return repository.save(property);
     }
+
+    public void deleteById(String key) {
+        repository.deleteById(key);
+    }
 }

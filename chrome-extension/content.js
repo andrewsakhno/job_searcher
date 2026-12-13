@@ -6,10 +6,11 @@
   let lastHighlighted = null;
   let lastHighlightedOutline = '';
 
-  function computeXPath(el) {
+  /** @param structural skip the id/name shortcuts (which can match several elements) and always emit the positional path */
+  function computeXPath(el, structural = false) {
     if (!el) return '';
-    if (el.id) return `//*[@id="${el.id}"]`;
-    if (el.name && ['input', 'select', 'textarea'].includes(el.tagName.toLowerCase())) {
+    if (!structural && el.id) return `//*[@id="${el.id}"]`;
+    if (!structural && el.name && ['input', 'select', 'textarea'].includes(el.tagName.toLowerCase())) {
       return `//${el.tagName.toLowerCase()}[@name="${el.name}"]`;
     }
     const parts = [];
@@ -93,7 +94,7 @@
   const FILE_DROPZONE_SELECTOR = '.dropzone, [class*="dropzone" i], [class*="upload" i], spl-dropzone, ' +
       'oc-apply-with-resume, p-fileupload, [data-testid*="drop" i]';
   const FILE_DRAG_EVENT_TYPES = ['dragenter', 'dragover', 'drop'];
-  const FILE_DEFAULT_NAME = 'ANDREI SAKHNO - CV.pdf';
+  const FILE_DEFAULT_NAME = 'Andrei Sakhno - CV.pdf';
   const FILE_DEFAULT_MIME = 'application/pdf';
 
   const isFileInput = (el) => el instanceof HTMLInputElement && el.type === 'file';
@@ -115,32 +116,67 @@
       const el = document.evaluate(selector, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
       if (el) return el;
     } catch (e) {}
-    try { return document.querySelector(selector); } catch (e) { return null; }
+    try { return JobSearcherSelectors.querySelectorLenient(document, selector); } catch (e) { return null; }
   }
 
   /** The selector's own file input, else one inside the element it names (a dropzone wrapper), else any on the page. */
   function findFileInput(target) {
-    if (isFileInput(target)) return target;
-    if (target instanceof Element) {
-      const inside = deepFind(target, FILE_INPUT_SELECTOR, isFileInput)
-          || (target.shadowRoot && deepFind(target.shadowRoot, FILE_INPUT_SELECTOR, isFileInput));
-      if (inside) return inside;
-    }
-    return deepFind(document, FILE_INPUT_FALLBACK_SELECTOR, isFileInput);
+    return fileInputAt(target) || deepFind(document, FILE_INPUT_FALLBACK_SELECTOR, isFileInput);
   }
 
-  /** Drops a base64-encoded file into a file input via DataTransfer — the only way script can populate `input.files`, since assigning a path is blocked by browsers. */
+  function fileInputAt(target) {
+    if (isFileInput(target)) return target;
+    if (!(target instanceof Element)) return null;
+    return deepFind(target, FILE_INPUT_SELECTOR, isFileInput)
+        || (target.shadowRoot && deepFind(target.shadowRoot, FILE_INPUT_SELECTOR, isFileInput))
+        || null;
+  }
+
+  /** Every file input under `root`, open shadow roots included, in document order per root. */
+  function deepFindFileInputs(root) {
+    const found = Array.from(root.querySelectorAll(FILE_INPUT_SELECTOR));
+    for (const host of root.querySelectorAll('*')) {
+      if (host.shadowRoot) found.push(...deepFindFileInputs(host.shadowRoot));
+    }
+    return found;
+  }
+
+  function describeFileInput(input) {
+    return {
+      id: input.id || null,
+      name: input.name || null,
+      accept: input.accept || null,
+      visible: input.getClientRects().length > 0,
+      inShadowDom: input.getRootNode() instanceof ShadowRoot,
+      filesAttached: input.files ? input.files.length : 0
+    };
+  }
+
+  /** Whether insertFile succeeded, for callers that have no use for which input it picked. */
   function insertFile(xpath, base64, filename, mime) {
+    return attachFile(xpath, base64, filename, mime) !== null;
+  }
+
+  /** Drops a base64-encoded file into a file input via DataTransfer — the only way script can populate `input.files`, since assigning a path is blocked by browsers. Returns the input it used, or null when there is none. */
+  function attachFile(xpath, base64, filename, mime) {
     const target = resolveXPathOrCss(xpath);
     const input = findFileInput(target);
-    if (!input) return false;
+    if (!input) return null;
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     const file = new File([bytes], filename || FILE_DEFAULT_NAME, { type: mime || FILE_DEFAULT_MIME });
     const dt = new DataTransfer();
     dt.items.add(file);
-    input.files = dt.files;
+    try {
+      input.files = dt.files;
+    } catch (_) {}
+    if (!input.files || input.files.length === 0) {
+      const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files');
+      if (descriptor && descriptor.set) {
+        descriptor.set.call(input, dt.files);
+      }
+    }
     input.dispatchEvent(new Event('change', { bubbles: true }));
     input.dispatchEvent(new Event('input', { bubbles: true }));
     // Drop-driven widgets (React Dropzone, PrimeNG, Ant Design) only register a file through their own
@@ -148,12 +184,18 @@
     // dispatched on the inner input would bubble to the same zone listener a second time.
     const zone = (target instanceof Element && target !== input && target.contains(input) ? target : null)
         || input.closest(FILE_DROPZONE_SELECTOR);
-    if (zone) {
+    // Only when the input itself didn't take the file: Chromium protects a synthetic DragEvent's
+    // dataTransfer, and React 18 dropzones throw on it and take the whole page into their ErrorBoundary.
+    if (zone && (!input.files || input.files.length === 0)) {
       for (const type of FILE_DRAG_EVENT_TYPES) {
-        zone.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+        try {
+          zone.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+        } catch (e) {
+          console.warn('[insertFile] synthetic DragEvent failed:', type, e);
+        }
       }
     }
-    return true;
+    return input;
   }
 
   /** Writes a plain value into a text-ish field — `<select>`/radio/checkbox groups aren't handled yet. */
@@ -366,24 +408,30 @@
         return;
       }
       if (currentSectionDate && currentSectionDate < cutoff) return;
-      const bodyEl = el.querySelector('.msg-s-event-listitem__body, [class*="event-listitem__body"]') || el;
-      const text = (bodyEl.textContent || '').trim();
-      const attachments = findLinkedInMessageAttachments(el);
-      if (!text && attachments.length === 0) return;
-      // LinkedIn currently marks the other party's messages with a `--other` modifier directly on the
-      // event-listitem itself — confirmed live via linkedin_debug_scrape's ancestor dump, which showed
-      // no `.msg-s-message-group` ancestor exists any more at all (own vs. other used to be a modifier
-      // on that wrapping group), so the old `.closest(...)` lookup always came back null and every
-      // message was silently misreported as 'them', including the extension's own past replies —
-      // corrupting the transcript handed to the LLM. Also checking the nearest group ancestor (if any
-      // markup variant still has one) for resilience, but the item's own class is the confirmed signal.
-      const group = el.closest('.msg-s-message-group, [class*="message-group"]');
-      const isOther = /--other\b/.test(el.className) || !!(group && /--other\b/.test(group.className));
-      const message = { sender: isOther ? 'them' : 'me', text };
-      if (attachments.length) message.attachments = attachments;
-      messages.push(message);
+      const message = parseLinkedInMessageItem(el);
+      if (message) messages.push(message);
     });
     return messages;
+  }
+
+  /** One `.msg-s-event-listitem` as a transcript message, or null for an event with neither text nor attachments. */
+  function parseLinkedInMessageItem(el) {
+    const bodyEl = el.querySelector('.msg-s-event-listitem__body, [class*="event-listitem__body"]') || el;
+    const text = (bodyEl.textContent || '').trim();
+    const attachments = findLinkedInMessageAttachments(el);
+    if (!text && attachments.length === 0) return null;
+    // LinkedIn currently marks the other party's messages with a `--other` modifier directly on the
+    // event-listitem itself — confirmed live via linkedin_debug_scrape's ancestor dump, which showed
+    // no `.msg-s-message-group` ancestor exists any more at all (own vs. other used to be a modifier
+    // on that wrapping group), so the old `.closest(...)` lookup always came back null and every
+    // message was silently misreported as 'them', including the extension's own past replies —
+    // corrupting the transcript handed to the LLM. Also checking the nearest group ancestor (if any
+    // markup variant still has one) for resilience, but the item's own class is the confirmed signal.
+    const group = el.closest('.msg-s-message-group, [class*="message-group"]');
+    const isOther = /--other\b/.test(el.className) || !!(group && /--other\b/.test(group.className));
+    const message = { sender: isOther ? 'them' : 'me', text };
+    if (attachments.length) message.attachments = attachments;
+    return message;
   }
 
   /**
@@ -443,24 +491,52 @@
     const name = (nameEl?.textContent || '').trim() || 'Unknown';
     const snippet = (snippetEl?.textContent || '').trim();
     const isUnread = !!row.querySelector('[class*="message-snippet--unread"], [class*="unread-count"], [aria-label*="unread message" i]');
-    return { name, snippet, isUnread, id: `${name}::${snippet}` };
+    const isLastSenderMe = OWN_SNIPPET_PREFIX_PATTERN.test(snippet);
+    return { name, snippet, isUnread, isLastSenderMe, needsReply: !isLastSenderMe, id: `${name}::${snippet}` };
   }
 
   /**
-   * Every conversation in the messaging inbox's left-hand list, tagged with whichever folder is active
-   * when called ('focused' or 'requests' — see switchLinkedInFolder). `unreadOnly` (default true, the
-   * original behavior backing the periodic auto-check alarm) filters to just unread rows; passing false
-   * is the discovery path for an external MCP client that needs to find a conversation the candidate has
-   * already read (and so was never unread) but that never got Start-clicked into the managed list — e.g.
-   * a thread the candidate opened and read in the LinkedIn app itself, which this extension's own
-   * unread-only scan would never surface.
+   * LinkedIn prefixes an inbox row's preview with "You: …" (or a "You sent/shared/reacted …" activity
+   * line) when the candidate had the last word; a contact's last message carries their name or no prefix
+   * at all. A bare `You\s` is deliberately NOT matched — a contact's own message can start with "You can…".
+   * Russian/Polish UI equivalents ("Вы:", "Ty:") covered too.
    */
-  function scrapeUnreadLinkedInConversations(folder = 'focused', unreadOnly = true) {
+  const OWN_SNIPPET_PREFIX_PATTERN = /^(?:(?:you|вы|ty)\s*:|you\s+(?:sent|shared|reacted|replied|liked|forwarded)\b|вы\s+(?:отправили|поделились|отреагировали|ответили))/i;
+
+  /**
+   * Which inbox rows a scan keeps. UNREAD backs the periodic auto-check alarm (kept narrow on purpose —
+   * it clicks into every hit to draft a reply); UNREAD_OR_NEEDS_REPLY is the MCP default, so a thread the
+   * candidate merely opened (LinkedIn drops the unread badge on open) but never answered isn't lost; ALL
+   * is linkedin_list_conversations' full discovery listing.
+   */
+  const LINKEDIN_ROW_FILTER = Object.freeze({
+    UNREAD: 'unread',
+    UNREAD_OR_NEEDS_REPLY: 'unreadOrNeedsReply',
+    ALL: 'all'
+  });
+  const LINKEDIN_ROW_FILTER_PREDICATES = Object.freeze({
+    [LINKEDIN_ROW_FILTER.UNREAD]: (info) => info.isUnread,
+    [LINKEDIN_ROW_FILTER.UNREAD_OR_NEEDS_REPLY]: (info) => info.isUnread || info.needsReply,
+    [LINKEDIN_ROW_FILTER.ALL]: () => true
+  });
+
+  /**
+   * Every conversation in the messaging inbox's left-hand list matching `filter` (a LINKEDIN_ROW_FILTER
+   * value), tagged with whichever folder is active when called ('focused' or 'requests' — see
+   * switchLinkedInFolder). Read rows matter to an external MCP client that needs a conversation the
+   * candidate has already read but that never got Start-clicked into the managed list — e.g. a thread
+   * opened in the LinkedIn app itself, which the unread-only auto-check scan would never surface.
+   */
+  function scrapeLinkedInConversations(folder = 'focused', filter = LINKEDIN_ROW_FILTER.UNREAD) {
+    const keep = LINKEDIN_ROW_FILTER_PREDICATES[filter] || LINKEDIN_ROW_FILTER_PREDICATES[LINKEDIN_ROW_FILTER.UNREAD];
     const conversations = [];
     findLinkedInConversationRows().forEach((row) => {
       const info = linkedInConversationRowInfo(row);
-      if ((unreadOnly && !info.isUnread) || !info.snippet) return;
-      conversations.push({ id: info.id, name: info.name, snippet: info.snippet, folder, isUnread: info.isUnread });
+      if (!info.snippet || !keep(info)) return;
+      conversations.push({
+        id: info.id, name: info.name, snippet: info.snippet, folder,
+        isUnread: info.isUnread, isLastSenderMe: info.isLastSenderMe, needsReply: info.needsReply
+      });
     });
     return conversations;
   }
@@ -513,32 +589,18 @@
   }
 
   /**
-   * Scans unread items across both the main inbox and, if the account has one, the separate
-   * "Message requests" folder (pending conversations from people not yet connected) — LinkedIn keeps
-   * these behind a different folder tab, so a plain listitem scrape only ever sees whichever folder
-   * is currently active. Deliberately leaves the requests folder open if it switched into one — the
-   * next step (openLinkedInConversationAndScrape) is about to click into a conversation there anyway.
+   * Scans `filter`-matching rows across the main inbox, "Other" and, if the account has one, the
+   * separate "Message requests" folder (pending conversations from people not yet connected) — LinkedIn
+   * keeps these behind different folder tabs, so a plain listitem scrape only ever sees whichever folder
+   * is currently active. Deliberately leaves the last folder open if it switched into one — the next step
+   * (openLinkedInConversationAndScrape) is about to click into a conversation there anyway.
    */
-  async function scrapeAllUnreadLinkedInConversations() {
-    const focused = scrapeUnreadLinkedInConversations('focused', true);
+  async function scrapeLinkedInConversationsAcrossFolders(filter) {
+    const focused = scrapeLinkedInConversations('focused', filter);
     const switchedToOther = await switchLinkedInFolder(OTHER_FOLDER_KEYWORDS);
-    const other = switchedToOther ? scrapeUnreadLinkedInConversations('other', true) : [];
+    const other = switchedToOther ? scrapeLinkedInConversations('other', filter) : [];
     const switchedToRequests = await switchLinkedInFolder(REQUESTS_FOLDER_KEYWORDS);
-    const requests = switchedToRequests ? scrapeUnreadLinkedInConversations('requests', true) : [];
-    return [...focused, ...other, ...requests];
-  }
-
-  /**
-   * Discovery step for an external MCP client (linkedin_list_conversations): every conversation in the
-   * inbox, read or unread, across both folders — the read-or-not-yet-managed case the periodic
-   * unread-only auto-check above can never find (see scrapeUnreadLinkedInConversations's own doc).
-   */
-  async function scrapeAllLinkedInConversations() {
-    const focused = scrapeUnreadLinkedInConversations('focused', false);
-    const switchedToOther = await switchLinkedInFolder(OTHER_FOLDER_KEYWORDS);
-    const other = switchedToOther ? scrapeUnreadLinkedInConversations('other', false) : [];
-    const switchedToRequests = await switchLinkedInFolder(REQUESTS_FOLDER_KEYWORDS);
-    const requests = switchedToRequests ? scrapeUnreadLinkedInConversations('requests', false) : [];
+    const requests = switchedToRequests ? scrapeLinkedInConversations('requests', filter) : [];
     return [...focused, ...other, ...requests];
   }
 
@@ -695,15 +757,139 @@
    * Insert path shared by the immediate send and the delayed (insert-only) chat_send_message: an
    * unaccepted InMail / message request has no editable compose box until its banner's Accept is clicked,
    * so accept first, then wait for the box before typing. Returns a precise error instead of a bare false.
+   * With `replyTo`, nothing is typed unless the quote of that message is armed first.
    */
-  async function prepareAndInsertLinkedInReply(text) {
+  async function prepareAndInsertLinkedInReply(text, replyTo) {
     const inmailAccepted = await acceptLinkedInInmailIfPresent();
     const box = await waitUntil(() =>
       document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]'),
       COMPOSE_BOX_READY_TIMEOUT_MS, 150);
     if (!box) return { ok: false, inmailAccepted, error: inmailAccepted ? 'compose box not found after accepting InMail' : 'compose box not found (unaccepted InMail / message request?)' };
+    if (replyTo) {
+      const armed = await armLinkedInReply(replyTo);
+      if (!armed.ok) return { ok: false, inmailAccepted, error: armed.error };
+    }
     if (!insertLinkedInReply(text)) return { ok: false, inmailAccepted, error: 'text did not land in the compose box' };
     return { ok: true, inmailAccepted };
+  }
+
+  // Selectors and labels below were written without a live LinkedIn page to confirm them against — use the
+  // DEBUG_LINKEDIN_REPLY_CONTROLS debug action to see what the current markup actually exposes.
+  const REPLY_ACTION_KEYWORDS = ['reply', 'ответить', 'odpowiedz', 'odpowiedź'];
+  const REPLY_MORE_ACTIONS_KEYWORDS = ['more', 'options', 'ещё', 'еще', 'параметры', 'więcej', 'opcje'];
+  const REPLY_PREVIEW_KEYWORDS = ['replying to', 'в ответ', 'ответ на', 'odpowiedź', 'odpowiadasz'];
+  const REPLY_PREVIEW_SELECTOR = '[class*="reply-preview"], [class*="reply-to"], [class*="msg-form__reply"], [class*="quoted"]';
+  const REPLY_TRANSCRIPT_SELECTOR = '.msg-s-event-listitem, [class*="event-listitem"], [class*="message-list"]';
+  const REPLY_CONTROL_SELECTOR = 'button, [role="button"], [role="menuitem"]';
+  const REPLY_OPEN_MENU_SELECTOR = '[role="menu"], .artdeco-dropdown__content--is-open';
+  const REPLY_CONTROL_TIMEOUT_MS = 1500;
+  const REPLY_PREVIEW_TIMEOUT_MS = 3000;
+  const REPLY_PREVIEW_SAMPLE_CHARS = 20;
+
+  function linkedInMessageItems() {
+    return [...queryLinkedInNodes('.msg-s-event-listitem', '[class*="event-listitem"]')]
+      .map((el) => ({ el, message: parseLinkedInMessageItem(el) }))
+      .filter((item) => item.message);
+  }
+
+  /** The on-page item for `replyTo` (see LinkedinChatSendService#resolveReply for what each field means); null when it isn't loaded on the page. */
+  function findLinkedInReplyTargetItem(replyTo) {
+    const snippet = normalizeComposeText(replyTo.snippet);
+    const matches = linkedInMessageItems().filter(({ message }) => {
+      const text = normalizeComposeText(message.text);
+      if (snippet && !text.includes(snippet)) return false;
+      if (replyTo.last) return message.sender === 'them';
+      return replyTo.sender === undefined || (message.sender === replyTo.sender && text === normalizeComposeText(replyTo.text));
+    });
+    return matches[matches.length - 1 - (replyTo.occurrenceFromEnd || 0)] || null;
+  }
+
+  function linkedInControlLabel(el) {
+    return `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.textContent || ''}`.toLowerCase();
+  }
+
+  /** Message-own action controls only: a link or button inside the message's body is the sender's content, whatever its label says. */
+  function findLinkedInItemControl(item, keywords) {
+    const body = item.querySelector('.msg-s-event-listitem__body, [class*="event-listitem__body"]');
+    return [...item.querySelectorAll(REPLY_CONTROL_SELECTOR)].find((el) =>
+      !(body && body.contains(el)) && keywords.some((k) => linkedInControlLabel(el).includes(k))) || null;
+  }
+
+  function findLinkedInOpenMenuReplyControl() {
+    for (const menu of document.querySelectorAll(REPLY_OPEN_MENU_SELECTOR)) {
+      const control = [...menu.querySelectorAll(REPLY_CONTROL_SELECTOR)].find((el) =>
+        REPLY_ACTION_KEYWORDS.some((k) => linkedInControlLabel(el).includes(k)));
+      if (control) return control;
+    }
+    return null;
+  }
+
+  /** Where the "Replying to ..." block can live: the compose form and what sits directly above it, minus the box itself. The transcript is excluded, since the target message's own text is there and would pass for a quote. */
+  function linkedInComposeAreaElements() {
+    const box = findLinkedInComposeBox();
+    const form = box && box.closest('form, .msg-form');
+    if (!form) return [];
+    const above = form.previousElementSibling;
+    const aboveIsTranscript = above && (above.matches(REPLY_TRANSCRIPT_SELECTOR) || above.querySelector(REPLY_TRANSCRIPT_SELECTOR));
+    return [form, aboveIsTranscript ? null : above].filter(Boolean)
+      .flatMap((scope) => [...scope.querySelectorAll('div, section, aside, p, span')])
+      .filter((el) => !el.contains(box) && !box.contains(el));
+  }
+
+  function isLinkedInReplyPreviewElement(el) {
+    const text = (el.textContent || '').toLowerCase();
+    return el.matches(REPLY_PREVIEW_SELECTOR) || REPLY_PREVIEW_KEYWORDS.some((k) => text.includes(k));
+  }
+
+  /** The target's own text showing up outside the box is the proof; a text-less target (attachment only) can only be checked for a preview existing at all. */
+  function linkedInReplyPreviewQuotes(message) {
+    const sample = normalizeComposeText(message.text).slice(0, REPLY_PREVIEW_SAMPLE_CHARS);
+    return linkedInComposeAreaElements().some((el) =>
+      sample ? normalizeComposeText(el.textContent).includes(sample) : isLinkedInReplyPreviewElement(el));
+  }
+
+  /**
+   * Hovers the target message, clicks its Reply action (directly, or from its overflow menu) and waits for
+   * the compose form to quote that exact message. No-op when it already does, so a delayed send can
+   * re-check right before clicking Send. Fails rather than falling back: a plain message that was meant as
+   * a reply to something specific could read as an answer to the wrong thing.
+   */
+  async function armLinkedInReply(replyTo) {
+    const target = findLinkedInReplyTargetItem(replyTo);
+    if (!target) return { ok: false, error: 'the message to reply to is not loaded on the LinkedIn page' };
+    if (linkedInReplyPreviewQuotes(target.message)) return { ok: true };
+    dispatchHoverEvents(target.el);
+    let control = await waitUntil(() => findLinkedInItemControl(target.el, REPLY_ACTION_KEYWORDS), REPLY_CONTROL_TIMEOUT_MS, 100);
+    if (!control) {
+      const moreActions = findLinkedInItemControl(target.el, REPLY_MORE_ACTIONS_KEYWORDS);
+      if (moreActions) {
+        moreActions.click();
+        control = await waitUntil(findLinkedInOpenMenuReplyControl, REPLY_CONTROL_TIMEOUT_MS, 100);
+      }
+    }
+    if (!control) return { ok: false, error: 'LinkedIn Reply action not found on the target message' };
+    control.click();
+    const quoted = await waitUntil(() => linkedInReplyPreviewQuotes(target.message), REPLY_PREVIEW_TIMEOUT_MS, 100);
+    return quoted ? { ok: true } : { ok: false, error: 'Reply clicked but the compose form did not quote the target message' };
+  }
+
+  /** Diagnostic twin of armLinkedInReply (MCP debug tool, messageType DEBUG_LINKEDIN_REPLY_CONTROLS): hovers the latest incoming message and reports what the Reply lookups see, without clicking anything. */
+  async function debugLinkedInReplyControls() {
+    const target = findLinkedInReplyTargetItem({ last: true });
+    if (!target) return { targetFound: false };
+    dispatchHoverEvents(target.el);
+    await new Promise((r) => setTimeout(r, REPLY_CONTROL_TIMEOUT_MS));
+    const preview = linkedInComposeAreaElements().find(isLinkedInReplyPreviewElement);
+    return {
+      targetFound: true,
+      controls: [...target.el.querySelectorAll(REPLY_CONTROL_SELECTOR)].map((el) => ({
+        ariaLabel: el.getAttribute('aria-label'), title: el.getAttribute('title'),
+        text: (el.textContent || '').trim().slice(0, 60), className: el.className
+      })),
+      replyControlFound: !!findLinkedInItemControl(target.el, REPLY_ACTION_KEYWORDS),
+      moreActionsFound: !!findLinkedInItemControl(target.el, REPLY_MORE_ACTIONS_KEYWORDS),
+      preview: preview ? preview.outerHTML.slice(0, 500) : null
+    };
   }
 
   /**
@@ -745,7 +931,7 @@
    * DEBUG_FIND_SEND_BUTTON): reports whether the compose box's `.closest('form, .msg-form')` scope
    * lookup actually found a scoped ancestor or fell back to the whole `document` — the fallback matters
    * because the inbox list on the left has its own per-row quick-reply forms/submit buttons (see
-   * scrapeAllUnreadLinkedInConversations), so a `document`-wide `querySelector('button[type="submit"]')`
+   * scrapeLinkedInConversationsAcrossFolders), so a `document`-wide `querySelector('button[type="submit"]')`
    * could silently pick one of *those* instead of the open thread's own Send button, letting
    * sendLinkedInReply report `sent: true` off a click that never touched the intended message at all.
    */
@@ -799,7 +985,15 @@
       const file = new File([bytes], fileName || 'attachment', { type: contentType || 'application/octet-stream' });
       const dt = new DataTransfer();
       dt.items.add(file);
+      try {
       input.files = dt.files;
+    } catch (_) {}
+    if (!input.files || input.files.length === 0) {
+      const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files');
+      if (descriptor && descriptor.set) {
+        descriptor.set.call(input, dt.files);
+      }
+    }
       input.dispatchEvent(new Event('change', { bubbles: true }));
       input.dispatchEvent(new Event('input', { bubbles: true }));
       const rendered = await waitUntil(() =>
@@ -848,10 +1042,16 @@
    * "LinkedIn Assistant" panel's explicit "Approve & Send" button and chat_send_message, never to the
    * unattended Auto-Check draft list or the goal-directed browser agent.
    */
-  async function insertAndSendLinkedInReply(text, attachments) {
+  async function insertAndSendLinkedInReply(text, attachments, replyTo) {
+    // Armed before anything else lands in the form, and failing here leaves nothing behind to clean up.
+    const replyInmailAccepted = replyTo ? await acceptLinkedInInmailIfPresent() : false;
+    if (replyTo) {
+      const armed = await armLinkedInReply(replyTo);
+      if (!armed.ok) return { inserted: false, sent: false, error: armed.error, attachmentResults: [] };
+    }
     const attachmentResults = attachments && attachments.length ? await attachFilesToLinkedInCompose(attachments) : [];
     const insert = text ? await prepareAndInsertLinkedInReply(text) : { ok: false, inmailAccepted: await acceptLinkedInInmailIfPresent() };
-    const inmailAccepted = insert.inmailAccepted;
+    const inmailAccepted = replyInmailAccepted || insert.inmailAccepted;
     if (!insert.ok && !attachmentResults.some((r) => r.ok)) {
       return { inserted: false, sent: false, error: insert.error || 'nothing was inserted', attachmentResults };
     }
@@ -933,15 +1133,17 @@
    * (SEND_LINKEDIN_REPLY), which never needs to re-open anything since it only ever fires against the
    * tab that's already showing the conversation it just drafted for.
    */
-  async function sendLinkedInReply(expectedText) {
+  async function sendLinkedInReply(expectedText, replyTo) {
     // The candidate may have already replied themselves (typed their own message and hit LinkedIn's own
     // Send button) in the time between the draft being inserted and this auto-send firing — the compose
     // box goes empty either way, so an empty-box check alone can't tell "already answered" apart from
     // "just not ready yet", and a caller that treats both the same keeps retrying forever, repeatedly
     // re-opening/switching this conversation. Checking the transcript's last message directly tells them
     // apart: if it's already 'me', the candidate answered — stop, don't retry.
+    // An explicit reply target is exempt: quoting an older message after the candidate's own last one is
+    // the point of it, and being reported as "already answered" would silently drop it.
     const messages = scrapeLinkedInChat();
-    if (messages.length && messages[messages.length - 1].sender === 'me') {
+    if (!replyTo && messages.length && messages[messages.length - 1].sender === 'me') {
       // The same unanswered message can occasionally get drafted twice (a race between two of the
       // background watches — see ARCHITECTURE.md's "Managed contacts" section): one draft's send already
       // landed as the real 'me' message above, but a second, differently-worded draft can still be
@@ -950,6 +1152,11 @@
       // candidate is actively composing themselves.
       const staleDraftCleared = expectedText ? clearLinkedInComposeBoxIfMatches(expectedText) : false;
       return { sent: false, alreadyAnswered: true, staleDraftCleared };
+    }
+    if (replyTo) {
+      // The quote can be lost while the draft waits out its delay (e.g. the thread was switched away and back).
+      const armed = await armLinkedInReply(replyTo);
+      if (!armed.ok) return { sent: false, alreadyAnswered: false, error: armed.error };
     }
     const box = await waitUntil(() =>
       document.querySelector('.msg-form__contenteditable[contenteditable="true"], div[role="textbox"][contenteditable="true"]'));
@@ -1286,6 +1493,7 @@
       '[role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="menuitem"], ' +
       '[contenteditable="true"], [tabindex]:not([tabindex="-1"])';
   const AGENT_MAX_ELEMENTS = 200;
+  const AGENT_FORM_FIELD_SELECTOR = 'input:not([type="hidden"]), textarea, select';
 
   function agentElementVisible(el) {
     const rect = el.getBoundingClientRect();
@@ -1303,11 +1511,39 @@
     return String(fallback).trim().slice(0, 120);
   }
 
+  const AGENT_STYLED_INPUT_TYPES = new Set(['checkbox', 'radio']);
+  const AGENT_FILE_INPUT_TYPE = 'file';
+
+  /** True when an ancestor is not rendered at all (display:none / hidden attribute): an inactive wizard step. Memoized per read. */
+  function isInInactiveContainer(el, cache) {
+    const parent = el.parentElement;
+    if (!parent || parent === document.body) return false;
+    if (cache.has(parent)) return cache.get(parent);
+    const inactive = parent.hidden || getComputedStyle(parent).display === 'none' || isInInactiveContainer(parent, cache);
+    cache.set(parent, inactive);
+    return inactive;
+  }
+
+  /** An invisible control still worth listing: a file input, or a styled-away checkbox/radio whose label/wrapper is visible, on the active step. */
+  function isActiveStepStyledControl(el, cache) {
+    if (isInInactiveContainer(el, cache)) return false;
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (type === AGENT_FILE_INPUT_TYPE) return true;
+    if (!AGENT_STYLED_INPUT_TYPES.has(type)) return false;
+    const wrapper = el.labels?.[0] || el.closest('label') || el.parentElement;
+    return !!wrapper && agentElementVisible(wrapper);
+  }
+
   /** Serializes every visible interactive element (within `root`, the whole page by default) into a compact list an LLM can reason over, plus the page's own url/title for orientation. Capped at AGENT_MAX_ELEMENTS so a huge feed page doesn't blow up the prompt. Stamps from the previous read are cleared first so a scoped read can't leave two elements sharing one id. */
-  function readAgentPage(root = document) {
+  function readAgentPage(root = document, { describeFields = false, includeHiddenFields = false } = {}) {
     document.querySelectorAll('[data-agent-id]').forEach((el) => el.removeAttribute('data-agent-id'));
+    // describeFields also lists invisible form controls (flagged visible:false) so styled-away inputs can be told apart:
+    // only those that matter on the active step unless includeHiddenFields asks for every one (honeypots, inactive wizard steps).
+    const inactiveCache = new WeakMap();
+    const keepHiddenField = (el) => el.matches(AGENT_FORM_FIELD_SELECTOR)
+        && (includeHiddenFields || isActiveStepStyledControl(el, inactiveCache));
     const nodes = Array.from(root.querySelectorAll(AGENT_INTERACTIVE_SELECTOR))
-        .filter(agentElementVisible)
+        .filter((el) => agentElementVisible(el) || (describeFields && keepHiddenField(el)))
         .slice(0, AGENT_MAX_ELEMENTS);
     const elements = nodes.map((el, i) => {
       const id = `n${i}`;
@@ -1319,7 +1555,8 @@
         role: el.getAttribute('role') || undefined,
         text: agentElementLabel(el),
         href: el.tagName === 'A' ? el.getAttribute('href') : undefined,
-        editable: el.isContentEditable || el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+        editable: el.isContentEditable || el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement,
+        ...(describeFields ? describeBrowserField(el) : {})
       };
     });
     return { url: location.href, title: document.title, elements };
@@ -1369,12 +1606,74 @@
     }
   }
 
-  const APPLY_FLOW_CAPTCHA_SELECTORS = [
-    'iframe[src*="captcha-delivery"]', '#ddv1-captcha-container', // DataDome
-    'iframe[src*="challenges.cloudflare.com"]', '.cf-turnstile', // Cloudflare Turnstile
-    'iframe[src*="hcaptcha.com"]', '.h-captcha', // hCaptcha
-    'iframe[src*="recaptcha"]', '.g-recaptcha' // reCAPTCHA v2
-  ];
+  /**
+   * Per-vendor captcha descriptors for the pre-submit gate (waitForCaptchaResolved). `widget` finds the
+   * challenge on the page; `token` is the hidden field the vendor's own script fills once the challenge is
+   * passed (by the human, or silently for invisible/low-risk variants). The checkbox's aria-checked lives
+   * inside a cross-origin iframe the top frame can't read, so the token field is the only reliable signal.
+   * Add a vendor by appending a row — nothing else changes.
+   */
+  const CAPTCHA_VENDORS = Object.freeze([
+    { name: 'reCAPTCHA', widget: 'iframe[src*="google.com/recaptcha/api2/anchor"], iframe[src*="recaptcha.net/recaptcha"], .g-recaptcha', token: 'textarea[name="g-recaptcha-response"]' },
+    { name: 'hCaptcha', widget: 'iframe[src*="hcaptcha.com"], .h-captcha', token: 'textarea[name="h-captcha-response"]' },
+    { name: 'Turnstile', widget: 'iframe[src*="challenges.cloudflare.com"], .cf-turnstile', token: 'input[name="cf-turnstile-response"]' }
+  ]);
+  // Interstitials with no response-token field (DataDome) — their mere presence after submit means blocked.
+  const TOKENLESS_CAPTCHA_SELECTORS = Object.freeze(['iframe[src*="captcha-delivery"]', '#ddv1-captcha-container']);
+  const CAPTCHA_LOG_PREFIX = '[CaptchaGate]';
+  const CAPTCHA_POLL_INTERVAL_MS = 500;
+  const CAPTCHA_DEFAULT_TIMEOUT_MS = 15000;
+
+  function safeQueryAll(selector) {
+    try { return Array.from(document.querySelectorAll(selector)); } catch (e) { return []; }
+  }
+
+  /** Returns { present, solved, vendors } — `solved` is true only when every present vendor has a non-empty token. */
+  function getCaptchaState() {
+    const vendors = CAPTCHA_VENDORS
+      .filter((v) => safeQueryAll(v.widget).length > 0)
+      .map((v) => ({ name: v.name, solved: safeQueryAll(v.token).some((el) => (el.value || '').trim().length > 0) }));
+    return { present: vendors.length > 0, solved: vendors.every((v) => v.solved), vendors };
+  }
+
+  /**
+   * Resolves once no unsolved captcha remains on the page, or once `timeoutMs` elapses. A MutationObserver
+   * catches widgets injected late; polling covers token fills (setting .value fires no mutation). Never
+   * interacts with the widget — it only waits for the vendor's own script (or the human) to fill the token.
+   */
+  function waitForCaptchaResolved({ timeoutMs = CAPTCHA_DEFAULT_TIMEOUT_MS } = {}) {
+    return new Promise((resolve) => {
+      const startedAt = Date.now();
+      let lastLogged = '';
+      let observer = null;
+      let poll = null;
+      const finish = (result) => {
+        if (observer) observer.disconnect();
+        clearInterval(poll);
+        console.log(CAPTCHA_LOG_PREFIX, result.resolved ? 'resolved' : 'timed out', result);
+        resolve(result);
+      };
+      const check = () => {
+        const state = getCaptchaState();
+        const summary = state.vendors.map((v) => `${v.name}:${v.solved ? 'solved' : 'pending'}`).join(',');
+        if (summary !== lastLogged) {
+          console.log(CAPTCHA_LOG_PREFIX, state.present ? `detected ${summary}` : 'no captcha on page');
+          lastLogged = summary;
+        }
+        const elapsedMs = Date.now() - startedAt;
+        if (!state.present || state.solved) { finish({ resolved: true, elapsedMs, ...state }); return; }
+        if (elapsedMs >= timeoutMs) finish({ resolved: false, timedOut: true, elapsedMs, ...state });
+      };
+      try {
+        observer = new MutationObserver(check);
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+      } catch (e) {
+        console.warn(CAPTCHA_LOG_PREFIX, 'MutationObserver unavailable, polling only', e);
+      }
+      poll = setInterval(check, CAPTCHA_POLL_INTERVAL_MS);
+      check();
+    });
+  }
 
   const APPLY_FLOW_SUCCESS_URL_RE = /\/(success|thank-?you|confirmation|applied)(\/|$|[?#])|[?&]step=success/i;
 
@@ -1394,13 +1693,17 @@
    * has that URL without asking the content script for it.
    */
   function checkApplySubmissionState() {
-    const captcha = APPLY_FLOW_CAPTCHA_SELECTORS.some((sel) => {
-      try { return !!document.querySelector(sel); } catch (e) { return false; }
-    });
+    // A token-bearing widget the human already solved is not a block; DataDome has no token field, so any
+    // remaining presence of a non-token selector still counts.
+    const tokenState = getCaptchaState();
+    const captcha = (tokenState.present && !tokenState.solved)
+      || TOKENLESS_CAPTCHA_SELECTORS.some((sel) => safeQueryAll(sel).length > 0);
     const bodyText = (document.body && document.body.innerText || '').toLowerCase();
     const confirmed = APPLY_FLOW_SUCCESS_PHRASES.some((phrase) => bodyText.includes(phrase));
     return { confirmed, captcha };
   }
+
+  const AGENT_EVALUATE_TIMEOUT_MS = 20000;
 
   /**
    * Executes one decided action against this page. `navigate` only accepts http(s) URLs (never
@@ -1423,9 +1726,12 @@
       return { ok: true };
     }
     if (type === 'evaluate') {
+      // eval here (ISOLATED world) is always blocked by MV3's extension CSP; background.js runs it in the
+      // page's MAIN world instead, falling back to CDP when the page's own CSP lacks 'unsafe-eval'.
       try {
-        const res = eval(value);
-        return { ok: true, value: JSON.stringify(res) };
+        const res = await chrome.runtime.sendMessage({ type: 'EVALUATE_IN_PAGE', script: value, timeoutMs: AGENT_EVALUATE_TIMEOUT_MS });
+        if (!res || res.error) return { ok: false, error: res?.error || 'no response from background' };
+        return { ok: true, value: JSON.stringify(res.result) };
       } catch (e) {
         return { ok: false, error: e.message };
       }
@@ -1486,14 +1792,14 @@
     }
     let el;
     try {
-      el = root.querySelector(selector);
+      el = JobSearcherSelectors.querySelectorLenient(root, selector);
     } catch (e) {
       throw new Error(`invalid CSS selector: ${e.message}`);
     }
     if (el) return el;
     for (const host of root.querySelectorAll('*')) {
       if (!host.shadowRoot) continue;
-      const deep = host.shadowRoot.querySelector(selector);
+      const deep = JobSearcherSelectors.querySelectorLenient(host.shadowRoot, selector);
       if (deep) return deep;
     }
     return null;
@@ -1501,12 +1807,16 @@
 
   /** Visible clickable element whose label equals `text` (case/whitespace-insensitive), else the first that contains it. */
   function findBrowserElementByText(text) {
+    return browserTextMatches(text)[0] || null;
+  }
+
+  /** Every visible clickable whose label equals `text` (normalized); when none does, every one that contains it. Document order. */
+  function browserTextMatches(text) {
     const wanted = browserNormalize(text);
     const candidates = Array.from(document.querySelectorAll(`${AGENT_INTERACTIVE_SELECTOR}, ${BROWSER_CLICKABLE_EXTRA_SELECTOR}`))
         .filter(agentElementVisible);
-    return candidates.find((el) => browserNormalize(agentElementLabel(el)) === wanted)
-        || candidates.find((el) => browserNormalize(agentElementLabel(el)).includes(wanted))
-        || null;
+    const exact = candidates.filter((el) => browserNormalize(agentElementLabel(el)) === wanted);
+    return exact.length ? exact : candidates.filter((el) => browserNormalize(agentElementLabel(el)).includes(wanted));
   }
 
   async function findBrowserTarget({ targetId, selector, text }) {
@@ -1641,7 +1951,128 @@
     });
   }
 
-  function browserReadPage({ mode = BROWSER_READ_MODES.TEXT, selector, maxLength = BROWSER_DEFAULT_MAX_LENGTH }) {
+  const BROWSER_FIELD_TEXT_LIMIT = 120;
+  const BROWSER_FIELD_VALUE_LIMIT = 200;
+  const BROWSER_FIELD_MAX_OPTIONS = 30;
+  const BROWSER_FIELD_LABEL_ANCESTOR_DEPTH = 3;
+  const BROWSER_FIELD_HEADING_SELECTOR = 'label, legend, [class*="label" i], [class*="title" i], h1, h2, h3, h4, h5, h6';
+  const BROWSER_INPUT_TYPES = { FILE: 'file', PASSWORD: 'password' };
+  const BROWSER_MASKED_VALUE = '***';
+
+  const browserCleanText = (s, limit = BROWSER_FIELD_TEXT_LIMIT) => String(s || '').trim().replace(/\s+/g, ' ').slice(0, limit);
+  const isBrowserFormField = (el) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
+
+  /** <label for>/wrapping label → aria-labelledby → aria-label → the nearest label-like heading in the field's wrapper. */
+  function browserFieldLabel(el) {
+    const own = el.labels && el.labels[0];
+    if (own) return browserCleanText(own.innerText || own.textContent) || undefined;
+    const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+        .map((id) => document.getElementById(id)).filter(Boolean)
+        .map((ref) => ref.innerText || ref.textContent).join(' ');
+    const aria = browserCleanText(labelledBy) || browserCleanText(el.getAttribute('aria-label'));
+    if (aria) return aria;
+    let ancestor = el.parentElement;
+    for (let depth = 0; ancestor && depth < BROWSER_FIELD_LABEL_ANCESTOR_DEPTH; depth++, ancestor = ancestor.parentElement) {
+      const heading = Array.from(ancestor.querySelectorAll(BROWSER_FIELD_HEADING_SELECTOR))
+          .find((candidate) => candidate !== el && !candidate.contains(el) && browserCleanText(candidate.innerText || candidate.textContent));
+      if (heading) return browserCleanText(heading.innerText || heading.textContent);
+    }
+    return undefined;
+  }
+
+  /** Current state of a control: checked for checkables, filesCount for file inputs, value (+ options) otherwise. */
+  function browserFieldState(el) {
+    if (isCheckableInput(el)) return { checked: el.checked, value: el.getAttribute('value') || undefined };
+    if (el instanceof HTMLInputElement && el.type === BROWSER_INPUT_TYPES.FILE) return { filesCount: el.files ? el.files.length : 0 };
+    if (el instanceof HTMLInputElement && el.type === BROWSER_INPUT_TYPES.PASSWORD) return { value: el.value ? BROWSER_MASKED_VALUE : '' };
+    if (el instanceof HTMLSelectElement) {
+      return {
+        value: el.value,
+        selectedLabel: browserCleanText(el.selectedOptions[0]?.label) || undefined,
+        options: Array.from(el.options).slice(0, BROWSER_FIELD_MAX_OPTIONS).map((o) => browserCleanText(o.label)),
+        optionsTruncated: el.options.length > BROWSER_FIELD_MAX_OPTIONS || undefined
+      };
+    }
+    if (isBrowserFormField(el)) return { value: String(el.value || '').slice(0, BROWSER_FIELD_VALUE_LIMIT) };
+    if (el.hasAttribute('aria-checked')) return { checked: el.getAttribute('aria-checked') === BROWSER_ARIA_TRUE };
+    return {};
+  }
+
+  /**
+   * Extra per-element facts for browser_read_page, so a form can be mapped without a follow-up evaluate.
+   * visible:false on a text input usually means a honeypot; on checkbox/radio/file inputs it is normally
+   * just a styled-away native control behind a custom label.
+   */
+  /** Shortest selector that resolves to exactly this element: #id when the id is unique, else an XPath (positional when id/name are shared). */
+  function uniqueBrowserSelector(el) {
+    if (el.id && document.querySelectorAll(`#${CSS.escape(el.id)}`).length === 1) return `#${CSS.escape(el.id)}`;
+    const shortcut = computeXPath(el);
+    try {
+      const matches = document.evaluate(`count(${shortcut})`, document, null, XPathResult.NUMBER_TYPE, null).numberValue;
+      if (matches === 1) return shortcut;
+    } catch (e) {
+      // fall through to the positional path
+    }
+    return computeXPath(el, true);
+  }
+
+  function describeBrowserField(el) {
+    const described = {
+      selector: uniqueBrowserSelector(el),
+      domId: el.id || undefined,
+      name: el.getAttribute('name') || undefined,
+      visible: !browserIsVisuallyHidden(el)
+    };
+    if (!isBrowserFormField(el) && !el.isContentEditable && !el.hasAttribute('aria-checked')) return described;
+    return {
+      ...described,
+      placeholder: el.getAttribute('placeholder') || undefined,
+      label: browserFieldLabel(el),
+      required: el.required === true || el.getAttribute('aria-required') === BROWSER_ARIA_TRUE || undefined,
+      disabled: el.disabled === true || undefined,
+      ...browserFieldState(el)
+    };
+  }
+
+  const BROWSER_ERROR_MESSAGE_SELECTOR = '.error-message, .invalid-feedback, .text-danger, [role="alert"], mat-error, '
+      + '.mat-mdc-form-field-error, .field-error, .form-error, .help-block.error, .errorlist li, [class*="error-message" i], '
+      + '[class*="error_message" i], [class*="field-error" i], [class*="validation-error" i], [aria-live="assertive"]';
+  const BROWSER_INVALID_FIELD_SELECTOR = 'input:invalid, select:invalid, textarea:invalid, [aria-invalid="true"], .is-invalid, '
+      + '.ng-invalid:not(form):not(fieldset):not([formgroupname]):not([formarrayname]):not([ngmodelgroup])';
+  const BROWSER_MAX_VALIDATION_ITEMS = 20;
+  const BROWSER_ERROR_TEXT_LIMIT = 300;
+
+  /** Why a submit click may have gone nowhere: visible error messages, invalid fields and an unsolved captcha. */
+  function browserCollectFormErrors() {
+    const seenTexts = new Set();
+    const validationErrors = [];
+    for (const el of safeQueryAll(BROWSER_ERROR_MESSAGE_SELECTOR)) {
+      if (validationErrors.length >= BROWSER_MAX_VALIDATION_ITEMS) break;
+      // Innermost message only: a wrapper matching too would repeat its children's text.
+      if (!agentElementVisible(el) || el.querySelector(BROWSER_ERROR_MESSAGE_SELECTOR)) continue;
+      const text = browserCleanText(el.innerText, BROWSER_ERROR_TEXT_LIMIT);
+      if (!text || seenTexts.has(text)) continue;
+      seenTexts.add(text);
+      validationErrors.push({ text, selector: computeXPath(el) });
+    }
+    const invalidFields = safeQueryAll(BROWSER_INVALID_FIELD_SELECTOR).slice(0, BROWSER_MAX_VALIDATION_ITEMS).map((el) => ({
+      selector: computeXPath(el),
+      tag: el.tagName.toLowerCase(),
+      domId: el.id || undefined,
+      name: el.getAttribute('name') || undefined,
+      label: browserFieldLabel(el),
+      visible: !browserIsVisuallyHidden(el),
+      validationMessage: el.validationMessage || undefined
+    }));
+    const captcha = getCaptchaState();
+    return {
+      validationErrors,
+      invalidFields,
+      ...(captcha.present && !captcha.solved ? { unsolvedCaptcha: captcha.vendors.filter((v) => !v.solved).map((v) => v.name) } : {})
+    };
+  }
+
+  function browserReadPage({ mode = BROWSER_READ_MODES.TEXT, selector, maxLength = BROWSER_DEFAULT_MAX_LENGTH, includeHiddenFields = false }) {
     const root = selector ? resolveBrowserSelector(selector) : document.body;
     if (!root) throw new Error(`selector matched nothing: ${selector}`);
     const result = { url: location.href, title: document.title, mode };
@@ -1651,7 +2082,7 @@
       result.truncated = text.length > maxLength;
     }
     if (mode === BROWSER_READ_MODES.INTERACTIVE || mode === BROWSER_READ_MODES.FULL) {
-      result.elements = readAgentPage(root).elements;
+      result.elements = readAgentPage(root, { describeFields: true, includeHiddenFields }).elements;
     }
     if (mode === BROWSER_READ_MODES.TABLES || mode === BROWSER_READ_MODES.FULL) {
       result.tables = extractBrowserTables(root);
@@ -1659,7 +2090,42 @@
     const overlay = detectBlockingOverlay();
     result.hasBlockingOverlay = !!overlay;
     if (overlay) result.blockingOverlay = overlay;
+    const diagnostics = readPageDiagnostics(false);
+    if (diagnostics?.errors.length) result.lastErrors = diagnostics.errors;
+    if (diagnostics?.cspViolations.length) result.cspViolations = diagnostics.cspViolations;
     return result;
+  }
+
+  const PAGE_DIAGNOSTICS_REQUEST_EVENT = 'jobsearcher:page-diagnostics-request';
+  const PAGE_DIAGNOSTICS_RESPONSE_EVENT = 'jobsearcher:page-diagnostics-response';
+  const PAGE_DIAGNOSTICS_CLEAR_REQUEST = 'clear';
+
+  /**
+   * Synchronous round trip to page-diagnostics.js's MAIN-world ring buffers ({errors, cspViolations}).
+   * Null when the recorder isn't on this page — e.g. a tab opened before the extension was reloaded.
+   */
+  function readPageDiagnostics(clear) {
+    let snapshot = null;
+    const onResponse = (e) => { snapshot = e.detail; };
+    document.addEventListener(PAGE_DIAGNOSTICS_RESPONSE_EVENT, onResponse);
+    try {
+      document.dispatchEvent(new CustomEvent(PAGE_DIAGNOSTICS_REQUEST_EVENT,
+        { detail: clear ? PAGE_DIAGNOSTICS_CLEAR_REQUEST : '' }));
+    } finally {
+      document.removeEventListener(PAGE_DIAGNOSTICS_RESPONSE_EVENT, onResponse);
+    }
+    return typeof snapshot === 'string' ? JSON.parse(snapshot) : null;
+  }
+
+  function browserGetConsoleErrors({ clear = false }) {
+    const diagnostics = readPageDiagnostics(clear);
+    return {
+      url: location.href,
+      recorderActive: !!diagnostics,
+      errors: diagnostics?.errors ?? [],
+      cspViolations: diagnostics?.cspViolations ?? [],
+      cleared: !!diagnostics && clear
+    };
   }
 
   /** Resolves the target, then (unless disabled or the target sits in the banner) clears a cookie banner and re-resolves if that re-rendered it. */
@@ -1670,11 +2136,47 @@
     return { el, bannerDismissed };
   }
 
+  const BROWSER_MAX_REPORTED_MATCHES = 5;
+
+  /** When `text` alone picked the element and several visible controls matched it, say so and list their selectors so the caller can pin one. */
+  function describeAmbiguousTextMatch({ text, targetId, selector }, el) {
+    if (!text || targetId || selector) return {};
+    const matches = browserTextMatches(text);
+    if (matches.length < 2 || !matches.includes(el)) return {};
+    return {
+      ambiguous: true,
+      matchCount: matches.length,
+      matches: matches.slice(0, BROWSER_MAX_REPORTED_MATCHES).map((m) => uniqueBrowserSelector(m))
+    };
+  }
+
   async function browserClick(msg) {
     const { el, bannerDismissed } = await findBrowserTargetClearingBanner(msg);
     el.scrollIntoView({ block: 'center' });
+    // Read before the click: a submit may detach the element or unload the page.
+    const result = { ok: true, selector: computeXPath(el), text: agentElementLabel(el), bannerDismissed, submitLike: isSubmitControl(el),
+      ...describeAmbiguousTextMatch(msg, el) };
+    if (msg.deferClick) {
+      // browser-bridge.js clicks at this point through CDP: real input events are a trusted gesture, so window.open() isn't popup-blocked.
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        return { ...result, clickPoint: { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) } };
+      }
+    }
     el.click();
-    return { ok: true, selector: computeXPath(el), text: agentElementLabel(el), bannerDismissed };
+    return result;
+  }
+
+  const BROWSER_SUBMIT_CONTROL_SELECTOR = 'button, input[type="submit"], input[type="image"]';
+  const BROWSER_SUBMIT_TYPE = 'submit';
+
+  /** True for a control whose click submits a form; browser-bridge.js then reports the URL change or the validation errors. */
+  function isSubmitControl(el) {
+    const control = el.closest(BROWSER_SUBMIT_CONTROL_SELECTOR);
+    if (!control) return false;
+    if (control instanceof HTMLInputElement) return true;
+    // <button> defaults to type=submit, which only means something inside a form.
+    return control.type === BROWSER_SUBMIT_TYPE && (control.getAttribute('type') === BROWSER_SUBMIT_TYPE || !!control.form);
   }
 
   /**
@@ -1691,38 +2193,142 @@
     if (el._valueTracker) el._valueTracker.setValue(previous);
   }
 
-  function fireBrowserInputEvents(el) {
+  function fireBrowserInput(el) {
     el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function fireBrowserCommit(el) {
     el.dispatchEvent(new Event('change', { bubbles: true }));
     el.dispatchEvent(new Event('blur', { bubbles: true }));
     el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
   }
 
-  async function browserType(msg) {
-    const { el, bannerDismissed } = await findBrowserTargetClearingBanner(msg);
-    return { ...typeIntoElement(el, msg.value ?? '', msg.clearFirst !== false), bannerDismissed };
+  function fireBrowserInputEvents(el) {
+    fireBrowserInput(el);
+    fireBrowserCommit(el);
   }
 
-  /** focus → React-safe value set (or insertText for contenteditable) → input/change/blur. */
+  async function browserType(msg) {
+    const { el, bannerDismissed } = await findBrowserTargetClearingBanner(msg);
+    return { ...(await typeIntoField(el, { ...msg, clearFirst: msg.clearFirst !== false })), bannerDismissed };
+  }
+
+  // Key reported for a whole-value paste: handlers that only care "a key was pressed" still run.
+  const BROWSER_UNIDENTIFIED_KEY = 'Unidentified';
+  const BROWSER_TYPE_CHAR_DELAY_MS = 40;
+  const BROWSER_AUTOCOMPLETE_SETTLE_MS = 150;
+  const BROWSER_AUTOCOMPLETE_OPTION_SELECTOR = `${BROWSER_OPTION_SELECTOR}, .pac-item, .dropdown-item, `
+      + '[class*="autocomplete" i] li, [class*="suggestion" i] li, [class*="typeahead" i] button, [role="listbox"] > *';
+  const BROWSER_AUTOCOMPLETE_MAX_REPORTED_OPTIONS = 10;
+  // Google Places and several typeahead libraries pick on mousedown, not click.
+  const BROWSER_PRESS_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup'];
+
+  function assertBrowserTypable(el) {
+    if (el.isContentEditable) return;
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) {
+      throw new Error(`element is not editable: <${el.tagName.toLowerCase()}>`);
+    }
+    if (el.type === BROWSER_INPUT_TYPES.FILE) throw new Error('use browser_upload_file for file inputs');
+  }
+
+  const browserTypedValue = (el) => (el.isContentEditable ? el.innerText : el.value);
+
+  function selectBrowserEditableContents(el, collapseToEnd) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    if (collapseToEnd) range.collapse(false);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  /** focus → keydown → React-safe value set (or insertText for contenteditable) → input → keyup → change/blur. */
   function typeIntoElement(el, value, clearFirst) {
+    assertBrowserTypable(el);
+    el.scrollIntoView({ block: 'center' });
+    el.focus();
+    dispatchBrowserKey(el, 'keydown', BROWSER_UNIDENTIFIED_KEY);
+    if (el.isContentEditable) {
+      selectBrowserEditableContents(el, !clearFirst);
+      document.execCommand('insertText', false, value);
+    } else {
+      setNativeValue(el, clearFirst ? value : el.value + value);
+    }
+    fireBrowserInput(el);
+    dispatchBrowserKey(el, 'keyup', BROWSER_UNIDENTIFIED_KEY);
+    fireBrowserCommit(el);
+    return { ok: true, selector: computeXPath(el), value: browserTypedValue(el) };
+  }
+
+  /** Real-keyboard emulation for autocompletes: one keydown/keypress/input/keyup per character, focus kept (no blur). */
+  async function typeCharByChar(el, value, clearFirst) {
+    assertBrowserTypable(el);
     el.scrollIntoView({ block: 'center' });
     el.focus();
     if (el.isContentEditable) {
-      const sel = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      if (!clearFirst) range.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      document.execCommand('insertText', false, value);
-    } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-      if (el instanceof HTMLInputElement && el.type === 'file') throw new Error('use browser_upload_file for file inputs');
-      setNativeValue(el, clearFirst ? value : el.value + value);
-    } else {
-      throw new Error(`element is not editable: <${el.tagName.toLowerCase()}>`);
+      selectBrowserEditableContents(el, !clearFirst);
+      if (clearFirst) document.execCommand('delete');
+    } else if (clearFirst) {
+      setNativeValue(el, '');
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
     }
-    fireBrowserInputEvents(el);
-    return { ok: true, selector: computeXPath(el), value: el.isContentEditable ? el.innerText : el.value };
+    for (const ch of value) {
+      dispatchBrowserKey(el, 'keydown', ch);
+      dispatchBrowserKey(el, 'keypress', ch);
+      if (el.isContentEditable) {
+        document.execCommand('insertText', false, ch);
+      } else {
+        setNativeValue(el, el.value + ch);
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: ch, inputType: 'insertText' }));
+      }
+      dispatchBrowserKey(el, 'keyup', ch);
+      await browserSleep(BROWSER_TYPE_CHAR_DELAY_MS);
+    }
+  }
+
+  /** Waits for a visible dropdown option whose text equals (else most tightly contains) `text`, then presses it like a mouse would. */
+  async function clickAutocompleteOption(text) {
+    const wanted = browserNormalize(text);
+    const optionText = (o) => browserNormalize(o.innerText || o.textContent);
+    const deadline = Date.now() + BROWSER_FIND_TIMEOUT_MS;
+    let visible = [];
+    do {
+      visible = safeQueryAll(BROWSER_AUTOCOMPLETE_OPTION_SELECTOR).filter(agentElementVisible);
+      const option = visible.find((o) => optionText(o) === wanted)
+          || visible.filter((o) => optionText(o).includes(wanted)).sort((a, b) => optionText(a).length - optionText(b).length)[0];
+      if (option) {
+        const label = agentElementLabel(option);
+        option.scrollIntoView({ block: 'nearest' });
+        BROWSER_PRESS_EVENTS.forEach((type) => option.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window })));
+        option.click();
+        return label;
+      }
+      await browserSleep(BROWSER_POLL_MS);
+    } while (Date.now() < deadline);
+    const offered = visible.slice(0, BROWSER_AUTOCOMPLETE_MAX_REPORTED_OPTIONS).map((o) => agentElementLabel(o));
+    throw new Error(`value typed, but no visible autocomplete option matching "${text}" appeared; visible options: ${JSON.stringify(offered)}`);
+  }
+
+  /**
+   * Plain fields get the one-shot typeIntoElement. typeSlowly types per character and leaves the field
+   * focused so its dropdown stays open; clickOptionText (implies typeSlowly) then picks the option and blurs.
+   */
+  async function typeIntoField(el, { value, clearFirst = true, typeSlowly = false, clickOptionText }) {
+    const text = String(value ?? '');
+    if (!typeSlowly && !clickOptionText) return typeIntoElement(el, text, clearFirst);
+    await typeCharByChar(el, text, clearFirst);
+    const selector = computeXPath(el);
+    if (!clickOptionText) {
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true, selector, value: browserTypedValue(el), typedSlowly: true };
+    }
+    const optionClicked = await clickAutocompleteOption(clickOptionText);
+    await browserSleep(BROWSER_AUTOCOMPLETE_SETTLE_MS);
+    if (el.isConnected) {
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
+      el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    }
+    return { ok: true, selector, value: el.isConnected ? browserTypedValue(el) : text, typedSlowly: true, optionClicked };
   }
 
   function browserOptionMatches(option, value, label) {
@@ -1733,9 +2339,61 @@
       || value != null && optionLabel === browserNormalize(value);
   }
 
+  // TomSelect: hidden <select id=X> + wrapper .ts-wrapper holding input#X-ts-control; options render in #X-ts-dropdown.
+  const TOMSELECT_WRAPPER_SELECTOR = '.ts-wrapper';
+  const TOMSELECT_CONTROL_SUFFIX = '-ts-control';
+  const TOMSELECT_DROPDOWN_SUFFIX = '-ts-dropdown';
+  const TOMSELECT_OPTION_SELECTOR = '.option, .create';
+  const TOMSELECT_CREATE_CLASS = 'create';
+  const TOMSELECT_WAIT_MS = 3000;
+
+  /** The TomSelect search input behind `el` (the hidden <select>, the control input, or anything inside the wrapper), or null. */
+  function findTomSelectControl(el) {
+    const wrapper = el.closest?.(TOMSELECT_WRAPPER_SELECTOR);
+    if (wrapper) return wrapper.querySelector(`input[id$="${TOMSELECT_CONTROL_SUFFIX}"]`) || wrapper.querySelector('.ts-control input');
+    if (el instanceof HTMLSelectElement && el.id) return document.getElementById(`${el.id}${TOMSELECT_CONTROL_SUFFIX}`);
+    return null;
+  }
+
+  function tomSelectDropdown(control) {
+    const baseId = control.id.endsWith(TOMSELECT_CONTROL_SUFFIX) ? control.id.slice(0, -TOMSELECT_CONTROL_SUFFIX.length) : '';
+    return (baseId && document.getElementById(`${baseId}${TOMSELECT_DROPDOWN_SUFFIX}`))
+        || control.closest(TOMSELECT_WRAPPER_SELECTOR)?.querySelector('.ts-dropdown') || null;
+  }
+
+  /** Types `wanted` into the control, waits for the dropdown, then clicks the exact (else containing) .option, else the creatable row. */
+  async function selectTomSelectOption(control, { value, label }) {
+    const wanted = label ?? value;
+    const normalized = browserNormalize(wanted);
+    control.closest(TOMSELECT_WRAPPER_SELECTOR)?.querySelector('.ts-control')?.click();
+    await typeCharByChar(control, String(wanted), true);
+    const deadline = Date.now() + TOMSELECT_WAIT_MS;
+    let rows = [];
+    do {
+      await browserSleep(BROWSER_POLL_MS);
+      const dropdown = tomSelectDropdown(control);
+      rows = dropdown ? Array.from(dropdown.querySelectorAll(TOMSELECT_OPTION_SELECTOR)).filter(agentElementVisible) : [];
+      const text = (o) => browserNormalize(o.innerText || o.textContent);
+      const existing = rows.filter((o) => !o.classList.contains(TOMSELECT_CREATE_CLASS));
+      const row = existing.find((o) => text(o) === normalized || o.getAttribute('data-value') === String(value ?? ''))
+          || existing.find((o) => text(o).includes(normalized))
+          || rows.find((o) => o.classList.contains(TOMSELECT_CREATE_CLASS));
+      if (row) {
+        const picked = agentElementLabel(row);
+        BROWSER_PRESS_EVENTS.forEach((type) => row.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window })));
+        row.click();
+        return { ok: true, tomSelect: true, label: picked, created: row.classList.contains(TOMSELECT_CREATE_CLASS) };
+      }
+    } while (Date.now() < deadline);
+    const offered = rows.slice(0, BROWSER_AUTOCOMPLETE_MAX_REPORTED_OPTIONS).map((o) => agentElementLabel(o));
+    throw new Error(`TomSelect dropdown showed no option matching "${wanted}"; visible rows: ${JSON.stringify(offered)}`);
+  }
+
   /** Native <select>: set + events. Anything else is treated as a custom dropdown: open it, then click the matching overlay option (overlays usually render under <body>, so the whole document is searched). */
   async function browserSelect({ targetId, selector, value, label }) {
     const el = await findBrowserTarget({ targetId, selector });
+    const tomSelectControl = findTomSelectControl(el);
+    if (tomSelectControl) return selectTomSelectOption(tomSelectControl, { value, label });
     if (el instanceof HTMLSelectElement) {
       const option = Array.from(el.options).find((o) => browserOptionMatches(o, value, label));
       if (!option) throw new Error(`no option matching ${label ?? value}`);
@@ -1762,10 +2420,101 @@
   async function browserUploadFile({ selector, base64, filename, mime }) {
     const deadline = Date.now() + BROWSER_FIND_TIMEOUT_MS;
     do {
-      if (insertFile(selector, base64, filename, mime)) return { ok: true, filename };
+      const selectorMatched = !!fileInputAt(resolveXPathOrCss(selector));
+      const input = attachFile(selector, base64, filename, mime);
+      if (input) {
+        const candidates = deepFindFileInputs(document).length;
+        return {
+          ok: input.files.length > 0,
+          filename,
+          // false: the selector found nothing (or no file input) and the page-wide fallback chose this input.
+          selectorMatched,
+          input: describeFileInput(input),
+          candidates,
+          // true: more than one input was eligible, so check `input` is the intended one (e.g. resume vs cover letter).
+          ambiguous: candidates > 1
+        };
+      }
       await browserSleep(BROWSER_POLL_MS);
     } while (Date.now() < deadline);
-    throw new Error('file input not found at selector, or not a file input');
+    throw new Error(`no file input found for selector ${selector} in the top frame after ${BROWSER_FIND_TIMEOUT_MS}ms `
+        + `(iframes on page: ${document.querySelectorAll('iframe').length}; a form embedded in an iframe is not reachable)`);
+  }
+
+  // CDP upload (cdp-file-uploader.js): this side only picks and tags the target, the debugger attaches the
+  // real file. The attribute must match cdp-file-uploader.js's UPLOAD_TARGET_ATTR.
+  const UPLOAD_TARGET_ATTR = 'data-job-searcher-upload-target';
+  const UPLOAD_TARGET_KIND = { INPUT: 'input', DROPZONE: 'dropzone' };
+
+  const uploadTargetSelector = (token) => `[${UPLOAD_TARGET_ATTR}="${CSS.escape(token)}"]`;
+  // ATS forms (React dropzones, Greenhouse, Workday) consume the file in their change handler and then reset
+  // input.value, so reading input.files after the attach falsely reports "nothing attached". A window-level
+  // capturing listener runs before any page handler and records what the change event actually delivered.
+  const UPLOAD_CHANGE_EVENTS = ['input', 'change'];
+  const uploadCaptures = new Map();
+
+  function watchUploadTarget(token, el) {
+    const capture = { changeFired: false, file: null, stop: null };
+    const listener = (event) => {
+      if (event.target !== el) return;
+      capture.changeFired = true;
+      const file = el.files?.[0];
+      if (file) capture.file = { name: file.name, size: file.size, type: file.type };
+    };
+    UPLOAD_CHANGE_EVENTS.forEach((type) => window.addEventListener(type, listener, true));
+    capture.stop = () => UPLOAD_CHANGE_EVENTS.forEach((type) => window.removeEventListener(type, listener, true));
+    uploadCaptures.get(token)?.stop();
+    uploadCaptures.set(token, capture);
+  }
+
+  /** The selector's file input (or page-wide fallback); only when there is none, the element the selector names is used as a dropzone. */
+  async function browserPrepareUpload({ selector, token }) {
+    const deadline = Date.now() + BROWSER_FIND_TIMEOUT_MS;
+    do {
+      const target = resolveXPathOrCss(selector);
+      const input = findFileInput(target);
+      const el = input || (target instanceof Element ? target : null);
+      if (el) {
+        el.setAttribute(UPLOAD_TARGET_ATTR, token);
+        if (input) watchUploadTarget(token, input);
+        const candidates = deepFindFileInputs(document).length;
+        return {
+          kind: input ? UPLOAD_TARGET_KIND.INPUT : UPLOAD_TARGET_KIND.DROPZONE,
+          selectorMatched: input ? !!fileInputAt(target) : true,
+          input: input ? describeFileInput(input) : null,
+          candidates,
+          ambiguous: !!input && candidates > 1
+        };
+      }
+      await browserSleep(BROWSER_POLL_MS);
+    } while (Date.now() < deadline);
+    throw new Error(`no file input or dropzone found for selector ${selector} in the top frame after ${BROWSER_FIND_TIMEOUT_MS}ms `
+        + `(iframes on page: ${document.querySelectorAll('iframe').length}; a form embedded in an iframe is not reachable)`);
+  }
+
+  function browserVerifyUpload({ token }) {
+    const el = deepFind(document, uploadTargetSelector(token));
+    const input = el && fileInputAt(el);
+    const current = input?.files?.[0];
+    const capture = uploadCaptures.get(token);
+    const file = current || capture?.file;
+    return {
+      found: !!el,
+      input: input ? describeFileInput(input) : null,
+      attachedSize: file ? file.size : null,
+      attachedName: file ? file.name : null,
+      attachedType: file ? file.type : null,
+      changeFired: !!capture?.changeFired,
+      // The page consumed the file and reset the input — an attach, not a failure.
+      consumedByPage: !current && !!capture?.file
+    };
+  }
+
+  function browserReleaseUpload({ token }) {
+    uploadCaptures.get(token)?.stop();
+    uploadCaptures.delete(token);
+    deepFind(document, uploadTargetSelector(token))?.removeAttribute(UPLOAD_TARGET_ATTR);
+    return { ok: true };
   }
 
   const BROWSER_SCROLL_DIRECTIONS = { UP: 'up', DOWN: 'down', TOP: 'top', BOTTOM: 'bottom' };
@@ -1852,6 +2601,11 @@
 
   async function browserHover({ targetId, selector }) {
     const el = await findBrowserTarget({ targetId, selector });
+    dispatchHoverEvents(el);
+    return { ok: true, selector: computeXPath(el), text: agentElementLabel(el) };
+  }
+
+  function dispatchHoverEvents(el) {
     el.scrollIntoView({ block: 'center' });
     const rect = el.getBoundingClientRect();
     const init = { bubbles: true, cancelable: true, composed: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
@@ -1861,7 +2615,6 @@
     el.dispatchEvent(new MouseEvent('mouseenter', { ...init, bubbles: false }));
     el.dispatchEvent(new PointerEvent('pointermove', init));
     el.dispatchEvent(new MouseEvent('mousemove', init));
-    return { ok: true, selector: computeXPath(el), text: agentElementLabel(el) };
   }
 
   /** Only primitives are returned for the live property, so a DOM object/function never reaches the JSON response. */
@@ -1979,7 +2732,7 @@
   const BROWSER_TRUE_STRINGS = new Set(['true', '1', 'yes', 'on', 'checked']);
 
   const BROWSER_FORM_FIELD_FILLERS = {
-    [BROWSER_FORM_FIELD_TYPES.TEXT]: async (field) => typeIntoElement(await findBrowserTarget(field), String(field.value ?? ''), true),
+    [BROWSER_FORM_FIELD_TYPES.TEXT]: async (field) => typeIntoField(await findBrowserTarget(field), field),
     [BROWSER_FORM_FIELD_TYPES.CHECKBOX]: (field) => browserCheck({ ...field,
       checked: typeof field.value === 'boolean' ? field.value : BROWSER_TRUE_STRINGS.has(browserNormalize(field.value)) }),
     [BROWSER_FORM_FIELD_TYPES.SELECT]: (field) => browserSelect({ ...field, value: String(field.value ?? ''), label: String(field.value ?? '') })
@@ -2009,6 +2762,9 @@
     BROWSER_TYPE: browserType,
     BROWSER_SELECT: browserSelect,
     BROWSER_UPLOAD_FILE: browserUploadFile,
+    BROWSER_PREPARE_UPLOAD: browserPrepareUpload,
+    BROWSER_VERIFY_UPLOAD: browserVerifyUpload,
+    BROWSER_RELEASE_UPLOAD: browserReleaseUpload,
     BROWSER_SCROLL: browserScroll,
     BROWSER_PRESS_KEY: browserPressKey,
     BROWSER_HOVER: browserHover,
@@ -2016,6 +2772,8 @@
     BROWSER_CHECK: browserCheck,
     BROWSER_DISMISS_COOKIE_BANNER: dismissCookieBanner,
     BROWSER_FILL_FORM: browserFillForm,
+    BROWSER_GET_CONSOLE_ERRORS: browserGetConsoleErrors,
+    BROWSER_COLLECT_FORM_ERRORS: browserCollectFormErrors,
     BROWSER_ELEMENT_EXISTS: ({ selector }) => ({ exists: !!resolveBrowserSelector(selector) })
   };
 
@@ -2437,6 +3195,237 @@
     return `rootsCount=${roots.size} urnHolders=${document.querySelectorAll('[data-urn*="activity"]').length} activityLinks=${document.querySelectorAll('a[href*="activity"]').length} `
       + `profileLinks=${document.querySelectorAll('a[href*="/in/"]').length} comments=${document.querySelectorAll(LN_POST_COMMENT_SELECTOR).length} `
       + `bodyLen=${(document.body.innerText || '').length} url=${location.pathname}`;
+  }
+
+  // ---- LinkedIn people search / profile contact info / connection request (MCP tools linkedin_search_people,
+  // linkedin_get_profile_contact_info, linkedin_send_connection_request). Same approach as the post scraper: stable
+  // anchors (profile links, aria-labels, roles) plus text heuristics, since LinkedIn's class names are obfuscated.
+  const LN_PEOPLE_WAIT_MS = 12000;
+  const LN_PEOPLE_POLL_MS = 400;
+  const LN_PEOPLE_SCROLL_DELAY_MS = 900;
+  const LN_PEOPLE_SCROLL_MAX_STEPS = 12;
+  const LN_PEOPLE_DEFAULT_LIMIT = 10;
+  const LN_PEOPLE_DEGREE_RE = /(?:^|[\s·•])(1st|2nd|3rd\+?|1\.|2\.|3\.\+?)(?=$|[\s·•])/i;
+  const LN_PEOPLE_NOISE_LINE_RE = /^(connect|message|follow|pending|view profile|nawiąż kontakt|wiadomość|obserwuj|•|·|\d+(st|nd|rd)\+?)$/i;
+  const LN_PEOPLE_SLUG_RE = /\/in\/([^/?#]+)/;
+  const LN_PROFILE_MODAL_SELECTOR = '[role="dialog"], .artdeco-modal';
+  const LN_PROFILE_MODAL_WAIT_MS = 8000;
+  const LN_PROFILE_ACTION_WAIT_MS = 5000;
+  const LN_PROFILE_SETTLE_MS = 1200;
+  const LN_CONNECT_NOTE_MAX_CHARS = 300;
+  const LN_PROFILE_CONTACT_LINK_SELECTOR = 'a[href*="overlay/contact-info"], a[id*="top-card-text-details-contact-info"]';
+  const LN_CONNECT_LABEL_RE = /^(connect|nawiąż kontakt|dodaj do sieci)$/i;
+  const LN_MESSAGE_LABEL_RE = /^(message|wiadomość)$/i;
+  const LN_PENDING_LABEL_RE = /^(pending|oczekuje|withdraw|wycofaj)/i;
+  const LN_ADD_NOTE_RE = /add a note|dodaj notatkę/i;
+  const LN_SEND_NOTE_RE = /^(send|wyślij)$/i;
+  const LN_SEND_NO_NOTE_RE = /send without a note|wyślij bez notatki/i;
+  const LN_MORE_ACTIONS_RE = /^(more|więcej)$|more actions|więcej działań/i;
+  const LN_INMAIL_RE = /inmail/i;
+  const LN_EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+  const LN_PHONE_RE = /\+?\d[\d\s().-]{6,}\d/;
+  const LN_AVAILABILITY_FIRST = '1st connection';
+  const LN_AVAILABILITY_OPEN = 'Open Profile';
+  const LN_AVAILABILITY_INMAIL = 'InMail required';
+  const LN_AVAILABILITY_UNKNOWN = 'unknown';
+
+  function lnPeopleLines(el) {
+    return (el.innerText || '').split('\n').map((l) => lnJobDedupeDoubled(l)).filter(Boolean);
+  }
+
+  /** One result card per distinct /in/<slug> profile link; the card root is the link's closest list item. */
+  function lnPeopleContainers() {
+    const found = new Map();
+    for (const a of document.querySelectorAll('main a[href*="/in/"]')) {
+      const m = a.href.match(LN_PEOPLE_SLUG_RE);
+      if (!m || found.has(m[1])) continue;
+      const root = a.closest('li') || a.closest('[data-view-name], [role="listitem"], .entity-result');
+      if (root && lnPeopleLines(root).length > 1) found.set(m[1], { root, link: a });
+    }
+    return found;
+  }
+
+  function lnPeopleParse(root, link) {
+    const lines = lnPeopleLines(root);
+    const name = lnJobDedupeDoubled((link.querySelector('span[aria-hidden="true"]') || link).textContent.split('\n')[0]) || lines[0] || '';
+    let degree = null;
+    const rest = [];
+    for (const line of lines) {
+      if (line === name) continue;
+      const d = line.match(LN_PEOPLE_DEGREE_RE);
+      if (d && line.length <= 12) { degree = degree || d[1].replace('.', ''); continue; }
+      if (LN_PEOPLE_NOISE_LINE_RE.test(line)) continue;
+      rest.push(line.replace(/^[•·]\s*/, ''));
+    }
+    return {
+      name, headline: rest[0] || '', location: rest[1] || '',
+      profileUrl: lnJobStripQuery(link.href), connectionDegree: degree
+    };
+  }
+
+  async function scrapeLinkedInPeopleSearch(maxResults) {
+    const limit = Math.max(1, maxResults || LN_PEOPLE_DEFAULT_LIMIT);
+    const waitUntil = Date.now() + LN_PEOPLE_WAIT_MS;
+    while (lnPeopleContainers().size === 0 && Date.now() < waitUntil) await lnJobSleep(LN_PEOPLE_POLL_MS);
+    const people = new Map();
+    for (let step = 0; step < LN_PEOPLE_SCROLL_MAX_STEPS && people.size < limit; step++) {
+      for (const [slug, { root, link }] of lnPeopleContainers()) {
+        if (people.has(slug)) continue;
+        const person = lnPeopleParse(root, link);
+        if (person.name && !/^linkedin member$/i.test(person.name)) people.set(slug, person);
+        if (people.size >= limit) break;
+      }
+      window.scrollBy(0, Math.round(window.innerHeight * 0.9));
+      await lnJobSleep(LN_PEOPLE_SCROLL_DELAY_MS);
+    }
+    if (people.size === 0) return { people: [], error: `no people found (title: ${document.title})` };
+    return { people: Array.from(people.values()).slice(0, limit) };
+  }
+
+  function lnProfileTopCard() {
+    return document.querySelector('main section') || document.querySelector('main') || document.body;
+  }
+
+  /** Visible buttons/links inside the profile's top-card action row, keyed by trimmed label. */
+  function lnProfileActions() {
+    const scope = document.querySelector('main') || document.body;
+    return Array.from(scope.querySelectorAll('button, a[role="button"], a[href*="/preload/custom-invite"], [role="menuitem"]'))
+      .filter((el) => el.offsetParent !== null)
+      .map((el) => ({ el, label: lnJobClean(el.getAttribute('aria-label') || el.innerText || el.textContent) }));
+  }
+
+  /** Aria-labels read "Invite <name> to connect", so match a prefix as well as the bare "Connect" label. */
+  function lnFindConnectAction() {
+    return lnProfileActions().find(({ el, label }) => LN_CONNECT_LABEL_RE.test(label)
+      || /^invite .+ to connect$/i.test(label) || /\/preload\/custom-invite/.test(el.getAttribute('href') || ''));
+  }
+
+  function lnFindMessageAction() {
+    return lnProfileActions().find(({ label }) => LN_MESSAGE_LABEL_RE.test(label) || /^message\b/i.test(label));
+  }
+
+  /** Clicks the top-card "More" overflow so Connect hidden inside it becomes findable. */
+  async function lnOpenMoreActions() {
+    const more = lnProfileActions().find(({ label }) => LN_MORE_ACTIONS_RE.test(label));
+    if (!more) return false;
+    more.el.click();
+    await lnJobSleep(LN_PROFILE_SETTLE_MS);
+    return true;
+  }
+
+  async function lnWaitFor(predicate, timeoutMs) {
+    const until = Date.now() + timeoutMs;
+    while (Date.now() < until) {
+      const value = predicate();
+      if (value) return value;
+      await lnJobSleep(LN_PEOPLE_POLL_MS);
+    }
+    return null;
+  }
+
+  function lnProfileDegree() {
+    const m = (lnProfileTopCard().innerText || '').match(/[·•]\s*(1st|2nd|3rd\+?)\b/i);
+    return m ? m[1] : null;
+  }
+
+  /** Heuristic: 1st degree = direct message; a Message button on a non-1st profile = Open Profile; otherwise InMail. */
+  function lnProfileAvailability(degree) {
+    if (degree && /^1st/i.test(degree)) return LN_AVAILABILITY_FIRST;
+    const message = lnFindMessageAction();
+    if (message) return LN_INMAIL_RE.test(message.label) || /premium/i.test(message.el.innerText || '') ? LN_AVAILABILITY_INMAIL : LN_AVAILABILITY_OPEN;
+    return degree ? LN_AVAILABILITY_INMAIL : LN_AVAILABILITY_UNKNOWN;
+  }
+
+  function lnCloseModal() {
+    const dismiss = document.querySelector(`${LN_PROFILE_MODAL_SELECTOR} button[aria-label*="ismiss" i], ${LN_PROFILE_MODAL_SELECTOR} button[aria-label*="amknij" i]`);
+    if (dismiss) dismiss.click();
+  }
+
+  function lnParseContactModal(modal) {
+    const emails = new Set();
+    const phones = new Set();
+    const websites = new Set();
+    for (const a of modal.querySelectorAll('a[href]')) {
+      const href = a.getAttribute('href') || '';
+      if (href.startsWith('mailto:')) emails.add(decodeURIComponent(href.slice('mailto:'.length)).split('?')[0].trim());
+      else if (href.startsWith('tel:')) phones.add(href.slice('tel:'.length).trim());
+      else if (/^https?:\/\//i.test(href) && !/linkedin\.com\/(in|overlay)\//i.test(href) && !/linkedin\.com\/help/i.test(href)) websites.add(lnJobStripQuery(a.href));
+    }
+    // Phones are plain text next to a "Phone" heading, not links.
+    for (const section of modal.querySelectorAll('section, div.pv-contact-info__contact-type')) {
+      const heading = lnJobClean((section.querySelector('h3, .pv-contact-info__header') || {}).textContent || '');
+      if (!/phone|telefon/i.test(heading)) continue;
+      const m = (section.innerText || '').replace(heading, '').match(LN_PHONE_RE);
+      if (m) phones.add(lnJobClean(m[0]));
+    }
+    if (emails.size === 0) {
+      const m = (modal.innerText || '').match(LN_EMAIL_RE);
+      if (m) emails.add(m[0]);
+    }
+    return { emails: [...emails], phones: [...phones], websites: [...websites] };
+  }
+
+  async function scrapeLinkedInProfileContactInfo() {
+    await lnWaitFor(() => document.querySelector('main h1'), LN_PEOPLE_WAIT_MS);
+    await lnJobSleep(LN_PROFILE_SETTLE_MS);
+    const name = lnJobDedupeDoubled((document.querySelector('main h1') || {}).textContent || '');
+    if (!name) return { error: `profile did not load (title: ${document.title})` };
+    const degree = lnProfileDegree();
+    const availability = lnProfileAvailability(degree);
+    const contactLink = document.querySelector(LN_PROFILE_CONTACT_LINK_SELECTOR);
+    const base = { name, connectionDegree: degree, messageAvailability: availability, profileUrl: lnJobStripQuery(location.href) };
+    if (!contactLink) return { ...base, emails: [], phones: [], websites: [], note: 'no Contact info link on this profile' };
+    contactLink.click();
+    const modal = await lnWaitFor(() => document.querySelector(LN_PROFILE_MODAL_SELECTOR), LN_PROFILE_MODAL_WAIT_MS);
+    if (!modal) return { ...base, emails: [], phones: [], websites: [], note: 'Contact info modal did not open' };
+    await lnJobSleep(LN_PROFILE_SETTLE_MS);
+    const contact = lnParseContactModal(modal);
+    lnCloseModal();
+    return { ...base, ...contact };
+  }
+
+  async function lnClickModalButton(labelRe, timeoutMs) {
+    const button = await lnWaitFor(() => Array.from(document.querySelectorAll(`${LN_PROFILE_MODAL_SELECTOR} button`))
+      .find((b) => b.offsetParent !== null && !b.disabled && labelRe.test(lnJobClean(b.getAttribute('aria-label') || b.innerText))), timeoutMs);
+    if (!button) return false;
+    button.click();
+    return true;
+  }
+
+  async function sendLinkedInConnectionRequest(note) {
+    await lnWaitFor(() => document.querySelector('main h1'), LN_PEOPLE_WAIT_MS);
+    await lnJobSleep(LN_PROFILE_SETTLE_MS);
+    const trimmed = (note || '').trim();
+    if (trimmed.length > LN_CONNECT_NOTE_MAX_CHARS) return { error: `note exceeds ${LN_CONNECT_NOTE_MAX_CHARS} characters` };
+    const degree = lnProfileDegree();
+    if (degree && /^1st/i.test(degree)) return { sent: false, status: 'already_connected' };
+    if (lnProfileActions().some(({ label }) => LN_PENDING_LABEL_RE.test(label))) return { sent: false, status: 'already_pending' };
+
+    let connect = lnFindConnectAction();
+    if (!connect && await lnOpenMoreActions()) connect = lnFindConnectAction();
+    if (!connect) return { sent: false, status: 'connect_unavailable', error: 'no Connect action on this profile (Follow-only or restricted)' };
+    connect.el.click();
+
+    const dialog = await lnWaitFor(() => document.querySelector(LN_PROFILE_MODAL_SELECTOR), LN_PROFILE_ACTION_WAIT_MS);
+    if (!dialog) return { sent: false, status: 'dialog_missing', error: 'invite dialog did not open' };
+    await lnJobSleep(LN_PROFILE_SETTLE_MS);
+    if (trimmed) {
+      if (!await lnClickModalButton(LN_ADD_NOTE_RE, LN_PROFILE_ACTION_WAIT_MS)) return { sent: false, status: 'note_unavailable', error: 'Add a note button not found (note quota reached?)' };
+      const textarea = await lnWaitFor(() => document.querySelector(`${LN_PROFILE_MODAL_SELECTOR} textarea`), LN_PROFILE_ACTION_WAIT_MS);
+      if (!textarea) return { sent: false, status: 'note_unavailable', error: 'note textarea not found' };
+      textarea.focus();
+      setNativeValue(textarea, trimmed);
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      await lnJobSleep(LN_PROFILE_SETTLE_MS);
+      if (!await lnClickModalButton(LN_SEND_NOTE_RE, LN_PROFILE_ACTION_WAIT_MS)) return { sent: false, status: 'send_unavailable', error: 'Send button not found' };
+    } else if (!await lnClickModalButton(LN_SEND_NO_NOTE_RE, LN_PROFILE_ACTION_WAIT_MS)
+        && !await lnClickModalButton(LN_SEND_NOTE_RE, LN_PROFILE_ACTION_WAIT_MS)) {
+      return { sent: false, status: 'send_unavailable', error: 'Send button not found' };
+    }
+    await lnJobSleep(LN_PROFILE_SETTLE_MS);
+    const confirmed = lnProfileActions().some(({ label }) => LN_PENDING_LABEL_RE.test(label))
+      || !document.querySelector(LN_PROFILE_MODAL_SELECTOR);
+    return { sent: confirmed, status: confirmed ? 'sent' : 'unconfirmed', noteIncluded: !!trimmed };
   }
 
   async function scrapeLinkedInPostSearch(maxResults) {
@@ -2895,6 +3884,18 @@
       scrapeLinkedInPostSearch(msg.maxResults).then(sendResponse).catch((e) => sendResponse({ posts: [], error: e.message }));
       return true; // async - keep the message channel open for the sendResponse above
     }
+    if (msg.type === 'SCRAPE_LINKEDIN_PEOPLE_SEARCH') {
+      scrapeLinkedInPeopleSearch(msg.maxResults).then(sendResponse).catch((e) => sendResponse({ people: [], error: e.message }));
+      return true; // async - keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'SCRAPE_LINKEDIN_PROFILE_CONTACT') {
+      scrapeLinkedInProfileContactInfo().then(sendResponse).catch((e) => sendResponse({ error: e.message }));
+      return true; // async - keep the message channel open for the sendResponse above
+    }
+    if (msg.type === 'SEND_LINKEDIN_CONNECTION_REQUEST') {
+      sendLinkedInConnectionRequest(msg.note).then(sendResponse).catch((e) => sendResponse({ sent: false, error: e.message }));
+      return true; // async - keep the message channel open for the sendResponse above
+    }
     if (msg.type === 'SCRAPE_LINKEDIN_POST_DETAILS') {
       scrapeLinkedInPostDetails(msg.urn, msg.maxComments).then(sendResponse).catch((e) => sendResponse({ post: {}, error: e.message }));
       return true; // async - keep the message channel open for the sendResponse above
@@ -2938,6 +3939,10 @@
       sendResponse(debugFindLinkedInSendButton());
       return;
     }
+    if (msg.type === 'DEBUG_LINKEDIN_REPLY_CONTROLS') {
+      debugLinkedInReplyControls().then(sendResponse);
+      return true; // async — keep the message channel open for the sendResponse above
+    }
     if (msg.type === 'SCRAPE_FACEBOOK_POSTS') {
       if (!isFacebookPage()) { sendResponse({ posts: [], error: 'not a facebook.com page' }); return; }
       scrapeFacebookPosts(msg.maxAgeHours).then((posts) => sendResponse({ posts }));
@@ -2959,19 +3964,21 @@
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'INSERT_LINKEDIN_REPLY') {
-      prepareAndInsertLinkedInReply(msg.text).then(sendResponse);
+      prepareAndInsertLinkedInReply(msg.text, msg.replyTo).then(sendResponse);
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'INSERT_AND_SEND_LINKEDIN_REPLY') {
-      insertAndSendLinkedInReply(msg.text, msg.attachments).then(sendResponse);
+      insertAndSendLinkedInReply(msg.text, msg.attachments, msg.replyTo).then(sendResponse);
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'CHECK_LINKEDIN_MESSAGES') {
-      scrapeAllUnreadLinkedInConversations().then((conversations) => sendResponse({ conversations }));
+      // `includeUnanswered` is only ever set by the MCP LIST_UNREAD path; the periodic alarm omits it.
+      const filter = msg.includeUnanswered ? LINKEDIN_ROW_FILTER.UNREAD_OR_NEEDS_REPLY : LINKEDIN_ROW_FILTER.UNREAD;
+      scrapeLinkedInConversationsAcrossFolders(filter).then((conversations) => sendResponse({ conversations }));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'LIST_ALL_LINKEDIN_CONVERSATIONS') {
-      scrapeAllLinkedInConversations().then((conversations) => sendResponse({ conversations }));
+      scrapeLinkedInConversationsAcrossFolders(LINKEDIN_ROW_FILTER.ALL).then((conversations) => sendResponse({ conversations }));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'OPEN_LINKEDIN_CONVERSATION') {
@@ -2987,7 +3994,7 @@
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'SEND_LINKEDIN_REPLY') {
-      sendLinkedInReply(msg.text).then((res) => sendResponse(res));
+      sendLinkedInReply(msg.text, msg.replyTo).then((res) => sendResponse(res));
       return true; // async — keep the message channel open for the sendResponse above
     }
     if (msg.type === 'WAIT_LINKEDIN_COMPOSE_READY') {
@@ -3027,6 +4034,12 @@
     if (msg.type === 'APPLY_FLOW_CHECK_SUBMISSION') {
       sendResponse(checkApplySubmissionState());
       return;
+    }
+    if (msg.type === 'APPLY_FLOW_WAIT_CAPTCHA') {
+      waitForCaptchaResolved({ timeoutMs: msg.timeoutMs })
+        .then(sendResponse)
+        .catch((e) => sendResponse({ resolved: false, error: String(e && e.message || e) }));
+      return true; // async response
     }
     // Batched apply for the "Flow" auto-apply button (see background.js): background.js resolves
     // every mapped field's value server-side and hands over a plain op list — this content script

@@ -4,8 +4,9 @@ import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.repository.JobPostingRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
-import org.springframework.test.context.TestPropertySource;
+import com.jobsearcher.H2DataJpaTest;
+import com.jobsearcher.PersistedSkills;
+import com.jobsearcher.repository.SkillRepository;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -23,12 +24,21 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   2. 5 all match     — 5 records, all have "spring" in skills  → 5 returned
  *   3. 7 of 10 match   — 10 records, 7 with "spring", 3 without → 7 returned
  */
-@DataJpaTest
-@TestPropertySource(properties = "spring.jpa.properties.hibernate.globally_quoted_identifiers=true")
+@H2DataJpaTest
 class SkillsFilterSpecTest {
 
     @Autowired
     private JobPostingRepository repo;
+
+    @Autowired
+    private SkillRepository skillRepository;
+
+    private PersistedSkills persistedSkills;
+
+    @org.junit.jupiter.api.BeforeEach
+    void initSkills() {
+        persistedSkills = new PersistedSkills(skillRepository);
+    }
 
     private final VacancySpecService svc = new VacancySpecService();
 
@@ -38,7 +48,7 @@ class SkillsFilterSpecTest {
         j.setTitle("Developer");
         j.setCompany("TestCorp");
         j.setLocations(List.of("Remote"));
-        j.setSkills(skills);
+        j.setSkillEntities(persistedSkills.resolve(skills));
         j.setDiscoveredAt(LocalDateTime.now());
         return j;
     }

@@ -41,18 +41,23 @@ public class LinkedinJobMcpTools {
 
     private final LinkedinPostMcpTools postTools;
 
+    private final LinkedinPeopleMcpTools peopleTools;
+
     public LinkedinJobMcpTools(ChatControlBridgeService bridge, LinkedinJobIngestionService ingestion,
-                               LinkedinRateLimiter rateLimiter, LinkedinPostMcpTools postTools) {
+                               LinkedinRateLimiter rateLimiter, LinkedinPostMcpTools postTools,
+                               LinkedinPeopleMcpTools peopleTools) {
         this.bridge = bridge;
         this.ingestion = ingestion;
         this.rateLimiter = rateLimiter;
         this.postTools = postTools;
+        this.peopleTools = peopleTools;
     }
 
     /** Job tools plus the LinkedIn post tools, which share the same Chrome-bridge guard (see {@link LinkedinPostMcpTools}). */
     public List<McpServerFeatures.SyncToolSpecification> all() {
         List<McpServerFeatures.SyncToolSpecification> tools = new ArrayList<>(List.of(searchTool(), detailsTool(), importTool()));
         tools.addAll(postTools.all());
+        tools.addAll(peopleTools.all());
         return tools;
     }
 

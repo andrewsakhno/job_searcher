@@ -80,6 +80,7 @@ public class ExtensionMcpConfig {
     private static final long LINKEDIN_SWITCH_TIMEOUT_SECONDS = 100; // chat-control commands are picked up by the extension's 30s alarm poll, then may navigate a tab
     /** Not a real LinkedIn thread id — the {@code chat_control_commands.thread_id} column is {@code NOT NULL}, and these three tools dispatch commands that aren't scoped to one thread (a global mode switch, an inbox-wide scan). */
     private static final String GLOBAL_COMMAND_THREAD_ID = "GLOBAL";
+    private static final String INCLUDE_UNANSWERED_ARG = "includeUnanswered"; // MCP arg + LIST_UNREAD payload key, read by background.js
 
     @Bean
     public HttpServletStreamableServerTransportProvider mcpTransportProvider() {
@@ -118,6 +119,27 @@ public class ExtensionMcpConfig {
 
     private static final int DEFAULT_QUERY_MAX_ROWS = 100;
     private static final int HARD_QUERY_MAX_ROWS = 1000;
+    private static final boolean RESOURCES_SUBSCRIBE = false;
+    private static final boolean LIST_CHANGED_NOTIFICATIONS = false;
+
+    /**
+     * Capabilities shared by both transports. {@code resources} and {@code prompts} are declared (with no
+     * resources/prompts registered) on purpose: mcp-core 2.0.0 only registers the
+     * {@code resources/list}, {@code resources/templates/list} and {@code prompts/list} handlers when the
+     * matching capability is non-null, and for an unregistered method the Streamable HTTP session
+     * ({@code McpStreamableServerSession#responseStream}) sends the {@code -32601} error on the per-request
+     * SSE stream but never calls {@code transport.closeGracefully()} — so the HTTP response stays open
+     * until the client times out. Clients such as Antigravity call those list methods unconditionally
+     * right after {@code notifications/initialized} and hang in "initializing". With the capabilities
+     * declared, the SDK's built-in handlers answer immediately with empty lists and close the stream.
+     */
+    static McpSchema.ServerCapabilities serverCapabilities() {
+        return McpSchema.ServerCapabilities.builder()
+                .tools(true)
+                .resources(RESOURCES_SUBSCRIBE, LIST_CHANGED_NOTIFICATIONS)
+                .prompts(LIST_CHANGED_NOTIFICATIONS)
+                .build();
+    }
 
     @Bean(destroyMethod = "close")
     public McpSyncServer mcpSyncServer(HttpServletStreamableServerTransportProvider transportProvider,
@@ -139,18 +161,20 @@ public class ExtensionMcpConfig {
                                         CvGenerationService cvGenerationService,
                                         RateLimiterService rateLimiterService,
                                         ExternalLlmMcpTools externalLlmMcpTools,
+                                        EmailMcpTools emailMcpTools,
                                         LinkedinJobMcpTools linkedinJobMcpTools,
                                         UniversalBrowserMcpTools universalBrowserMcpTools,
-                                        LinkedinToolGuard linkedinToolGuard) {
+                                        LinkedinToolGuard linkedinToolGuard,
+                                        McpToolUsageTracker usageTracker) {
         McpSyncServer server = McpServer.sync(transportProvider)
                 .serverInfo("job-searcher", "0.1.0")
-                .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
+                .capabilities(serverCapabilities())
                 .build();
         registerTools(server, debugCommandService, databaseAccessService, chatControlBridgeService,
                 managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService,
                 applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager,
                 extensionDataService, generatedCvManager, vacancyFilterQueryService,
-                vacancyDescriptionRefresher, cvGenerationService, rateLimiterService, externalLlmMcpTools, linkedinJobMcpTools, universalBrowserMcpTools, linkedinToolGuard);
+                vacancyDescriptionRefresher, cvGenerationService, rateLimiterService, externalLlmMcpTools, emailMcpTools, linkedinJobMcpTools, universalBrowserMcpTools, linkedinToolGuard, usageTracker);
         return server;
     }
 
@@ -178,22 +202,39 @@ public class ExtensionMcpConfig {
                                                  CvGenerationService cvGenerationService,
                                                  RateLimiterService rateLimiterService,
                                                  ExternalLlmMcpTools externalLlmMcpTools,
+                                        EmailMcpTools emailMcpTools,
                                         LinkedinJobMcpTools linkedinJobMcpTools,
                                         UniversalBrowserMcpTools universalBrowserMcpTools,
-                                        LinkedinToolGuard linkedinToolGuard) {
+                                        LinkedinToolGuard linkedinToolGuard,
+                                        McpToolUsageTracker usageTracker) {
         McpSyncServer server = McpServer.sync(legacyTransportProvider)
                 .serverInfo("job-searcher", "0.1.0")
-                .capabilities(McpSchema.ServerCapabilities.builder().tools(true).build())
+                .capabilities(serverCapabilities())
                 .build();
         registerTools(server, debugCommandService, databaseAccessService, chatControlBridgeService,
                 managedContactManager, chatMessageManager, chatAttachmentManager, chatSendService,
                 applyFlowBridgeService, applyFlowManager, atsPlatformDetector, jobPostingManager,
                 extensionDataService, generatedCvManager, vacancyFilterQueryService,
-                vacancyDescriptionRefresher, cvGenerationService, rateLimiterService, externalLlmMcpTools, linkedinJobMcpTools, universalBrowserMcpTools, linkedinToolGuard);
+                vacancyDescriptionRefresher, cvGenerationService, rateLimiterService, externalLlmMcpTools, emailMcpTools, linkedinJobMcpTools, universalBrowserMcpTools, linkedinToolGuard, usageTracker);
         return server;
     }
 
-    private void registerTools(McpSyncServer server,
+    /** Registers specs on the real server, recording every call through the usage tracker. */
+    private static final class TrackedToolRegistry {
+        private final McpSyncServer delegate;
+        private final McpToolUsageTracker tracker;
+
+        TrackedToolRegistry(McpSyncServer delegate, McpToolUsageTracker tracker) {
+            this.delegate = delegate;
+            this.tracker = tracker;
+        }
+
+        void addTool(McpServerFeatures.SyncToolSpecification spec) {
+            delegate.addTool(tracker.track(spec));
+        }
+    }
+
+    private void registerTools(McpSyncServer rawServer,
                                 ExtensionDebugCommandService debugCommandService,
                                 DatabaseAccessService databaseAccessService,
                                 ChatControlBridgeService chatControlBridgeService,
@@ -212,10 +253,14 @@ public class ExtensionMcpConfig {
                                 CvGenerationService cvGenerationService,
                                 RateLimiterService rateLimiterService,
                                 ExternalLlmMcpTools externalLlmMcpTools,
+                                        EmailMcpTools emailMcpTools,
                                         LinkedinJobMcpTools linkedinJobMcpTools,
                                         UniversalBrowserMcpTools universalBrowserMcpTools,
-                                        LinkedinToolGuard linkedinToolGuard) {
+                                        LinkedinToolGuard linkedinToolGuard,
+                                        McpToolUsageTracker usageTracker) {
+        TrackedToolRegistry server = new TrackedToolRegistry(rawServer, usageTracker);
         externalLlmMcpTools.all().forEach(server::addTool);
+        emailMcpTools.all().forEach(server::addTool);
         universalBrowserMcpTools.all().forEach(server::addTool);
         linkedinJobMcpTools.all().forEach(t -> server.addTool(linkedinToolGuard.exclusive(LinkedinActivityCoordinator.Kind.JOBS, t)));
         server.addTool(linkedinToolGuard.queuedResultTool());
@@ -313,18 +358,28 @@ public class ExtensionMcpConfig {
         McpSchema.Tool tool = McpSchema.Tool.builder()
                 .name("linkedin_list_unread_conversations")
                 .description("Scans the open LinkedIn messaging inbox (Focused + Message requests folders) for unread "
-                        + "conversations and returns them all — not just ones already known to this app. Each entry has an "
-                        + "'id' (an inbox list-item id, not yet a real thread id), 'name', 'folder', and preview 'snippet'. "
-                        + "Pass an entry's id/folder/name into linkedin_open_conversation to switch to it, read its full "
-                        + "transcript, and learn its real threadId. Requires the extension's side panel to be open in Chrome — "
-                        + "opens the messaging inbox automatically if no LinkedIn messaging tab is open yet.")
-                .inputSchema(Map.of("type", "object", "properties", Map.of(), "additionalProperties", false))
+                        + "conversations and returns them all — not just ones already known to this app. By default also "
+                        + "returns read-but-unanswered threads (LinkedIn drops the unread badge as soon as a thread is opened, "
+                        + "so a recruiter message the candidate merely looked at would otherwise be lost). Each entry has an "
+                        + "'id' (an inbox list-item id, not yet a real thread id), 'name', 'folder', preview 'snippet', "
+                        + "'isUnread', 'isLastSenderMe' (preview starts with 'You:'/'You sent…'), and 'needsReply' (the "
+                        + "contact had the last word). Pass an entry's id/folder/name into linkedin_open_conversation to "
+                        + "switch to it, read its full transcript, and learn its real threadId. Requires the extension's side "
+                        + "panel to be open in Chrome — opens the messaging inbox automatically if no LinkedIn messaging tab "
+                        + "is open yet.")
+                .inputSchema(Map.of("type", "object", "properties", Map.of(
+                        INCLUDE_UNANSWERED_ARG, Map.of("type", "boolean", "description",
+                                "Also include already-read threads whose last message is from the contact (default true)")
+                ), "additionalProperties", false))
                 .build();
         return McpServerFeatures.SyncToolSpecification.builder()
                 .tool(tool)
                 .callHandler((exchange, request) -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    boolean includeUnanswered = !Boolean.FALSE.equals(arguments.get(INCLUDE_UNANSWERED_ARG));
                     CompletableFuture<Map<String, Object>> future = chatControlBridgeService.dispatchAndWait(
-                            "LIST_UNREAD", GLOBAL_COMMAND_THREAD_ID, Map.of(), LINKEDIN_SWITCH_TIMEOUT_SECONDS);
+                            "LIST_UNREAD", GLOBAL_COMMAND_THREAD_ID, Map.of(INCLUDE_UNANSWERED_ARG, includeUnanswered),
+                            LINKEDIN_SWITCH_TIMEOUT_SECONDS);
                     return awaitChatControlResult(future, LINKEDIN_SWITCH_TIMEOUT_SECONDS);
                 })
                 .build();
@@ -346,7 +401,8 @@ public class ExtensionMcpConfig {
                         + "(so linkedin_list_unread_conversations won't show it) but that isn't yet known to this app (not "
                         + "returned by chat_list_conversations either, since it was never Start-clicked or previously opened "
                         + "via MCP). Each entry has an 'id' (an inbox list-item id, not yet a real thread id), 'name', "
-                        + "'folder', 'snippet', and 'isUnread'. Pass an entry's id/folder/name into linkedin_open_conversation "
+                        + "'folder', 'snippet', 'isUnread', 'isLastSenderMe', and 'needsReply' (true when the contact, not "
+                        + "the candidate, sent the last message per the inbox preview). Pass an entry's id/folder/name into linkedin_open_conversation "
                         + "to switch to it, read its full transcript, and learn its real threadId — this both syncs the "
                         + "conversation into durable history and marks it managed. Requires the extension's side panel to be "
                         + "open in Chrome — opens the messaging inbox automatically if no LinkedIn messaging tab is open yet.")
@@ -608,7 +664,8 @@ public class ExtensionMcpConfig {
         McpSchema.Tool tool = McpSchema.Tool.builder()
                 .name("chat_read_conversation")
                 .description("Reads the full durable transcript of one LinkedIn conversation thread (oldest first): every "
-                        + "message from either side, each 'me' message's send status (DRAFT = a locally-drafted reply not yet "
+                        + "message from either side with its id and 0-based position (usable as chat_send_message's "
+                        + "replyToMessageId/replyToPosition), each 'me' message's send status (DRAFT = a locally-drafted reply not yet "
                         + "sent, SEND = actually sent), and any files shared in that message under 'attachments' (each "
                         + "{id, name, contentType, fileSize} — pass id into chat_download_attachment to get the actual file). "
                         + "Reads straight from the database, so it reflects everything logged so far even if no browser tab is "
@@ -631,6 +688,8 @@ public class ExtensionMcpConfig {
                     List<Map<String, Object>> messages = new ArrayList<>();
                     for (LinkedinChatMessage m : chatMessageManager.findHistory(threadId)) {
                         Map<String, Object> view = new HashMap<>();
+                        view.put("id", m.getId());
+                        view.put("position", m.getPosition());
                         view.put("sender", m.getSender());
                         view.put("text", m.getText());
                         view.put("status", m.getStatus());
@@ -726,12 +785,19 @@ public class ExtensionMcpConfig {
                         + "compose box and lets the extension send it after that many seconds (the candidate sees a countdown "
                         + "and can cancel or edit first). Returns {queued:true, draftId, autoSendDelaySeconds} instead of "
                         + "{sent:true} in that case — the message has NOT been sent yet. Text only, cannot be combined with "
-                        + "attachments. Omit it for the normal immediate send.")
+                        + "attachments. Omit it for the normal immediate send. "
+                        + "Optional reply parameters make this a native LinkedIn reply quoting one message: give one of "
+                        + "replyToMessageId, replyToPosition or replyToLast, optionally with replyToSnippet. If that message "
+                        + "cannot be found or quoted on the page, nothing is sent and an error is returned.")
                 .inputSchema(Map.of("type", "object", "properties", Map.of(
                         "threadId", Map.of("type", "string", "description", "The LinkedIn thread id, as returned by chat_list_conversations"),
                         "text", Map.of("type", "string", "description", "Message text to send. May be omitted/empty if at least one attachment is given."),
                         "autoSendDelaySeconds", Map.of("type", "integer", "description", "Optional. If set (1-" + LinkedinChatSendService.MAX_AUTO_SEND_DELAY_SECONDS
                                 + "), insert the text and let the extension auto-send it after this delay instead of sending now. Omit to send immediately."),
+                        "replyToMessageId", Map.of("type", "integer", "description", "Optional. Reply to the message with this id, from chat_read_conversation"),
+                        "replyToPosition", Map.of("type", "integer", "description", "Optional. Reply to the message at this 0-based position, from chat_read_conversation"),
+                        "replyToLast", Map.of("type", "boolean", "description", "Optional, default false. Reply to the other person's latest message shown on the page"),
+                        "replyToSnippet", Map.of("type", "string", "description", "Optional. Text the target message must contain on the page; given alone, replies to the latest message containing it"),
                         "attachments", Map.of("type", "array", "description", "Files to attach (images or documents), each under "
                                         + (LinkedinChatSendService.MAX_ATTACHMENT_BYTES / (1024 * 1024)) + "MB",
                                 "items", Map.of("type", "object", "properties", Map.of(
@@ -771,12 +837,17 @@ public class ExtensionMcpConfig {
                         return McpSchema.CallToolResult.builder().isError(true)
                                 .addTextContent("text or at least one attachment is required").build();
                     }
+                    LinkedinChatSendService.ReplyTarget replyTarget = new LinkedinChatSendService.ReplyTarget(
+                            arguments.get("replyToMessageId") instanceof Number id ? id.longValue() : null,
+                            arguments.get("replyToPosition") instanceof Number position ? position.intValue() : null,
+                            Boolean.TRUE.equals(arguments.get("replyToLast")),
+                            arguments.get("replyToSnippet") instanceof String snippet ? snippet : null);
                     if (arguments.get("autoSendDelaySeconds") instanceof Number delayArg && delayArg.intValue() != 0) {
                         if (!attachments.isEmpty()) {
                             return McpSchema.CallToolResult.builder().isError(true)
                                     .addTextContent("autoSendDelaySeconds cannot be combined with attachments — omit it to send immediately").build();
                         }
-                        LinkedinChatSendService.QueuedOutcome queued = chatSendService.queueForAutoSend(threadId, text, delayArg.intValue());
+                        LinkedinChatSendService.QueuedOutcome queued = chatSendService.queueForAutoSend(threadId, text, delayArg.intValue(), replyTarget);
                         if (!queued.queued()) {
                             return McpSchema.CallToolResult.builder().isError(true)
                                     .addTextContent("Not queued: " + queued.error()).build();
@@ -784,7 +855,7 @@ public class ExtensionMcpConfig {
                         return toResult(Map.of("sent", false, "queued", true, "draftId", queued.draftId(),
                                 "autoSendDelaySeconds", queued.autoSendDelaySeconds()));
                     }
-                    LinkedinChatSendService.SendOutcome outcome = chatSendService.send(threadId, text, attachments);
+                    LinkedinChatSendService.SendOutcome outcome = chatSendService.send(threadId, text, attachments, replyTarget);
                     if (!outcome.sent()) {
                         return McpSchema.CallToolResult.builder().isError(true)
                                 .addTextContent("Not sent: " + outcome.error()

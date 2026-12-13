@@ -56,7 +56,6 @@ public class GmailInboxSyncService {
     /** Mirrors {@code ApplicationEmailMatchService.MAX_MESSAGES} — same runaway-scan guard, same cap. */
     private static final int MAX_MESSAGES = 200;
 
-    private final GmailOAuthService oauthService;
     private final AbstractMailFetcher mailFetcher;
     private final UserManager userManager;
     private final GmailInboxMessageManager gmailInboxMessageManager;
@@ -70,13 +69,11 @@ public class GmailInboxSyncService {
     /** Live progress snapshot read by {@link #getSyncStatus()} polls; updated after every page. */
     private final AtomicReference<SyncStatus> status = new AtomicReference<>(SyncStatus.idle());
 
-    public GmailInboxSyncService(GmailOAuthService oauthService,
-                                 AbstractMailFetcher mailFetcher,
+    public GmailInboxSyncService(AbstractMailFetcher mailFetcher,
                                  UserManager userManager,
                                  GmailInboxMessageManager gmailInboxMessageManager,
                                  ApplicationEmailMatchService emailMatchService,
                                  JobPostingManager jobPostingManager) {
-        this.oauthService = oauthService;
         this.mailFetcher = mailFetcher;
         this.userManager = userManager;
         this.gmailInboxMessageManager = gmailInboxMessageManager;
@@ -111,14 +108,13 @@ public class GmailInboxSyncService {
      */
     public RefreshResult refresh() {
         Long userId = userManager.getDefaultUserId();
-        String accessToken = oauthService.getAccessToken(userId);
-        List<String> messageIds = mailFetcher.listMessageIds(accessToken, MAX_MESSAGES);
+        List<String> messageIds = mailFetcher.listMessageIds(userId, MAX_MESSAGES);
         if (messageIds.isEmpty()) {
             return new RefreshResult(0);
         }
 
         Set<String> existing = gmailInboxMessageManager.existingIds(userId, messageIds);
-        int newCount = fetchAndSaveNewMessages(userId, accessToken, messageIds, existing);
+        int newCount = fetchAndSaveNewMessages(userId, messageIds, existing);
         log.info("Inbox sync: {} ids listed ({} already known, {} new stub rows inserted)",
                 messageIds.size(), existing.size(), newCount);
         return new RefreshResult(newCount);
@@ -130,11 +126,11 @@ public class GmailInboxSyncService {
      * {@code saveIfAbsent}. Returns the number of new stub rows inserted. Shared by {@link #refresh()} and the
      * full-mailbox backfill's per-page insert step.
      */
-    private int fetchAndSaveNewMessages(Long userId, String accessToken, List<String> messageIds, Set<String> existing) {
+    private int fetchAndSaveNewMessages(Long userId, List<String> messageIds, Set<String> existing) {
         int newCount = 0;
         for (String messageId : messageIds) {
             if (existing.contains(messageId)) continue;
-            AbstractMailFetcher.MailMessage msg = mailFetcher.fetchMetadata(accessToken, messageId);
+            AbstractMailFetcher.MailMessage msg = mailFetcher.fetchMetadata(userId, messageId);
             if (msg == null) continue;
             gmailInboxMessageManager.saveIfAbsent(new GmailInboxMessage(userId, msg.id(), msg.senderEmail(),
                     msg.senderDomain(), msg.subject(), msg.snippet(), null, msg.receivedAt(),
@@ -180,19 +176,18 @@ public class GmailInboxSyncService {
         String lastError = null;
         try {
             Long userId = userManager.getDefaultUserId();
-            String accessToken = oauthService.getAccessToken(userId);
             List<JobPosting> applied = jobPostingManager.findApplied();
             log.info("Full sync: starting full-mailbox backfill ({} applied vacancies)", applied.size());
 
             String pageToken = null;
             do {
-                AbstractMailFetcher.MessagePage page = mailFetcher.listInboxPage(accessToken, pageToken);
+                AbstractMailFetcher.MessagePage page = mailFetcher.listInboxPage(userId, pageToken);
                 pageToken = page.nextPageToken();
                 List<String> ids = page.ids();
                 if (!ids.isEmpty()) {
                     // Insert metadata-only stubs for genuinely-new ids (bulk diff, cheap fetch).
                     Set<String> existing = gmailInboxMessageManager.existingIds(userId, ids);
-                    newInboxRows += fetchAndSaveNewMessages(userId, accessToken, ids, existing);
+                    newInboxRows += fetchAndSaveNewMessages(userId, ids, existing);
 
                     // Then match EVERY id in the page (new and already-known) against the applied snapshot.
                     for (String id : ids) {
@@ -215,7 +210,7 @@ public class GmailInboxSyncService {
                         boolean needsFetch = GmailInboxMessage.PENDING.equals(stat)
                                 || GmailInboxMessage.FAILED.equals(stat) || bodyText == null;
                         if (needsFetch) {
-                            AbstractMailFetcher.MailMessage full = mailFetcher.fetch(accessToken, id);
+                            AbstractMailFetcher.MailMessage full = mailFetcher.fetch(userId, id);
                             if (full == null) {
                                 gmailInboxMessageManager.updateBody(userId, id, null, GmailInboxMessage.FAILED);
                                 bodyText = null;

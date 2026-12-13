@@ -6,6 +6,7 @@ import com.jobsearcher.manager.LinkedinChatMessageManager;
 import com.jobsearcher.manager.LinkedinManagedContactManager;
 import com.jobsearcher.manager.LinkedinReadyDraftManager;
 import com.jobsearcher.model.LinkedinChatMessage;
+import com.jobsearcher.model.LinkedinMessageStatus;
 import com.jobsearcher.model.LinkedinReadyDraft;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,9 +17,12 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Stream;
 
 /**
  * Single place that actually dispatches a "send this into a LinkedIn thread" chat-control command
@@ -42,6 +46,12 @@ public class LinkedinChatSendService {
     private static final String PAYLOAD_AUTO_SEND_DELAY = "autoSendDelaySeconds";
     private static final String PAYLOAD_DRAFT_ID = "draftId";
     private static final String PAYLOAD_CONTACT_NAME = "contactName";
+    private static final String PAYLOAD_REPLY_TO = "replyTo";
+    private static final String REPLY_SENDER = "sender";
+    private static final String REPLY_TEXT = "text";
+    private static final String REPLY_OCCURRENCE_FROM_END = "occurrenceFromEnd";
+    private static final String REPLY_LAST = "last";
+    private static final String REPLY_SNIPPET = "snippet";
     private static final String RESULT_INSERTED = "inserted";
     /** 45s, not 30 — chat_send_message now navigates/opens the thread's tab first when it isn't already open (chrome-extension/sidepanel.js#ensureLinkedinThreadTab), and a full LinkedIn page load + SPA hydration can itself take 10-15s before the send even starts. */
     private static final long DEFAULT_TIMEOUT_SECONDS = 100; // 30s extension poll interval + tab navigation/send time
@@ -80,6 +90,59 @@ public class LinkedinChatSendService {
     public record QueuedOutcome(boolean queued, String error, Long draftId, int autoSendDelaySeconds) {}
 
     /**
+     * Which message a send should be a native LinkedIn reply to. {@code messageId}, {@code position} and
+     * {@code last} are mutually exclusive ways to address it; {@code snippet} additionally has to be
+     * contained in the message found on the page, and addresses the latest such message when given alone.
+     */
+    public record ReplyTarget(Long messageId, Integer position, boolean last, String snippet) {
+        private boolean isRequested() {
+            return messageId != null || position != null || last || (snippet != null && !snippet.isBlank());
+        }
+    }
+
+    /** {@code payload} is what the extension needs to find the message on the page; null when no reply was requested. {@code error} is set when the requested target cannot be addressed. */
+    private record ResolvedReply(Map<String, Object> payload, String error) {}
+
+    /**
+     * Turns a {@link ReplyTarget} into the sender/text the content script looks for. Transcript positions
+     * cannot address the page directly: the transcript also holds DRAFT rows and older messages LinkedIn
+     * has not loaded, so the extension matches by content, with {@code occurrenceFromEnd} telling identical
+     * messages apart. {@code last} is left for the page to resolve, which also sees messages not logged yet.
+     */
+    private ResolvedReply resolveReply(String threadId, ReplyTarget target) {
+        if (target == null || !target.isRequested()) return new ResolvedReply(null, null);
+        if (Stream.of(target.messageId() != null, target.position() != null, target.last()).filter(Boolean::booleanValue).count() > 1) {
+            return new ResolvedReply(null, "replyToMessageId, replyToPosition and replyToLast are mutually exclusive");
+        }
+        Map<String, Object> payload = new HashMap<>();
+        if (target.snippet() != null && !target.snippet().isBlank()) payload.put(REPLY_SNIPPET, target.snippet());
+        if (target.messageId() == null && target.position() == null) {
+            payload.put(REPLY_LAST, target.last());
+            return new ResolvedReply(payload, null);
+        }
+        List<LinkedinChatMessage> history = chatMessageManager.findHistory(threadId);
+        Optional<LinkedinChatMessage> found = history.stream()
+                .filter(m -> target.messageId() != null ? target.messageId().equals(m.getId()) : target.position() == m.getPosition())
+                .findFirst();
+        if (found.isEmpty()) {
+            return new ResolvedReply(null, "No message " + (target.messageId() != null ? "with id " + target.messageId() : "at position " + target.position())
+                    + " in thread " + threadId);
+        }
+        LinkedinChatMessage message = found.get();
+        if (message.getStatus() == LinkedinMessageStatus.DRAFT) {
+            return new ResolvedReply(null, "Message " + message.getId() + " is an unsent draft and cannot be replied to");
+        }
+        long occurrenceFromEnd = history.stream()
+                .filter(m -> m.getPosition() > message.getPosition() && m.getStatus() != LinkedinMessageStatus.DRAFT
+                        && Objects.equals(m.getSender(), message.getSender()) && Objects.equals(m.getText(), message.getText()))
+                .count();
+        payload.put(REPLY_SENDER, message.getSender());
+        payload.put(REPLY_TEXT, message.getText() == null ? "" : message.getText());
+        payload.put(REPLY_OCCURRENCE_FROM_END, occurrenceFromEnd);
+        return new ResolvedReply(payload, null);
+    }
+
+    /**
      * Delayed counterpart to {@link #send}: the extension only types the text into the compose box and
      * hands it to its own auto-send machinery (countdown + cancel widget, 1-minute tick, {@code mark-sent})
      * instead of clicking Send right away — the same flow a locally-drafted reply goes through, so the
@@ -88,13 +151,15 @@ public class LinkedinChatSendService {
      * to report {@code mark-sent} against; if the insert fails it is cancelled again rather than left pending.
      * Text only — attachments need the immediate path.
      */
-    public QueuedOutcome queueForAutoSend(String threadId, String text, int delaySeconds) {
+    public QueuedOutcome queueForAutoSend(String threadId, String text, int delaySeconds, ReplyTarget replyTarget) {
         if (text == null || text.isBlank()) {
             return new QueuedOutcome(false, "text is required for a delayed send", null, delaySeconds);
         }
         if (delaySeconds <= 0 || delaySeconds > MAX_AUTO_SEND_DELAY_SECONDS) {
             return new QueuedOutcome(false, "autoSendDelaySeconds must be between 1 and " + MAX_AUTO_SEND_DELAY_SECONDS, null, delaySeconds);
         }
+        ResolvedReply reply = resolveReply(threadId, replyTarget);
+        if (reply.error() != null) return new QueuedOutcome(false, reply.error(), null, delaySeconds);
         managedContactManager.markExternalControl(threadId, null, null);
         String contactName = managedContactManager.findContactName(threadId).orElse(null);
         LinkedinReadyDraft draft = readyDraftManager.create(threadId, null, contactName, null, text, true);
@@ -105,6 +170,7 @@ public class LinkedinChatSendService {
         payload.put(PAYLOAD_AUTO_SEND_DELAY, delaySeconds);
         payload.put(PAYLOAD_DRAFT_ID, draft.getId());
         if (contactName != null) payload.put(PAYLOAD_CONTACT_NAME, contactName);
+        if (reply.payload() != null) payload.put(PAYLOAD_REPLY_TO, reply.payload());
 
         Map<String, Object> result;
         try {
@@ -137,6 +203,10 @@ public class LinkedinChatSendService {
     }
 
     public SendOutcome send(String threadId, String text, List<AttachmentInput> attachments) {
+        return send(threadId, text, attachments, null);
+    }
+
+    public SendOutcome send(String threadId, String text, List<AttachmentInput> attachments, ReplyTarget replyTarget) {
         String safeText = text == null ? "" : text;
         List<AttachmentInput> safeAttachments = attachments == null ? List.of() : attachments;
         if (safeText.isBlank() && safeAttachments.isEmpty()) {
@@ -154,9 +224,13 @@ public class LinkedinChatSendService {
             }
         }
 
+        ResolvedReply reply = resolveReply(threadId, replyTarget);
+        if (reply.error() != null) return new SendOutcome(false, reply.error(), List.of());
+
         managedContactManager.markExternalControl(threadId, null, null);
         Map<String, Object> payload = new HashMap<>();
         payload.put("text", safeText);
+        if (reply.payload() != null) payload.put(PAYLOAD_REPLY_TO, reply.payload());
         if (!safeAttachments.isEmpty()) {
             List<Map<String, Object>> attachmentPayload = new ArrayList<>();
             for (AttachmentInput a : safeAttachments) {

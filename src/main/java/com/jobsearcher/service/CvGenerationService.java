@@ -1090,10 +1090,19 @@ public class CvGenerationService {
     }
 
     /** Applies a {@link CvPatch} on top of {@code base}, producing the final {@link CvDocument} — pure Java, no LLM call. */
-    private CvDocument mergeBaseAndPatch(CvDocument base, CvPatch patch) {
-        String summary = nullSafe(base.summary());
-        if (patch.summaryAddition() != null && !patch.summaryAddition().isBlank()) {
-            summary = (summary.isBlank() ? "" : summary + " ") + patch.summaryAddition().trim();
+    CvDocument mergeBaseAndPatch(CvDocument base, CvPatch patch) {
+        String title = (patch.tailoredTitle() != null && !patch.tailoredTitle().isBlank())
+                ? patch.tailoredTitle().trim()
+                : base.title();
+
+        String summary;
+        if (patch.tailoredSummary() != null && !patch.tailoredSummary().isBlank()) {
+            summary = patch.tailoredSummary().trim();
+        } else {
+            summary = nullSafe(base.summary());
+            if (patch.summaryAddition() != null && !patch.summaryAddition().isBlank()) {
+                summary = (summary.isBlank() ? "" : summary + " ") + patch.summaryAddition().trim();
+            }
         }
 
         List<String> experienceAndRoles = base.experienceAndRoles() != null
@@ -1120,8 +1129,13 @@ public class CvGenerationService {
             }
         }
 
-        List<CvDocument.Experience> experience = base.experience() != null
-                ? new ArrayList<>(base.experience()) : new ArrayList<>();
+        List<CvDocument.Experience> experience;
+        if (patch.consolidatedExperience() != null && !patch.consolidatedExperience().isEmpty()) {
+            experience = new ArrayList<>(patch.consolidatedExperience());
+        } else {
+            experience = base.experience() != null
+                    ? new ArrayList<>(base.experience()) : new ArrayList<>();
+        }
         if (patch.requirementBullets() != null) {
             for (CvPatch.RequirementBullet rb : patch.requirementBullets()) {
                 if (rb.bullet() == null || rb.bullet().isBlank()) continue;
@@ -1142,7 +1156,7 @@ public class CvGenerationService {
         String vacancyTitle = patch.vacancyTitle() != null && !patch.vacancyTitle().isBlank()
                 ? patch.vacancyTitle() : base.vacancyTitle();
 
-        return new CvDocument(base.name(), base.title(), base.contacts(), summary, experienceAndRoles,
+        return new CvDocument(base.name(), title, base.contacts(), summary, experienceAndRoles,
                 skills, experience, base.education(), vacancyTitle);
     }
 

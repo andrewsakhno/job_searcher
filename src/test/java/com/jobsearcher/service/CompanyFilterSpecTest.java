@@ -4,8 +4,7 @@ import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.repository.JobPostingRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
-import org.springframework.test.context.TestPropertySource;
+import com.jobsearcher.H2DataJpaTest;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -22,8 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   2. 5 records visible   — 8 records in DB; filter blacklists 3 companies → 5 pass
  *   3. 7 of 10 pass        — 10 records; filter blacklists 3 companies → 7 pass
  */
-@DataJpaTest
-@TestPropertySource(properties = "spring.jpa.properties.hibernate.globally_quoted_identifiers=true")
+@H2DataJpaTest
 class CompanyFilterSpecTest {
 
     @Autowired

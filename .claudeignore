@@ -1,0 +1,17 @@
+target/
+**/target/
+node_modules/
+**/node_modules/
+.idea/
+logs/
+*.log
+*.log.*
+*.gz
+hf-cache/
+retrain-output/
+presentation_assets/
+CV/*.pdf
+*.png
+*.jpg
+*.pptx
+jobsearcher.mv.db

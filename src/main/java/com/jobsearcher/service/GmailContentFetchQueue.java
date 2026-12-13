@@ -46,7 +46,6 @@ public class GmailContentFetchQueue {
     public static final int DEFAULT_THREAD_COUNT = 1;
 
     private final AbstractMailFetcher mailFetcher;
-    private final GmailOAuthService oauthService;
     private final GmailInboxMessageManager gmailInboxMessageManager;
     private final JsPropertyManager jsPropertyManager;
 
@@ -61,11 +60,9 @@ public class GmailContentFetchQueue {
     private record Job(Long userId, String gmailMessageId) {}
 
     public GmailContentFetchQueue(AbstractMailFetcher mailFetcher,
-                                  GmailOAuthService oauthService,
                                   GmailInboxMessageManager gmailInboxMessageManager,
                                   JsPropertyManager jsPropertyManager) {
         this.mailFetcher = mailFetcher;
-        this.oauthService = oauthService;
         this.gmailInboxMessageManager = gmailInboxMessageManager;
         this.jsPropertyManager = jsPropertyManager;
         setPoolSize(readPersistedThreadCount());
@@ -152,9 +149,8 @@ public class GmailContentFetchQueue {
 
     private void runJob(Job job) {
         try {
-            String accessToken = oauthService.getAccessToken(job.userId());
             gmailInboxMessageManager.updateStatus(job.userId(), job.gmailMessageId(), GmailInboxMessage.REQUESTED);
-            AbstractMailFetcher.MailMessage msg = mailFetcher.fetch(accessToken, job.gmailMessageId());
+            AbstractMailFetcher.MailMessage msg = mailFetcher.fetch(job.userId(), job.gmailMessageId());
             if (msg == null) {
                 gmailInboxMessageManager.updateBody(job.userId(), job.gmailMessageId(), null, GmailInboxMessage.FAILED);
                 return;

@@ -4,8 +4,9 @@ import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.repository.JobPostingRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
-import org.springframework.test.context.TestPropertySource;
+import com.jobsearcher.H2DataJpaTest;
+import com.jobsearcher.PersistedSkills;
+import com.jobsearcher.repository.SkillRepository;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -29,12 +30,21 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   g9  — fails location ("Warsaw" is blacklisted)
  *   g10 — fails company ("BadCorp" is blacklisted)
  */
-@DataJpaTest
-@TestPropertySource(properties = "spring.jpa.properties.hibernate.globally_quoted_identifiers=true")
+@H2DataJpaTest
 class GlobalFilterSpecTest {
 
     @Autowired
     private JobPostingRepository repo;
+
+    @Autowired
+    private SkillRepository skillRepository;
+
+    private PersistedSkills persistedSkills;
+
+    @org.junit.jupiter.api.BeforeEach
+    void initSkills() {
+        persistedSkills = new PersistedSkills(skillRepository);
+    }
 
     private final VacancySpecService svc = new VacancySpecService();
 
@@ -49,7 +59,7 @@ class GlobalFilterSpecTest {
         j.setTitle(title);
         j.setCompany(company);
         j.setLocations(List.of(location));
-        j.setSkills(skills);
+        j.setSkillEntities(persistedSkills.resolve(skills));
         j.setDiscoveredAt(LocalDateTime.now());
         return j;
     }

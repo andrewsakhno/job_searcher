@@ -1,19 +1,29 @@
-## Reading Code & Architecture
+# Job Searcher
 
-`ARCHITECTURE.md` in the project root is a thin index only — it is split by subproject:
+## 1. Architecture & Subprojects
+`ARCHITECTURE.md` is an index pointing to subprojects:
 - `ARCHITECTURE_WEBAPP.md` (root) — backend/API/DB, prompts, LLM queue.
-- `chrome-extension/ARCHITECTURE.md` — the extension + the LinkedIn Assistant/Browser Agent feature end-to-end.
-- `android/ARCHITECTURE.md` — the Android app, sync API client.
+- `chrome-extension/ARCHITECTURE.md` — Chrome extension + LinkedIn Assistant/Browser Agent.
+- `android/ARCHITECTURE.md` — Android companion app.
 
-1. Consult a subproject's `ARCHITECTURE.md` ONLY when that specific subproject is explicitly the target — named by the user, or the task is implementing new features/modifying structural boundaries (API, DB, core filters) within that subproject — or if you cannot deduce the project structure from the current file context. Do not read it for minor, localized edits, and do not load a subproject file the task doesn't touch.
-2. If your code changes affect anything documented in a subproject's `ARCHITECTURE.md` (endpoints, tables, data flow, new modules), update that subproject's file immediately after finishing the code changes.
-3. EXECUTE DIRECTLY: Do not pause to clarify your coding approach with the user unless the request is highly ambiguous or requires a destructive architectural shift.
+*Rule*: Consult a subproject's architecture file ONLY when that specific subproject is targeted and details cannot be deduced from current code context. Never read entire architecture files for localized edits.
 
-## Database checks via MCP
+## 2. Token Economy & Cheap Models for Simple Tasks
+- **Sub-agents**: Delegate mechanical tasks (code search/grep, log parsing, documentation lookups) strictly to `model: "haiku"` (`claude-haiku-3-5` / `haiku`). NEVER use Sonnet/Opus for sub-agents.
+- **Sub-agent Output**: Raw lines only, max 30 lines or top 3 matches, zero conversational filler.
+- **CLI & Log Filtering**:
+  * NEVER dump raw log files (`logs/job-searcher.log`, `.gz`, terminal output) into conversation context.
+  * Filter at source: `Select-String -Path logs/job-searcher.log -Pattern "FATAL|ERROR|Exception" | Select-Object -Last 30`.
+- **Targeted Testing**:
+  * Run ONLY the single targeted test class or method:
+    `mvn test -Dtest=ClassName#testMethodName -q`
+  * NEVER run full `mvn test` or full builds unless explicitly instructed.
+- **Reading Files**: Use offset/limit for files >100 lines. Grep before reading.
 
-Use the MCP postgres agent (`mcp__postgres__query` / `mcp__postgres__execute`) to verify DB state automatically.
-
-- **Read-only queries (SELECT):** Run without asking confirmation.
-  - STRICT RULE: Every SELECT query MUST include a "LIMIT 5" (or smaller) clause.
-  - NEVER use "SELECT *". Select only the specific columns you need to verify.
-- **Mutating operations (INSERT, UPDATE, DELETE, DROP, etc.):** You MUST show the exact SQL and ask for explicit user confirmation before executing.
+## 3. Database Checks via MCP (PostgreSQL)
+Use the local MCP postgres agent (`mcp__postgres__query` / `mcp__postgres__execute`):
+- **Read-only queries (SELECT)**:
+  * STRICT RULE: Every SELECT query MUST include `LIMIT 5` (or smaller).
+  * NEVER use `SELECT *`. Select only specific columns needed.
+- **Mutating operations (INSERT, UPDATE, DELETE, DROP, ALTER)**:
+  * Show exact SQL and obtain explicit user confirmation before executing.

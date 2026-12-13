@@ -1,5 +1,6 @@
 package com.jobsearcher.web;
 
+import com.jobsearcher.manager.UserGmailCredentialsManager;
 import com.jobsearcher.manager.GmailInboxMessageManager;
 import com.jobsearcher.manager.JobApplicationEmailMatchManager;
 import com.jobsearcher.manager.JobPostingManager;
@@ -11,7 +12,6 @@ import com.jobsearcher.model.JobPosting;
 import com.jobsearcher.model.JsProperty;
 import com.jobsearcher.service.GmailContentFetchQueue;
 import com.jobsearcher.service.GmailInboxSyncService;
-import com.jobsearcher.service.GmailOAuthService;
 import com.jobsearcher.service.LinkedInJobAlertParser;
 import com.jobsearcher.service.RateLimiterService;
 import org.slf4j.Logger;
@@ -56,7 +56,7 @@ public class ApplicationsController {
 
     private final JobPostingManager jobPostingManager;
     private final JobApplicationEmailMatchManager matchManager;
-    private final GmailOAuthService oauthService;
+    private final UserGmailCredentialsManager gmailCredentials;
     private final RateLimiterService rateLimiterService;
     private final UserManager userManager;
     private final GmailInboxMessageManager gmailInboxMessageManager;
@@ -67,7 +67,7 @@ public class ApplicationsController {
 
     public ApplicationsController(JobPostingManager jobPostingManager,
                                   JobApplicationEmailMatchManager matchManager,
-                                  GmailOAuthService oauthService,
+                                  UserGmailCredentialsManager gmailCredentials,
                                   RateLimiterService rateLimiterService,
                                   UserManager userManager,
                                   GmailInboxMessageManager gmailInboxMessageManager,
@@ -77,7 +77,7 @@ public class ApplicationsController {
                                   JsPropertyManager jsPropertyManager) {
         this.jobPostingManager = jobPostingManager;
         this.matchManager = matchManager;
-        this.oauthService = oauthService;
+        this.gmailCredentials = gmailCredentials;
         this.rateLimiterService = rateLimiterService;
         this.userManager = userManager;
         this.gmailInboxMessageManager = gmailInboxMessageManager;
@@ -109,7 +109,7 @@ public class ApplicationsController {
             rows.add(row);
         }
         model.addAttribute("applications", rows);
-        model.addAttribute("gmailConnected", oauthService.isConnected(userManager.getDefaultUserId()));
+        model.addAttribute("gmailConnected", gmailCredentials.isConnected(userManager.getDefaultUserId()));
         return "applications";
     }
 
@@ -123,7 +123,7 @@ public class ApplicationsController {
     @PostMapping("/api/applications/check-email")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> checkEmail() {
-        if (!oauthService.isConnected(userManager.getDefaultUserId())) {
+        if (!gmailCredentials.isConnected(userManager.getDefaultUserId())) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
                     "error", "Gmail не подключён — подключите его на странице /llm-config."));
         }
@@ -206,7 +206,7 @@ public class ApplicationsController {
     @PostMapping("/api/applications/inbox/refresh")
     @ResponseBody
     public ResponseEntity<Map<String, Object>> refreshInbox() {
-        if (!oauthService.isConnected(userManager.getDefaultUserId())) {
+        if (!gmailCredentials.isConnected(userManager.getDefaultUserId())) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
                     "error", "Gmail не подключён — подключите его на странице /llm-config."));
         }
